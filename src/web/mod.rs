@@ -16,6 +16,7 @@ use tokio::net::TcpListener;
 
 use crate::error::Result;
 use crate::game::assets::ResolvedAsset;
+use crate::game::planner::PlanMode;
 use crate::web::network::{detect_lan_ipv4s, render_terminal_qr};
 use crate::web::state::{SwitchSourceRequest, WebAppState};
 
@@ -31,6 +32,7 @@ pub fn build_router(state: Arc<WebAppState>) -> Router {
         .route("/static/app.js", get(script_handler))
         .route("/api/state", get(api_state_handler))
         .route("/api/route", get(api_route_handler))
+        .route("/api/plan", get(api_plan_handler))
         .route("/api/source", post(api_switch_source_handler))
         .route("/ws", get(ws_handler))
         .route("/assets/map/{name}", get(asset_map_handler))
@@ -179,6 +181,28 @@ async fn api_route_handler(
     match state.compute_route_to(&query.to).await {
         Some(plan) => (
             [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+            Json(plan),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PlanQuery {
+    mode: PlanMode,
+}
+
+async fn api_plan_handler(
+    State(state): State<Arc<WebAppState>>,
+    Query(query): Query<PlanQuery>,
+) -> Response {
+    match state.compute_auto_plan(query.mode).await {
+        Some(plan) => (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            ],
             Json(plan),
         )
             .into_response(),

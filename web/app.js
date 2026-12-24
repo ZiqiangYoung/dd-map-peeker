@@ -107,6 +107,12 @@
     selectedTileIndex: 0,
     activeRoute: null,
 
+    // Optimal auto-planning route
+    autoPlanMode: null, // "fastest_quest" | "safe_max_profit" | null
+    autoPlan: null,
+    planExpanded: false,
+    planFetchSeq: 0,
+
     // Active drawer panel on mobile / desktop
     activePanel: "targets",
     drawerOpen: false,
@@ -137,6 +143,9 @@
     sourceBtn: document.getElementById("sourceBtn"),
     syncDot: document.getElementById("syncDot"),
     sourceLabel: document.getElementById("sourceLabel"),
+    planBar: document.getElementById("planBar"),
+    btnPlanFastest: document.getElementById("btnPlanFastest"),
+    btnPlanProfit: document.getElementById("btnPlanProfit"),
     alertStrip: document.getElementById("alertStrip"),
 
     btnCenterParty: document.getElementById("btnCenterParty"),
@@ -160,6 +169,15 @@
     inspectRoute: document.getElementById("inspectRoute"),
     inspectBody: document.getElementById("inspectBody"),
     inspectClose: document.getElementById("inspectClose"),
+
+    planCard: document.getElementById("planCard"),
+    planModePill: document.getElementById("planModePill"),
+    planTitle: document.getElementById("planTitle"),
+    planSummary: document.getElementById("planSummary"),
+    planMetrics: document.getElementById("planMetrics"),
+    planBody: document.getElementById("planBody"),
+    planToggleSteps: document.getElementById("planToggleSteps"),
+    planClose: document.getElementById("planClose"),
 
     bottomDock: document.getElementById("bottomDock"),
     badgeTargets: document.getElementById("badgeTargets"),
@@ -508,8 +526,10 @@
       }
     }
 
-    // 4. Shortest route golden spline (if a destination is selected)
-    if (state.activeRoute && state.activeRoute.areas.length > 1) {
+    // 4. Tactical route overlay (Auto-Planned optimal route takes priority over point-to-point)
+    if (state.autoPlan && state.autoPlan.steps && state.autoPlan.steps.length > 1) {
+      drawAutoPlanOverlay(state.autoPlan, nowMs);
+    } else if (state.activeRoute && state.activeRoute.areas.length > 1) {
       drawRouteOverlay(snap, state.activeRoute, nowMs);
     }
 
@@ -528,6 +548,11 @@
           drawSelectionBrackets(p.x - TILE_SIZE / 2 - 2, p.y - TILE_SIZE / 2 - 2, TILE_SIZE + 4, TILE_SIZE + 4, 6);
         }
       }
+    }
+
+    // 6.5 Auto-Plan Turnaround & Numbered Waypoint Badges (drawn crisp above rooms)
+    if (state.autoPlan) {
+      drawAutoPlanMarkers(snap, state.autoPlan, nowMs);
     }
 
     // 7. Party Location Indicator (original indicator.png, 51x48, exact panel.map.darkest bounce)
@@ -761,6 +786,147 @@
     ctx.restore();
   }
 
+  function drawAutoPlanOverlay(plan, nowMs) {
+    const steps = plan.steps;
+    if (!steps || steps.length < 2) return;
+
+    const isProfit = plan.mode === "safe_max_profit";
+    const forwardColor = isProfit ? "rgba(86, 224, 170, 0.95)" : "rgba(248, 206, 86, 0.95)";
+    const backtrackColor = isProfit ? "rgba(116, 208, 255, 0.94)" : "rgba(255, 162, 74, 0.94)";
+
+    // Split step transitions into contiguous forward vs mid-corridor backtrack runs
+    const runs = [];
+    for (let i = 1; i < steps.length; i++) {
+      const a = steps[i - 1];
+      const b = steps[i];
+      const isBack = Boolean(b.is_backtrack);
+      const ax = a.mx * TILE_SIZE;
+      const ay = a.my * TILE_SIZE;
+      const bx = b.mx * TILE_SIZE;
+      const by = b.my * TILE_SIZE;
+
+      let p1 = { x: ax, y: ay };
+      let p2 = { x: bx, y: by };
+
+      // Offset backtrack segments slightly perpendicular so forward & return paths remain clearly readable
+      if (isBack) {
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len = Math.hypot(dx, dy) || 1;
+        const offset = 5.5;
+        const nx = (-dy / len) * offset;
+        const ny = (dx / len) * offset;
+        p1 = { x: ax + nx, y: ay + ny };
+        p2 = { x: bx + nx, y: by + ny };
+      }
+
+      const lastRun = runs[runs.length - 1];
+      if (lastRun && lastRun.isBack === isBack) {
+        lastRun.pts.push(p2);
+      } else {
+        runs.push({ isBack, pts: [p1, p2] });
+      }
+    }
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Draw forward runs first, then offset backtrack runs on top
+    for (const passBack of [false, true]) {
+      for (const run of runs) {
+        if (run.isBack !== passBack || run.pts.length < 2) continue;
+
+        ctx.beginPath();
+        ctx.moveTo(run.pts[0].x, run.pts[0].y);
+        for (let i = 1; i < run.pts.length; i++) {
+          ctx.lineTo(run.pts[i].x, run.pts[i].y);
+        }
+        ctx.setLineDash([]);
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.84)";
+        ctx.lineWidth = run.isBack ? 6.2 : 7.4;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(run.pts[0].x, run.pts[0].y);
+        for (let i = 1; i < run.pts.length; i++) {
+          ctx.lineTo(run.pts[i].x, run.pts[i].y);
+        }
+        ctx.strokeStyle = run.isBack ? backtrackColor : forwardColor;
+        ctx.lineWidth = run.isBack ? 2.9 : 3.6;
+        ctx.setLineDash(run.isBack ? [5, 5] : [9, 6]);
+        ctx.lineDashOffset = -(nowMs * (run.isBack ? 0.032 : 0.026));
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawAutoPlanMarkers(snap, plan, nowMs) {
+    const isProfit = plan.mode === "safe_max_profit";
+    const steps = plan.steps || [];
+    const pulse = 0.72 + 0.28 * Math.sin(nowMs * 0.005);
+
+    // 1. Mid-corridor turnaround badges (↩)
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i];
+      if (!s.is_turnaround) continue;
+      const wx = s.mx * TILE_SIZE;
+      const wy = s.my * TILE_SIZE;
+      const bx = wx - 11;
+      const by = wy + 11;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(bx, by, 9, 0, Math.PI * 2);
+      ctx.fillStyle = isProfit ? "rgba(18, 46, 58, 0.96)" : "rgba(56, 30, 10, 0.96)";
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = isProfit
+        ? `rgba(116, 208, 255, ${pulse.toFixed(3)})`
+        : `rgba(255, 168, 82, ${pulse.toFixed(3)})`;
+      ctx.stroke();
+
+      ctx.fillStyle = isProfit ? "#c8eeff" : "#ffe0b2";
+      ctx.font = "700 11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("↩", bx, by + 0.5);
+      ctx.restore();
+    }
+
+    // 2. Numbered Waypoint Badges (1, 2, 3...)
+    for (const wp of plan.waypoints || []) {
+      const area = snap.map.areas[wp.area_id];
+      const wx = wp.mx * TILE_SIZE;
+      const wy = wp.my * TILE_SIZE;
+      const isRoom = area && area.kind === "room";
+      const bx = isRoom ? wx - ROOM_SIZE / 2 + 8 : wx + 10;
+      const by = isRoom ? wy - ROOM_SIZE / 2 + 8 : wy - 10;
+      const radius = isRoom ? 11 : 9.5;
+
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.arc(bx, by, radius, 0, Math.PI * 2);
+      ctx.fillStyle = isProfit ? "#56d9a8" : "#f5cc58";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#080706";
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#080706";
+      ctx.font = `800 ${isRoom ? 12 : 10.5}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(wp.order), bx, by + 0.5);
+      ctx.restore();
+    }
+  }
+
   function buildRoutePolyline(snap, route) {
     const pts = [];
     const areas = route.areas.map((id) => snap.map.areas[id]).filter(Boolean);
@@ -944,6 +1110,8 @@
     }
 
     renderInspectCard();
+    // Temporarily hide plan card while inspecting a specific tile (route stays visible on canvas)
+    el.planCard.classList.add("hidden");
 
     // Fetch shortest tactical path if destination differs from party's current area
     if (areaId !== snap.in_area) {
@@ -964,6 +1132,235 @@
     state.selectedTileIndex = 0;
     state.activeRoute = null;
     el.inspectCard.classList.add("hidden");
+    if (state.autoPlan && state.snapshot) {
+      el.planCard.classList.remove("hidden");
+    }
+  }
+
+  // =========================================================================
+  // Optimal Auto-Route Planner (Fastest Quest & Safe Max Profit)
+  // =========================================================================
+
+  function syncPlanModeButtons() {
+    const mode = state.autoPlanMode;
+    document.querySelectorAll("[data-plan-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.planMode === mode);
+    });
+  }
+
+  async function toggleAutoPlan(mode) {
+    if (state.autoPlanMode === mode) {
+      clearAutoPlan();
+      return;
+    }
+    await loadAutoPlan(mode, true);
+  }
+
+  async function loadAutoPlan(mode, shouldFrame = false) {
+    if (!state.snapshot) return;
+    state.autoPlanMode = mode;
+    syncPlanModeButtons();
+
+    const seq = ++state.planFetchSeq;
+    try {
+      const res = await fetch(`/api/plan?mode=${encodeURIComponent(mode)}`, {
+        cache: "no-store",
+      });
+      if (!res.ok || seq !== state.planFetchSeq || state.autoPlanMode !== mode) {
+        return;
+      }
+      const plan = await res.json();
+      state.autoPlan = plan;
+
+      if (shouldFrame) {
+        // Dismiss inspect card so user immediately sees the planned route summary
+        state.selectedAreaId = null;
+        state.activeRoute = null;
+        el.inspectCard.classList.add("hidden");
+        state.planExpanded = plan.waypoints && plan.waypoints.length > 0 && window.innerWidth >= 920;
+        frameAutoPlan(plan);
+      }
+
+      renderAutoPlanCard();
+    } catch {
+      // Ignore transient network hiccups
+    }
+  }
+
+  function clearAutoPlan() {
+    state.autoPlanMode = null;
+    state.autoPlan = null;
+    state.planExpanded = false;
+    syncPlanModeButtons();
+    el.planCard.classList.add("hidden");
+  }
+
+  function frameAutoPlan(plan) {
+    if (!plan || !plan.steps || plan.steps.length <= 1) return;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const s of plan.steps) {
+      const wx = s.mx * TILE_SIZE;
+      const wy = s.my * TILE_SIZE;
+      const pad = s.is_room ? ROOM_SIZE / 2 + 16 : TILE_SIZE / 2 + 16;
+      if (wx - pad < minX) minX = wx - pad;
+      if (wx + pad > maxX) maxX = wx + pad;
+      if (wy - pad < minY) minY = wy - pad;
+      if (wy + pad > maxY) maxY = wy + pad;
+    }
+    if (!Number.isFinite(minX)) return;
+
+    const { width, height, topPad, bottomPad, sidePad } = getCanvasViewportInsets();
+    const extraBottom = window.innerWidth < 920 ? 115 : 30;
+    const availW = Math.max(120, width - sidePad * 2);
+    const availH = Math.max(140, height - topPad - bottomPad - extraBottom);
+    const worldW = Math.max(ROOM_SIZE * 2, maxX - minX);
+    const worldH = Math.max(ROOM_SIZE * 2, maxY - minY);
+    const scale = Math.max(0.35, Math.min(1.85, Math.min(availW / worldW, availH / worldH)));
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const centerOffsetY = (topPad - (bottomPad + extraBottom)) / 2;
+
+    state.cam.userMoved = true;
+    state.cam.targetScale = scale;
+    state.cam.targetX = centerX;
+    state.cam.targetY = centerY - centerOffsetY / scale;
+  }
+
+  function renderAutoPlanCard() {
+    const plan = state.autoPlan;
+    const snap = state.snapshot;
+    if (!plan || !snap) {
+      el.planCard.classList.add("hidden");
+      return;
+    }
+
+    const isProfit = plan.mode === "safe_max_profit";
+    el.planCard.classList.toggle("mode-profit", isProfit);
+    el.planModePill.className = `plan-mode-pill ${isProfit ? "profit" : "fastest"}`;
+    el.planModePill.textContent = isProfit ? "🛡 避战利益" : "⚡ 最快任务";
+    el.planTitle.textContent = plan.mode_name;
+    el.planSummary.textContent = plan.summary;
+
+    const metrics = [];
+    if (plan.completed) {
+      metrics.push(`<span class="route-pill ok">✓ 任务已完成，可立即返回城镇</span>`);
+    } else if (!plan.feasible) {
+      metrics.push(`<span class="route-pill danger">暂无可行收益路线</span>`);
+    } else {
+      metrics.push(`<span class="route-pill">${plan.total_steps} 步</span>`);
+      if (isProfit) {
+        metrics.push(`<span class="route-pill ok">🛡 0 战</span>`);
+        metrics.push(`<span class="route-pill profit">✦ 预估收益 +${plan.estimated_profit}</span>`);
+      } else if (plan.battles > 0) {
+        metrics.push(`<span class="route-pill danger">⚔ ${plan.battles} 战</span>`);
+      } else {
+        metrics.push(`<span class="route-pill ok">✓ 0 战</span>`);
+      }
+      if (plan.turnaround_count > 0) {
+        metrics.push(
+          `<span class="route-pill backtrack">↩ ${plan.turnaround_count} 次中途折返 (${plan.backtrack_steps}步)</span>`
+        );
+      }
+      if (plan.obstacles > 0) {
+        const shovels = supplyStock("shovel");
+        const cls = plan.obstacles > shovels ? "danger" : "ok";
+        metrics.push(`<span class="route-pill ${cls}">⛏ ${plan.obstacles} 障</span>`);
+      }
+      if (plan.traps > 0) {
+        metrics.push(`<span class="route-pill">☠ ${plan.traps} 陷阱</span>`);
+      }
+      if (plan.hunger_checks > 0) {
+        metrics.push(`<span class="route-pill">🍖 ${plan.hunger_checks} 饥饿</span>`);
+      }
+    }
+    el.planMetrics.innerHTML = metrics.join("");
+
+    // Body: supplies needed, warnings, and clickable numbered waypoint itinerary
+    const bodyParts = [];
+    if (plan.supplies_needed && plan.supplies_needed.length > 0) {
+      const chips = plan.supplies_needed
+        .map((s) => {
+          const ok = s.in_stock >= s.needed;
+          return `<span class="supply-match-pill ${ok ? "have" : "missing"}">${
+            ok
+              ? `✓ ${escapeHtml(s.name_zh)} 需×${s.needed} (剩${s.in_stock})`
+              : `✗ ${escapeHtml(s.name_zh)} 需×${s.needed} (仅${s.in_stock})`
+          }</span>`;
+        })
+        .join("");
+      bodyParts.push(`<div class="plan-supply-row">${chips}</div>`);
+    }
+
+    if (plan.warnings && plan.warnings.length > 0) {
+      for (const w of plan.warnings) {
+        bodyParts.push(`<div class="plan-warning-box">⚠ ${escapeHtml(w)}</div>`);
+      }
+    }
+
+    if (plan.waypoints && plan.waypoints.length > 0) {
+      const rows = plan.waypoints
+        .map((wp) => {
+          const area = snap.map.areas[wp.area_id];
+          const locText = area
+            ? area.kind === "corridor"
+              ? `${areaDisplayName(area)} · 第${wp.tile_index + 1}格`
+              : areaDisplayName(area)
+            : wp.area_id;
+          const backTag = wp.will_backtrack_after
+            ? `<span class="plan-backtrack-tag">↩ 拿完原路后退${
+                wp.return_room_id && snap.map.areas[wp.return_room_id]
+                  ? `回 ${escapeHtml(areaDisplayName(snap.map.areas[wp.return_room_id]))}`
+                  : ""
+              }</span>`
+            : "";
+          return `
+            <button class="plan-waypoint-row" type="button" data-wp-area="${escapeHtml(wp.area_id)}" data-wp-tile="${wp.tile_index}">
+              <span class="plan-wp-num">${wp.order}</span>
+              <div class="plan-wp-main">
+                <div class="plan-wp-title-line">
+                  <span class="plan-wp-title">${escapeHtml(wp.title)}</span>
+                  <span class="plan-wp-loc">${escapeHtml(locText)}</span>
+                </div>
+                <div class="plan-wp-sub">
+                  <span>${escapeHtml(wp.detail)}</span>
+                  ${backTag}
+                </div>
+              </div>
+              <span class="target-row-arrow">定位 ›</span>
+            </button>
+          `;
+        })
+        .join("");
+      bodyParts.push(`<div class="plan-waypoint-list">${rows}</div>`);
+    } else if (!plan.completed) {
+      bodyParts.push(`<div class="empty-hint">${escapeHtml(plan.summary)}</div>`);
+    }
+
+    el.planBody.innerHTML = bodyParts.join("");
+    const hasBody = bodyParts.length > 0;
+    el.planToggleSteps.classList.toggle("hidden", !hasBody);
+    el.planBody.classList.toggle("hidden", !state.planExpanded || !hasBody);
+    el.planToggleSteps.textContent = state.planExpanded ? "收起 ▴" : `步骤 (${plan.waypoints.length}) ▾`;
+    el.planToggleSteps.setAttribute("aria-expanded", String(state.planExpanded));
+
+    el.planBody.querySelectorAll(".plan-waypoint-row").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const areaId = btn.dataset.wpArea;
+        const tileIdx = Number(btn.dataset.wpTile || 0);
+        const area = snap.map.areas[areaId];
+        if (area && area.tiles[tileIdx]) {
+          const p = tileWorldCenter(area.tiles[tileIdx]);
+          focusWorldPoint(p.x, p.y, Math.max(state.cam.targetScale, 1.25));
+        }
+      });
+    });
+
+    if (!state.selectedAreaId) {
+      el.planCard.classList.remove("hidden");
+    }
   }
 
   // =========================================================================
@@ -1122,6 +1519,7 @@
       const snap = view.snapshot;
       state.snapshot = snap;
       el.standbyOverlay.classList.add("hidden");
+      el.planBar.classList.remove("hidden");
 
       // Atmospheric background matching dungeon area
       el.bgBackdrop.style.backgroundImage = `url("/assets/bg/${encodeURIComponent(snap.dungeon_id)}")`;
@@ -1132,10 +1530,17 @@
         state.cam.lastDungeonKey = dungeonKey;
         state.partyPos.initialized = false;
         clearSelection();
+        clearAutoPlan();
         requestAnimationFrame(() => fitMapToView(true));
-      } else if (state.selectedAreaId) {
-        // Keep inspect card & route fresh when save updates
-        selectLocation(state.selectedAreaId, state.selectedTileIndex, false);
+      } else {
+        if (state.selectedAreaId) {
+          // Keep inspect card & route fresh when save updates
+          selectLocation(state.selectedAreaId, state.selectedTileIndex, false);
+        }
+        if (state.autoPlanMode) {
+          // Dynamically recompute optimal route as the party moves through the dungeon!
+          loadAutoPlan(state.autoPlanMode, false);
+        }
       }
 
       renderTopHud(snap);
@@ -1146,6 +1551,8 @@
     } else {
       state.snapshot = null;
       clearSelection();
+      clearAutoPlan();
+      el.planBar.classList.add("hidden");
       el.standbyOverlay.classList.remove("hidden");
       el.alertStrip.classList.add("hidden");
       el.bgBackdrop.style.backgroundImage = `url("/assets/bg/town")`;
@@ -1529,7 +1936,26 @@
       },
     ];
 
-    const sections = [];
+    const sections = [
+      `
+        <div>
+          <div class="section-heading">
+            <span>✦ 最优路径自动规划</span>
+            <span class="section-count">支持走廊中途折返</span>
+          </div>
+          <div class="drawer-plan-box">
+            <button class="plan-mode-btn fastest ${state.autoPlanMode === "fastest_quest" ? "active" : ""}" type="button" data-plan-mode="fastest_quest">
+              <span class="plan-mode-ico">⚡</span>
+              <span>最快任务返回</span>
+            </button>
+            <button class="plan-mode-btn profit ${state.autoPlanMode === "safe_max_profit" ? "active" : ""}" type="button" data-plan-mode="safe_max_profit">
+              <span class="plan-mode-ico">🛡</span>
+              <span>避战最大利益</span>
+            </button>
+          </div>
+        </div>
+      `,
+    ];
     for (const grp of groups) {
       if (!grp.items || grp.items.length === 0) continue;
       const rows = grp.items
@@ -1569,10 +1995,14 @@
       `);
     }
 
-    el.panelTargets.innerHTML =
-      sections.length > 0
-        ? sections.join("")
-        : `<div class="empty-hint">全图已无剩余特殊事件或障碍物。</div>`;
+    el.panelTargets.innerHTML = sections.join("");
+
+    el.panelTargets.querySelectorAll("[data-plan-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        closeDrawer();
+        toggleAutoPlan(btn.dataset.planMode);
+      });
+    });
 
     wireJumpButtons(el.panelTargets);
   }
@@ -1889,6 +2319,14 @@
     el.drawerClose.addEventListener("click", closeDrawer);
     el.drawerBackdrop.addEventListener("click", closeDrawer);
     el.inspectClose.addEventListener("click", clearSelection);
+
+    el.btnPlanFastest.addEventListener("click", () => toggleAutoPlan("fastest_quest"));
+    el.btnPlanProfit.addEventListener("click", () => toggleAutoPlan("safe_max_profit"));
+    el.planClose.addEventListener("click", clearAutoPlan);
+    el.planToggleSteps.addEventListener("click", () => {
+      state.planExpanded = !state.planExpanded;
+      renderAutoPlanCard();
+    });
 
     el.btnCenterParty.addEventListener("click", () => {
       const p = getPartyWorldPos(state.snapshot);

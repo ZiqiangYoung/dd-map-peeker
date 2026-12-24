@@ -44,6 +44,18 @@
             </div>
           </div>
 
+          <!-- One-Tap Optimal Route Auto-Planning Bar -->
+          <div id="planBar" class="plan-bar hidden" role="toolbar" aria-label="最优路径自动规划">
+            <button id="btnPlanFastest" class="plan-mode-btn fastest" type="button" data-plan-mode="fastest_quest">
+              <span class="plan-mode-ico">⚡</span>
+              <span>最快任务返回</span>
+            </button>
+            <button id="btnPlanProfit" class="plan-mode-btn profit" type="button" data-plan-mode="safe_max_profit">
+              <span class="plan-mode-ico">🛡</span>
+              <span>避战最大利益</span>
+            </button>
+          </div>
+
           <!-- Actionable Tactical Alerts (only shown when relevant) -->
           <div id="alertStrip" class="alert-strip hidden" role="status"></div>
         </header>
@@ -111,6 +123,25 @@
 
           <div id="inspectRoute" class="inspect-route hidden"></div>
           <div id="inspectBody" class="inspect-body"></div>
+        </aside>
+
+        <!-- Auto-Planned Optimal Route Card -->
+        <aside id="planCard" class="plan-card hidden" aria-label="最优路径规划详情">
+          <div class="plan-card-header">
+            <div class="plan-card-title-wrap">
+              <span id="planModePill" class="plan-mode-pill fastest">⚡ 最快任务</span>
+              <div class="plan-card-titles">
+                <h2 id="planTitle" class="plan-card-title">最优路径规划</h2>
+                <div id="planSummary" class="plan-card-summary"></div>
+              </div>
+            </div>
+            <div class="plan-card-actions">
+              <button id="planToggleSteps" class="plan-expand-btn" type="button" aria-expanded="false">步骤 ▾</button>
+              <button id="planClose" class="icon-close-btn" type="button" aria-label="关闭路径规划">✕</button>
+            </div>
+          </div>
+          <div id="planMetrics" class="plan-metrics"></div>
+          <div id="planBody" class="plan-body hidden"></div>
         </aside>
 
         <!-- Mobile Bottom Navigation Dock -->
@@ -227,7 +258,7 @@
           </div>
         </div>
         <p class="legend-footnote">
-          轻点地图上任意房间或走廊格点，即可查看奇物交互建议、背包补给匹配与最短路线威胁评估；双指捏合缩放，单指拖动平移。
+          轻点地图上任意房间或走廊格点，即可查看奇物交互建议与背包补给匹配；点击顶部「最快任务返回 / 避战最大利益」可自动规划全局最优路线，支持走廊中途后退折返（地图上以并行折返虚线与 ↩ 徽标标注）。
         </p>
       </div>
     </div>

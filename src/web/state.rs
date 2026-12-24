@@ -11,6 +11,7 @@ use crate::game::discovery::{discover_profile_dir, list_profiles, make_profile_l
 use crate::game::loader::load_expedition;
 use crate::game::model::{ExpeditionSnapshot, ProfileCandidate};
 use crate::game::pathfinder::{RoutePlan, compute_route};
+use crate::game::planner::{AutoRoutePlan, PlanMode, compute_auto_plan};
 use crate::watcher::{SaveWatcher, WatchEvent};
 
 /// High-level live view state sent to Web clients.
@@ -184,6 +185,14 @@ impl WebAppState {
             ViewState::Active { snapshot } => {
                 compute_route(&snapshot.map, &snapshot.in_area, target_area)
             }
+            _ => None,
+        }
+    }
+
+    pub async fn compute_auto_plan(&self, mode: PlanMode) -> Option<AutoRoutePlan> {
+        let guard = self.inner.read().await;
+        match &guard.state {
+            ViewState::Active { snapshot } => compute_auto_plan(snapshot, mode),
             _ => None,
         }
     }

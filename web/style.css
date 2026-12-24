@@ -297,6 +297,57 @@ body {
   background: var(--dd-crimson-bright);
 }
 
+/* One-Tap Optimal Route Auto-Planning Bar */
+.plan-bar {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.plan-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 31px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border-iron);
+  background: rgba(16, 14, 12, 0.9);
+  color: var(--dd-neutral);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(8px);
+  transition: transform 0.12s ease, border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+  white-space: nowrap;
+}
+
+.plan-mode-btn:active {
+  transform: scale(0.96);
+}
+
+.plan-mode-ico {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.plan-mode-btn.fastest.active {
+  border-color: rgba(248, 206, 86, 0.88);
+  background: linear-gradient(to bottom, rgba(70, 52, 18, 0.95), rgba(34, 25, 10, 0.96));
+  color: #ffe590;
+  box-shadow: 0 0 14px rgba(245, 198, 72, 0.28), inset 0 1px 0 rgba(255, 232, 148, 0.25);
+}
+
+.plan-mode-btn.profit.active {
+  border-color: rgba(86, 217, 168, 0.85);
+  background: linear-gradient(to bottom, rgba(16, 62, 48, 0.95), rgba(9, 34, 27, 0.96));
+  color: #9df5d2;
+  box-shadow: 0 0 14px rgba(82, 224, 168, 0.25), inset 0 1px 0 rgba(157, 245, 210, 0.22);
+}
+
 /* Actionable Alert Strip */
 .alert-strip {
   margin-top: 6px;
@@ -463,6 +514,274 @@ body {
   align-items: center;
   justify-content: center;
   font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   Auto-Planned Optimal Route Card
+   ========================================================================== */
+
+.plan-card {
+  position: absolute;
+  left: calc(var(--safe-left) + 10px);
+  right: calc(var(--safe-right) + 10px);
+  bottom: calc(var(--safe-bottom) + 74px);
+  z-index: 24;
+  max-height: 52dvh;
+  display: flex;
+  flex-direction: column;
+  background: rgba(14, 13, 12, 0.96);
+  border: 1px solid var(--border-gold);
+  border-radius: 12px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.92), 0 0 0 2px rgba(4, 4, 4, 0.9);
+  backdrop-filter: blur(14px);
+  overflow: hidden;
+  animation: slideUpIn 0.18s ease-out;
+}
+
+.plan-card.mode-profit {
+  border-color: rgba(86, 217, 168, 0.65);
+}
+
+.plan-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px 8px;
+  border-bottom: 1px solid rgba(200, 180, 110, 0.16);
+  background: linear-gradient(to right, rgba(32, 26, 18, 0.6), rgba(14, 13, 12, 0.2));
+}
+
+.plan-card.mode-profit .plan-card-header {
+  border-bottom-color: rgba(86, 217, 168, 0.2);
+  background: linear-gradient(to right, rgba(14, 42, 34, 0.65), rgba(14, 13, 12, 0.2));
+}
+
+.plan-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.plan-mode-pill {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.plan-mode-pill.fastest {
+  background: rgba(245, 200, 76, 0.2);
+  border: 1px solid rgba(245, 200, 76, 0.62);
+  color: #ffe389;
+}
+
+.plan-mode-pill.profit {
+  background: rgba(82, 224, 168, 0.18);
+  border: 1px solid rgba(82, 224, 168, 0.6);
+  color: #9bf5d0;
+}
+
+.plan-card-titles {
+  min-width: 0;
+  flex: 1;
+}
+
+.plan-card-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: #f2ead8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plan-card-summary {
+  font-size: 11.5px;
+  color: var(--dd-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.plan-expand-btn {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-gold);
+  background: rgba(34, 28, 18, 0.85);
+  color: var(--dd-gold-bright);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.plan-card.mode-profit .plan-expand-btn {
+  border-color: rgba(86, 217, 168, 0.55);
+  background: rgba(14, 42, 34, 0.85);
+  color: #9bf5d0;
+}
+
+.plan-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 11px;
+  background: rgba(20, 17, 13, 0.8);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.route-pill.backtrack {
+  background: rgba(255, 162, 74, 0.2);
+  border: 1px solid rgba(255, 162, 74, 0.45);
+  color: #ffc88a;
+}
+
+.route-pill.profit {
+  background: rgba(82, 224, 168, 0.18);
+  border: 1px solid rgba(82, 224, 168, 0.45);
+  color: #9df5d2;
+}
+
+.plan-body {
+  padding: 8px 11px 11px;
+  border-top: 1px solid rgba(200, 180, 110, 0.12);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-supply-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.plan-warning-box {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(58, 24, 10, 0.72);
+  border: 1px solid rgba(235, 152, 52, 0.55);
+  color: #ffd9a0;
+  font-size: 11.5px;
+}
+
+.plan-waypoint-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.plan-waypoint-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-iron);
+  background: var(--bg-card);
+  color: var(--dd-neutral);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.plan-waypoint-row:active {
+  border-color: var(--border-gold-strong);
+  background: var(--bg-card-elev);
+}
+
+.plan-wp-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #f2c852;
+  color: #0b0907;
+  font-size: 11.5px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-card.mode-profit .plan-wp-num {
+  background: #56d9a8;
+}
+
+.plan-wp-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.plan-wp-title-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.plan-wp-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #eee8da;
+}
+
+.plan-wp-loc {
+  font-size: 11px;
+  color: var(--dd-muted);
+}
+
+.plan-wp-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--dd-neutral);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.plan-backtrack-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(255, 162, 74, 0.22);
+  border: 1px solid rgba(255, 162, 74, 0.5);
+  color: #ffca8a;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.drawer-plan-box {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.drawer-plan-box .plan-mode-btn {
+  height: 36px;
+  width: 100%;
 }
 
 /* ==========================================================================
@@ -1437,12 +1756,13 @@ body {
     height: 40px;
   }
 
-  .inspect-card {
+  .inspect-card,
+  .plan-card {
     left: 16px;
     right: auto;
     bottom: 16px;
-    width: 390px;
-    max-height: 44vh;
+    width: 405px;
+    max-height: 48vh;
   }
 
   .side-drawer {

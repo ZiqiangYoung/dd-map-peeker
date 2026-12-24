@@ -5,3 +5,4 @@ pub mod discovery;
 pub mod loader;
 pub mod model;
 pub mod pathfinder;
+pub mod planner;
