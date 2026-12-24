@@ -10,8 +10,8 @@
 ## 核心特性
 
 * **100% 原版素材全开地图还原**
-  * 自动定位 Steam / Flatpak / Steam Deck microSD 卡中的 `DarkestDungeon` 安装目录，直接加载原版 `panels/icons_map/*.png`（`room_battle`、`room_treasure`、`room_curio`、`room_boss`、`room_entrance`、`marker_room_visited`、`hall_clear`、`hall_dim`、`marker_battle/curio/trap/obstacle/hunger/secret`、`indicator`）以及 `overlays/torch.png`、背包补给卡和英雄头像（精确匹配英雄配色皮肤 A–D）。
-  * 按原版 `panel.map.darkest` 几何规范（`tilesize = 24px`、房间 `64×64`、走廊 `24×24`、队伍火把标记 `51×48` 弹性浮动）与存档精确浮点 `mappos` 坐标逐像素渲染。
+  * 自动定位 Steam / Flatpak / Steam Deck microSD 卡中的 `DarkestDungeon` 安装目录，直接加载原版 `panels/icons_map/*.png`（`room_battle`、`room_treasure`、`room_curio`、`room_boss`、`room_entrance`、`marker_room_visited`、`hall_clear`、`hall_dim`、`marker_battle/curio/trap/obstacle/hunger/secret`、`indicator`）以及背包补给卡和英雄头像（精确匹配英雄配色皮肤 A–D）。
+  * 按原版 `panel.map.darkest` 几何规范（`tilesize = 24px`、房间 `64×64`、走廊 `24×24`、队伍位置标记 `51×48` 弹性浮动）与存档精确浮点 `mappos` 坐标逐像素渲染。
   * 若未检测到本地游戏目录，自动优雅降级为同比例暗黑地牢风格矢量图元。
 * **专为手机浏览器与 AMOLED 大屏优化（适配 vivo X100 Ultra 等 20:9 竖屏及横屏/桌面）**
   * **高刷手势地图画布**：单指拖动平移、双指捏合锚点缩放、双击回正全图；右侧拇指区一键定位队伍 / 全图适配 / 缩放 / 图例。
@@ -20,7 +20,7 @@
 * **局域网零配置直连 + 终端二维码**
   * 默认绑定 `0.0.0.0:8765`，无任何鉴权拦截；启动时自动探测局域网 IP 并在终端输出清晰二维码，手机扫码即可直接打开。
 * **WebSocket 毫秒级实时推送**
-  * 结合 `notify` 内核文件系统事件监听与轮询兜底重试，进出房间、移动走廊格点、触发奇物或调整火把时页面自动平滑同步；回城时自动切至哈姆雷特待机页。
+  * 结合 `notify` 内核文件系统事件监听与轮询兜底重试，进出房间、移动走廊格点或触发奇物时页面自动平滑同步；回城时自动切至哈姆雷特待机页。
 
 ---
 

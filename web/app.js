@@ -137,12 +137,6 @@
     sourceBtn: document.getElementById("sourceBtn"),
     syncDot: document.getElementById("syncDot"),
     sourceLabel: document.getElementById("sourceLabel"),
-    torchRow: document.getElementById("torchRow"),
-    torchMeter: document.querySelector(".torch-meter"),
-    torchFillLeft: document.getElementById("torchFillLeft"),
-    torchFillRight: document.getElementById("torchFillRight"),
-    torchValue: document.getElementById("torchValue"),
-    torchBand: document.getElementById("torchBand"),
     alertStrip: document.getElementById("alertStrip"),
 
     btnCenterParty: document.getElementById("btnCenterParty"),
@@ -242,14 +236,6 @@
     if (!id) return "?";
     if (id.startsWith("sec")) return "隐藏房";
     return id.length >= 4 ? id[3].toUpperCase() : id;
-  }
-
-  function torchBandInfo(torch) {
-    if (torch >= 75) return { key: "radiant", label: "耀眼" };
-    if (torch >= 51) return { key: "dim", label: "昏暗" };
-    if (torch >= 26) return { key: "shadowy", label: "幽暗" };
-    if (torch >= 1) return { key: "darkness", label: "黑暗" };
-    return { key: "pitch_black", label: "漆黑" };
   }
 
   function isQuestRoom(area) {
@@ -555,7 +541,7 @@
         state.partyPos.x += (partyTarget.x - state.partyPos.x) * 0.2;
         state.partyPos.y += (partyTarget.y - state.partyPos.y) * 0.2;
       }
-      drawPartyIndicator(state.partyPos.x, state.partyPos.y, snap.torchlight, nowMs);
+      drawPartyIndicator(state.partyPos.x, state.partyPos.y, nowMs);
     }
 
     ctx.restore();
@@ -808,7 +794,7 @@
     return pts;
   }
 
-  function drawPartyIndicator(wx, wy, torchlight, nowMs) {
+  function drawPartyIndicator(wx, wy, nowMs) {
     // Exact animation spec from panel.map.darkest:
     // .bounce 5 .up_time 0.50 .down_time 0.50 .max_scale 1.05 .min_scale 0.95
     const phase = (nowMs % 1000) / 1000;
@@ -816,12 +802,11 @@
     const bounceY = -wave * 5 - 6;
     const scale = 1.0 + wave * 0.05;
 
-    // Ambient warm torch halo behind the marker
-    const lightRatio = Math.max(0.15, Math.min(1, (torchlight ?? 100) / 100));
-    const haloRadius = 32 + 16 * lightRatio;
+    // Subtle warm ambient halo behind the party marker
+    const haloRadius = 42;
     const grad = ctx.createRadialGradient(wx, wy, 2, wx, wy, haloRadius);
-    grad.addColorStop(0, `rgba(255, 168, 42, ${(0.34 * lightRatio).toFixed(3)})`);
-    grad.addColorStop(0.55, `rgba(255, 92, 12, ${(0.14 * lightRatio).toFixed(3)})`);
+    grad.addColorStop(0, "rgba(255, 168, 42, 0.28)");
+    grad.addColorStop(0.55, "rgba(255, 92, 12, 0.11)");
     grad.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -1137,7 +1122,6 @@
       const snap = view.snapshot;
       state.snapshot = snap;
       el.standbyOverlay.classList.add("hidden");
-      el.torchRow.classList.remove("hidden");
 
       // Atmospheric background matching dungeon area
       el.bgBackdrop.style.backgroundImage = `url("/assets/bg/${encodeURIComponent(snap.dungeon_id)}")`;
@@ -1164,7 +1148,6 @@
       clearSelection();
       el.standbyOverlay.classList.remove("hidden");
       el.alertStrip.classList.add("hidden");
-      el.torchRow.classList.add("hidden");
       el.bgBackdrop.style.backgroundImage = `url("/assets/bg/town")`;
 
       if (view.status === "in_town") {
@@ -1204,17 +1187,6 @@
     el.battleBadge.classList.toggle("hidden", !snap.in_battle);
     el.questType.textContent = snap.quest_type_name;
     el.roomProgress.textContent = `已探房间 ${snap.stats.visited_rooms}/${snap.stats.total_rooms}`;
-
-    // Symmetric Darkest Dungeon Torchlight Bar
-    const torch = Math.max(0, Math.min(100, snap.torchlight ?? 0));
-    const halfPct = (torch / 2).toFixed(1) + "%";
-    el.torchFillLeft.style.width = halfPct;
-    el.torchFillRight.style.width = halfPct;
-
-    const band = torchBandInfo(torch);
-    el.torchMeter.className = `torch-meter band-${band.key}`;
-    el.torchValue.textContent = Math.round(torch);
-    el.torchBand.textContent = band.label;
 
     // Dock badges
     const keyTargetCount =
@@ -1401,7 +1373,7 @@
           <div class="curio-supply-thumb hand-only"><img src="/assets/map/${tile.content === "boss_battle" ? "room_boss" : "marker_battle"}" alt="" style="width:28px;height:28px" /></div>
           <div class="curio-info">
             <div class="curio-name-row"><span class="curio-name">${tile.content === "boss_battle" ? "区域 Boss 战" : "敌方遭遇战"}</span><span class="risk-badge danger">战斗</span></div>
-            <div class="curio-tip">进入前请检查火把亮度、队伍站位与技能配置。</div>
+            <div class="curio-tip">进入前请检查队伍站位、补给与技能配置。</div>
           </div>
         </div>
       `);

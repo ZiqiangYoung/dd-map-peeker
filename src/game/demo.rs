@@ -431,7 +431,6 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         in_tile_index: Some(0),
         in_battle: false,
         entrance_id: "rm_a".into(),
-        torchlight: 82.0,
         party,
         supplies,
         extra_loot: vec![

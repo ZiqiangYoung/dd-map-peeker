@@ -86,10 +86,6 @@ pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
         .and_then(|r| r.get("areatile"))
         .and_then(DsonValue::as_i32)
         .and_then(|v| usize::try_from(v).ok());
-    let torchlight = raid_root
-        .and_then(|r| r.get("torchlight"))
-        .and_then(DsonValue::as_f32)
-        .unwrap_or(100.0);
     let in_battle = raid_root
         .and_then(|r| r.get("inbattle"))
         .and_then(DsonValue::as_bool)
@@ -126,7 +122,6 @@ pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
         in_tile_index,
         in_battle,
         entrance_id,
-        torchlight,
         party,
         supplies,
         extra_loot,
@@ -780,17 +775,6 @@ pub fn recompute_stats_and_alerts(snap: &mut ExpeditionSnapshot) {
                 stats.danger_curios.len()
             ),
             target_area: stats.danger_curios.first().map(|o| o.area_id.clone()),
-        });
-    }
-
-    if snap.torchlight <= 25.0 {
-        alerts.push(TacticalAlert {
-            severity: AlertSeverity::Critical,
-            message: format!(
-                "火把值偏低 ({:.0})，高概率遭遇偷袭与蹒跚者！",
-                snap.torchlight
-            ),
-            target_area: None,
         });
     }
 

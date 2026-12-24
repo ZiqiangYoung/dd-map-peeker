@@ -43,7 +43,6 @@ pub struct ExpeditionSnapshot {
     pub in_tile_index: Option<usize>,
     pub in_battle: bool,
     pub entrance_id: String,
-    pub torchlight: f32,
     pub party: Vec<HeroInfo>,
     pub supplies: BTreeMap<String, SupplyStack>,
     pub extra_loot: Vec<LootItem>,
@@ -55,46 +54,6 @@ pub struct ExpeditionSnapshot {
 impl ExpeditionSnapshot {
     pub fn supply_count(&self, supply_id: &str) -> i32 {
         self.supplies.get(supply_id).map_or(0, |s| s.amount)
-    }
-
-    pub fn torch_band(&self) -> TorchBand {
-        TorchBand::from_level(self.torchlight)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TorchBand {
-    Radiant,
-    Dim,
-    Shadowy,
-    Darkness,
-    PitchBlack,
-}
-
-impl TorchBand {
-    pub fn from_level(torch: f32) -> Self {
-        if torch >= 75.0 {
-            Self::Radiant
-        } else if torch >= 51.0 {
-            Self::Dim
-        } else if torch >= 26.0 {
-            Self::Shadowy
-        } else if torch >= 1.0 {
-            Self::Darkness
-        } else {
-            Self::PitchBlack
-        }
-    }
-
-    pub fn label_zh(self) -> &'static str {
-        match self {
-            Self::Radiant => "耀眼",
-            Self::Dim => "昏暗",
-            Self::Shadowy => "幽暗",
-            Self::Darkness => "黑暗",
-            Self::PitchBlack => "漆黑",
-        }
     }
 }
 

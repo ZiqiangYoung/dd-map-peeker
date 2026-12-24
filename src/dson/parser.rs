@@ -20,9 +20,7 @@ const ASCII4_FIELDS: &[&str] = &[
 ];
 
 const FLOAT_FIELDS: &[&str] = &[
-    "torchlight",
     "start_elapsed_time",
-    "ambush_start_torchlight",
     "shard_consume_percent",
     "current_hp",
     "m_Stress",
@@ -541,7 +539,7 @@ mod tests {
             "base_root",
             &EncNode::Obj(vec![
                 ("in_area".into(), EncNode::Ascii4(*b"rm_a")),
-                ("torchlight".into(), EncNode::Float(87.5)),
+                ("current_hp".into(), EncNode::Float(87.5)),
                 ("flag".into(), EncNode::Bool(true)),
                 ("dungeon".into(), EncNode::Str("crypts".into())),
                 (
@@ -557,7 +555,7 @@ mod tests {
         let root = parsed.get("base_root").expect("base_root exists");
 
         assert_eq!(root.get("in_area").and_then(DsonValue::as_str), Some("rm_a"));
-        assert_eq!(root.get("torchlight").and_then(DsonValue::as_f32), Some(87.5));
+        assert_eq!(root.get("current_hp").and_then(DsonValue::as_f32), Some(87.5));
         assert_eq!(root.get("flag").and_then(DsonValue::as_bool), Some(true));
         assert_eq!(root.get("dungeon").and_then(DsonValue::as_str), Some("crypts"));
         assert_eq!(

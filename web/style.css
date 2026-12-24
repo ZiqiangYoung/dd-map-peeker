@@ -20,8 +20,6 @@
   --dd-muted: #78746a;
   --dd-crimson: #c2220e;    /* harmful */
   --dd-crimson-bright: #ef3f2a;
-  --dd-torch-core: #ff7a00; /* torch_centre */
-  --dd-torch-edge: #5f0400; /* torch_ends */
   --dd-teal: #55998b;       /* scouting */
   --dd-teal-bright: #67d4c8;
   --dd-trap: #9b6fd1;
@@ -139,7 +137,7 @@ body {
 }
 
 /* ==========================================================================
-   Top HUD — Compact Gothic Header + Original Torchlight Overlay
+   Top HUD — Compact Gothic Header
    ========================================================================== */
 
 .top-hud {
@@ -297,120 +295,6 @@ body {
 
 .sync-dot.offline {
   background: var(--dd-crimson-bright);
-}
-
-/* Authentic Torchlight Bar with Original overlays/torch.png */
-.torch-row {
-  margin-top: 6px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.torch-meter {
-  position: relative;
-  flex: 0 1 340px;
-  min-width: 0;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  overflow: visible;
-}
-
-.torch-meter-inner {
-  position: relative;
-  width: 100%;
-  max-width: 340px;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.torch-track {
-  position: relative;
-  width: 94%;
-  height: 7px;
-  background: rgba(12, 10, 9, 0.94);
-  border: 1px solid rgba(90, 82, 68, 0.45);
-  border-radius: 2px;
-  overflow: hidden;
-  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.9);
-}
-
-.torch-fill {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 50%;
-  transition: width 0.45s ease, background 0.45s ease, box-shadow 0.45s ease;
-}
-
-.torch-fill-left {
-  right: 50%;
-  background: linear-gradient(to left, #ff9d2e 0%, #ff7a00 45%, #7a1404 100%);
-}
-
-.torch-fill-right {
-  left: 50%;
-  background: linear-gradient(to right, #ff9d2e 0%, #ff7a00 45%, #7a1404 100%);
-}
-
-.torch-meter.band-dim .torch-fill-left {
-  background: linear-gradient(to left, #e67c1e 0%, #b3420a 55%, #4d0a04 100%);
-}
-.torch-meter.band-dim .torch-fill-right {
-  background: linear-gradient(to right, #e67c1e 0%, #b3420a 55%, #4d0a04 100%);
-}
-
-.torch-meter.band-shadowy .torch-fill-left {
-  background: linear-gradient(to left, #c94816 0%, #7d1510 55%, #2b0714 100%);
-}
-.torch-meter.band-shadowy .torch-fill-right {
-  background: linear-gradient(to right, #c94816 0%, #7d1510 55%, #2b0714 100%);
-}
-
-.torch-meter.band-darkness .torch-fill-left,
-.torch-meter.band-pitch_black .torch-fill-left {
-  background: linear-gradient(to left, #9c1a1a 0%, #40091c 100%);
-}
-.torch-meter.band-darkness .torch-fill-right,
-.torch-meter.band-pitch_black .torch-fill-right {
-  background: linear-gradient(to right, #9c1a1a 0%, #40091c 100%);
-}
-
-.torch-overlay-img {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 100%;
-  height: 34px;
-  object-fit: contain;
-  pointer-events: none;
-  filter: drop-shadow(0 0 6px rgba(255, 130, 20, 0.38));
-}
-
-.torch-readout {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.torch-value {
-  font-family: var(--font-display);
-  font-size: 15px;
-  font-weight: 700;
-  color: #ffb142;
-  text-shadow: 0 0 10px rgba(255, 122, 0, 0.5);
-}
-
-.torch-band {
-  font-size: 11px;
-  color: var(--dd-muted);
 }
 
 /* Actionable Alert Strip */

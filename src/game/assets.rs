@@ -73,11 +73,9 @@ impl AssetResolver {
         })
     }
 
-    /// Resolve a whitelisted UI chrome texture (`overlays/torch.png`, `panels/panel_map.png`, etc.).
+    /// Resolve a whitelisted UI chrome texture (`panels/panel_map.png`, `panels/panel_banner.png`, etc.).
     pub fn ui_asset(&self, name: &str) -> Option<ResolvedAsset> {
         let rel_candidates: &[&str] = match name {
-            "torch" => &["overlays/torch.png"],
-            "torch_flame" => &["overlays/torch_flame.png"],
             "panel_map" => &["panels/panel_map.png"],
             "panel_banner" => &["panels/panel_banner.png"],
             "side_decor" => &["panels/side_decor.png"],
@@ -87,15 +85,7 @@ impl AssetResolver {
             _ => return None,
         };
 
-        if let Some(asset) = self.read_first_png(rel_candidates) {
-            return Some(asset);
-        }
-
-        fallback_ui_svg(name).map(|svg| ResolvedAsset {
-            bytes: svg.into_bytes(),
-            content_type: "image/svg+xml; charset=utf-8",
-            is_original: false,
-        })
+        self.read_first_png(rel_candidates)
     }
 
     /// Resolve a supply or provision icon (`inv_supply+<id>.png`, `inv_provision+_2.png`, DLC).
@@ -384,13 +374,6 @@ fn room_svg(bg: &str, glow: &str, inner: &str) -> String {
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><radialGradient id="rg"><stop offset="0%" stop-color="{glow}"/><stop offset="100%" stop-color="{bg}"/></radialGradient></defs><rect x="0" y="0" width="64" height="64" fill="#4f4f4d"/><rect x="3" y="3" width="58" height="58" fill="#080808"/><rect x="7" y="7" width="50" height="50" fill="url(#rg)" stroke="#6c6b66" stroke-width="2"/>{inner}</svg>"##
     )
-}
-
-fn fallback_ui_svg(name: &str) -> Option<String> {
-    match name {
-        "torch" => Some(r##"<svg xmlns="http://www.w3.org/2000/svg" width="540" height="80" viewBox="0 0 540 80"><line x1="12" y1="40" x2="528" y2="40" stroke="#1c1916" stroke-width="10"/><line x1="12" y1="40" x2="528" y2="40" stroke="#7c7566" stroke-width="2"/><path d="M270 8l8 12h12l-6 12 6 10h-40l6-10-6-12h12z" fill="#181614" stroke="#c8b46e" stroke-width="2"/></svg>"##.into()),
-        _ => None,
-    }
 }
 
 fn fallback_supply_svg(id: &str) -> String {
