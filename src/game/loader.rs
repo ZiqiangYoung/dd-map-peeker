@@ -1,0 +1,759 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+
+use crate::dson::{DsonValue, parse_file};
+use crate::error::{PeekerError, Result};
+use crate::game::catalog::{
+    CurioRisk, curio_catalog_by_hash, difficulty_name, dungeon_name, hero_class_name, length_name,
+    quest_type_name, supply_hash_map, supply_name,
+};
+use crate::game::discovery::make_profile_label;
+use crate::game::model::{
+    AlertSeverity, Area, AreaKind, CurioInfo, DungeonMap, ExpeditionSnapshot, ExpeditionStats,
+    HeroInfo, Knowledge, LootItem, ObjectiveCategory, ObjectiveRef, SupplyStack, TacticalAlert,
+    Tile, TileContent,
+};
+
+/// Strictly read-only loader that parses Darkest Dungeon's binary save files
+/// in `profile_dir` into a rich `ExpeditionSnapshot`.
+pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
+    let map_path = profile_dir.join("persist.map.json");
+    if !map_path.is_file() {
+        return Err(PeekerError::NotInExpedition(profile_dir.to_path_buf()));
+    }
+    let raid_path = profile_dir.join("persist.raid.json");
+
+    let map_doc = parse_file(&map_path)?;
+    let raid_doc = if raid_path.is_file() {
+        parse_file(&raid_path).ok()
+    } else {
+        None
+    };
+
+    let mp = map_doc
+        .get_path(&["base_root", "map"])
+        .ok_or(PeekerError::InvalidSaveStructure("base_root.map"))?;
+    let dyn_areas = mp
+        .get_path(&["static_dynamic", "areas"])
+        .and_then(DsonValue::as_object)
+        .ok_or(PeekerError::InvalidSaveStructure(
+            "map.static_dynamic.areas",
+        ))?;
+    let sta_areas = mp
+        .get_path(&["static_dynamic", "static_save", "base_root", "areas"])
+        .and_then(DsonValue::as_object)
+        .ok_or(PeekerError::InvalidSaveStructure(
+            "map.static_dynamic.static_save.base_root.areas",
+        ))?;
+
+    let raid_root = raid_doc.as_ref().and_then(|d| d.get("base_root"));
+    let ri = raid_root.and_then(|r| r.get("raid_instance"));
+
+    let dungeon_id = ri
+        .and_then(|v| v.get("dungeon"))
+        .and_then(DsonValue::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let quest_type = ri
+        .and_then(|v| v.get("type"))
+        .and_then(DsonValue::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let difficulty = ri
+        .and_then(|v| v.get("difficulty"))
+        .and_then(DsonValue::as_i32)
+        .unwrap_or(0);
+    let length = ri
+        .and_then(|v| v.get("length"))
+        .and_then(DsonValue::as_i32)
+        .unwrap_or(0);
+    let goal_ids = ri
+        .and_then(|v| v.get("goal_ids"))
+        .map(DsonValue::as_string_vec)
+        .unwrap_or_default();
+
+    let entrance_id = mp
+        .get("entrance_id")
+        .and_then(DsonValue::as_str)
+        .unwrap_or("rm_a")
+        .to_string();
+    let in_area = raid_root
+        .and_then(|r| r.get("in_area"))
+        .and_then(DsonValue::as_str)
+        .unwrap_or(&entrance_id)
+        .to_string();
+    let in_tile_index = raid_root
+        .and_then(|r| r.get("areatile"))
+        .and_then(DsonValue::as_i32)
+        .and_then(|v| usize::try_from(v).ok());
+    let torchlight = raid_root
+        .and_then(|r| r.get("torchlight"))
+        .and_then(DsonValue::as_f32)
+        .unwrap_or(100.0);
+
+    let tracker_hints = load_tracker_hints(profile_dir);
+    let (curio_lookup, _quest_hashes) =
+        resolve_curios(dyn_areas, &quest_type, &goal_ids, &tracker_hints);
+
+    let party_ids = raid_root
+        .and_then(|r| r.get_path(&["party", "heroes"]))
+        .and_then(DsonValue::as_i32_slice)
+        .unwrap_or(&[]);
+    let party = load_party_info(profile_dir, party_ids);
+
+    let (supplies, extra_loot) = extract_inventory(raid_root);
+
+    let map = build_dungeon_map(sta_areas, dyn_areas, &entrance_id, &curio_lookup)?;
+
+    let mut snapshot = ExpeditionSnapshot {
+        profile_label: make_profile_label(profile_dir),
+        profile_dir: profile_dir.to_path_buf(),
+        is_demo: false,
+        dungeon_name: dungeon_name(&dungeon_id).to_string(),
+        dungeon_id,
+        difficulty,
+        difficulty_name: difficulty_name(difficulty).to_string(),
+        length,
+        length_name: length_name(length).to_string(),
+        quest_type_name: quest_type_name(&quest_type).to_string(),
+        quest_type,
+        goal_ids,
+        in_area,
+        in_tile_index,
+        entrance_id,
+        torchlight,
+        party,
+        supplies,
+        extra_loot,
+        map,
+        stats: ExpeditionStats::default(),
+        alerts: Vec::new(),
+    };
+
+    recompute_stats_and_alerts(&mut snapshot);
+    Ok(snapshot)
+}
+
+fn load_tracker_hints(profile_dir: &Path) -> HashMap<i32, Vec<(String, String)>> {
+    let tracker_path = profile_dir.join("persist.curio_tracker.json");
+    let mut hints: HashMap<i32, Vec<(String, String)>> = HashMap::new();
+    let Ok(doc) = parse_file(&tracker_path) else {
+        return hints;
+    };
+    let Some(results) = doc
+        .get_path(&["base_root", "tracked_results"])
+        .and_then(DsonValue::as_object)
+    else {
+        return hints;
+    };
+
+    let supply_hashes = supply_hash_map();
+    for entry in results.values() {
+        let Some(prop_h) = entry.get("prop_name_id").and_then(DsonValue::as_i32) else {
+            continue;
+        };
+        let Some(item_h) = entry.get("item_id_hash").and_then(DsonValue::as_i32) else {
+            continue;
+        };
+        let res = entry
+            .get("curio_tracker_id")
+            .and_then(DsonValue::as_str)
+            .unwrap_or("")
+            .to_string();
+        let item_name = supply_hashes
+            .get(&item_h)
+            .map(|(_, zh)| (*zh).to_string())
+            .unwrap_or_else(|| format!("#{item_h}"));
+        hints.entry(prop_h).or_default().push((item_name, res));
+    }
+    hints
+}
+
+fn resolve_curios(
+    dyn_areas: &BTreeMap<String, DsonValue>,
+    quest_type: &str,
+    goal_ids: &[String],
+    tracker_hints: &HashMap<i32, Vec<(String, String)>>,
+) -> (HashMap<i32, CurioInfo>, HashSet<i32>) {
+    let catalog = curio_catalog_by_hash();
+    let mut resolved = HashMap::new();
+    let mut quest_hashes = HashSet::new();
+
+    // Count occurrences of every curio hash across the expedition
+    let mut counts: HashMap<i32, usize> = HashMap::new();
+    for da in dyn_areas.values() {
+        if let Some(tiles) = da.get("tiles").and_then(DsonValue::as_object) {
+            for dt in tiles.values() {
+                if let Some(ch) = dt.get("curio_prop").and_then(DsonValue::as_i32)
+                    && ch != 0
+                {
+                    *counts.entry(ch).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    let is_quest_curio_mission = matches!(quest_type, "gather" | "activate");
+    let goal_label = if goal_ids.is_empty() {
+        quest_type.to_string()
+    } else {
+        goal_ids.join(", ")
+    };
+
+    for (&ch, &cnt) in &counts {
+        if let Some(def) = catalog.get(&ch) {
+            let is_quest = def.risk == CurioRisk::Quest || def.name_zh.starts_with('★');
+            if is_quest {
+                quest_hashes.insert(ch);
+            }
+            resolved.insert(
+                ch,
+                CurioInfo {
+                    hash: ch,
+                    name: def.name_zh.to_string(),
+                    tip: def.tip.to_string(),
+                    recommended_supply: def.recommended_supply.map(str::to_string),
+                    alt_supply: def.alt_supply.map(str::to_string),
+                    is_quest,
+                    risk: def.risk,
+                },
+            );
+            continue;
+        }
+
+        // Heuristic deduction for uncatalogued gather/activate quest curios:
+        // they appear 3 times and are absent from the standard curio tracker.
+        if is_quest_curio_mission && !tracker_hints.contains_key(&ch) && cnt == 3 {
+            quest_hashes.insert(ch);
+            resolved.insert(
+                ch,
+                CurioInfo {
+                    hash: ch,
+                    name: format!("★任务物品 ({goal_label})"),
+                    tip: "直接互动拾取/激活".to_string(),
+                    recommended_supply: None,
+                    alt_supply: None,
+                    is_quest: true,
+                    risk: CurioRisk::Quest,
+                },
+            );
+        } else if let Some(list) = tracker_hints.get(&ch) {
+            let tip_parts: Vec<String> = list
+                .iter()
+                .map(|(it, res)| {
+                    if res.is_empty() {
+                        format!("{it}→有效")
+                    } else {
+                        format!("{it}→{res}")
+                    }
+                })
+                .collect();
+            resolved.insert(
+                ch,
+                CurioInfo {
+                    hash: ch,
+                    name: format!("未知奇物 ({ch})"),
+                    tip: format!("历史记录: {}", tip_parts.join(", ")),
+                    recommended_supply: None,
+                    alt_supply: None,
+                    is_quest: false,
+                    risk: CurioRisk::Caution,
+                },
+            );
+        } else {
+            resolved.insert(
+                ch,
+                CurioInfo {
+                    hash: ch,
+                    name: format!("未知奇物 ({ch})"),
+                    tip: "暂无词典记录，请谨慎互动".to_string(),
+                    recommended_supply: None,
+                    alt_supply: None,
+                    is_quest: false,
+                    risk: CurioRisk::Caution,
+                },
+            );
+        }
+    }
+
+    (resolved, quest_hashes)
+}
+
+fn load_party_info(profile_dir: &Path, hero_ids: &[i32]) -> Vec<HeroInfo> {
+    if hero_ids.is_empty() {
+        return Vec::new();
+    }
+    let roster_path = profile_dir.join("persist.roster.json");
+    let Ok(doc) = parse_file(&roster_path) else {
+        return Vec::new();
+    };
+    let Some(heroes) = doc
+        .get_path(&["base_root", "heroes"])
+        .and_then(DsonValue::as_object)
+    else {
+        return Vec::new();
+    };
+
+    let mut party = Vec::with_capacity(hero_ids.len());
+    for &hid in hero_ids {
+        let Some(hero) = heroes.get(&hid.to_string()) else {
+            continue;
+        };
+        let hd = hero
+            .get_path(&["hero_file_data", "raw_data", "base_root"])
+            .unwrap_or(hero);
+        let actor = hd.get("actor");
+        let class_id = hd
+            .get("heroClass")
+            .and_then(DsonValue::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let name = actor
+            .and_then(|a| a.get("name"))
+            .and_then(DsonValue::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("#{hid}"));
+        let hp = actor
+            .and_then(|a| a.get("current_hp"))
+            .and_then(DsonValue::as_f32);
+        let stress = hd.get("m_Stress").and_then(DsonValue::as_f32);
+
+        party.push(HeroInfo {
+            id: hid,
+            name,
+            class_zh: hero_class_name(&class_id).to_string(),
+            class_id,
+            hp,
+            stress,
+        });
+    }
+    party
+}
+
+fn extract_inventory(
+    raid_root: Option<&DsonValue>,
+) -> (BTreeMap<String, SupplyStack>, Vec<LootItem>) {
+    let mut supplies: BTreeMap<String, SupplyStack> = BTreeMap::new();
+    let mut extra_loot: Vec<LootItem> = Vec::new();
+
+    let Some(items) = raid_root
+        .and_then(|r| r.get_path(&["party", "inventory", "items"]))
+        .and_then(DsonValue::as_object)
+    else {
+        return (supplies, extra_loot);
+    };
+
+    for item in items.values() {
+        let amount = item.get("amount").and_then(DsonValue::as_i32).unwrap_or(0);
+        if amount <= 0 {
+            continue;
+        }
+        let itype = item.get("type").and_then(DsonValue::as_str).unwrap_or("");
+        let iid = item.get("id").and_then(DsonValue::as_str).unwrap_or("");
+
+        match itype {
+            "provision" => {
+                let entry = supplies.entry("food".to_string()).or_insert(SupplyStack {
+                    id: "food".to_string(),
+                    name_zh: "食物".to_string(),
+                    amount: 0,
+                });
+                entry.amount += amount;
+            }
+            "supply" => {
+                let key = if iid.is_empty() { "supply" } else { iid }.to_string();
+                let name_zh = if iid.is_empty() {
+                    "补给".to_string()
+                } else {
+                    let mapped = supply_name(iid);
+                    if mapped == "补给品" {
+                        iid.to_string()
+                    } else {
+                        mapped.to_string()
+                    }
+                };
+                let entry = supplies.entry(key.clone()).or_insert(SupplyStack {
+                    id: key,
+                    name_zh,
+                    amount: 0,
+                });
+                entry.amount += amount;
+            }
+            "" => {}
+            other => {
+                extra_loot.push(LootItem {
+                    item_type: other.to_string(),
+                    id: iid.to_string(),
+                    amount,
+                });
+            }
+        }
+    }
+
+    (supplies, extra_loot)
+}
+
+fn build_dungeon_map(
+    sta_areas: &BTreeMap<String, DsonValue>,
+    dyn_areas: &BTreeMap<String, DsonValue>,
+    entrance_id: &str,
+    curio_lookup: &HashMap<i32, CurioInfo>,
+) -> Result<DungeonMap> {
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for sa in sta_areas.values() {
+        if let Some(tiles) = sa.get("tiles").and_then(DsonValue::as_object) {
+            for t in tiles.values() {
+                if let Some(pos) = t.get("mappos").and_then(DsonValue::as_f32_slice)
+                    && pos.len() >= 2
+                {
+                    xs.push(pos[0]);
+                    ys.push(pos[1]);
+                }
+            }
+        }
+    }
+
+    if xs.is_empty() || ys.is_empty() {
+        return Err(PeekerError::InvalidSaveStructure("tile mappos coordinates"));
+    }
+
+    let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let width = (max_x - min_x).round() as i32 + 1;
+    let height = (max_y - min_y).round() as i32 + 1;
+
+    let mut areas = BTreeMap::new();
+    let mut coord_index = BTreeMap::new();
+
+    for (aid, sa) in sta_areas {
+        let da = dyn_areas.get(aid);
+        let kind = if sa.get("kind").and_then(DsonValue::as_i32).unwrap_or(0) == 0 {
+            AreaKind::Room
+        } else {
+            AreaKind::Corridor
+        };
+        let knowledge = Knowledge::from_code(
+            da.and_then(|d| d.get("knowledge"))
+                .and_then(DsonValue::as_i32)
+                .unwrap_or(0),
+        );
+
+        let mut tile_entries: Vec<(usize, &String, &DsonValue)> = sa
+            .get("tiles")
+            .and_then(DsonValue::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        let idx = k
+                            .strip_prefix("tile")
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        (idx, k, v)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        tile_entries.sort_by_key(|(idx, _, _)| *idx);
+
+        let mut tiles = Vec::with_capacity(tile_entries.len());
+        for (idx, tk, st_tile) in tile_entries {
+            let Some(pos) = st_tile.get("mappos").and_then(DsonValue::as_f32_slice) else {
+                continue;
+            };
+            if pos.len() < 2 {
+                continue;
+            }
+            let gx = (pos[0] - min_x).round() as i32;
+            let gy = (pos[1] - min_y).round() as i32;
+
+            let dt_tile = da
+                .and_then(|d| d.get("tiles"))
+                .and_then(|t| t.get(tk));
+
+            let content_code = dt_tile
+                .and_then(|t| t.get("content"))
+                .and_then(DsonValue::as_i32)
+                .unwrap_or(0);
+            let curio_hash = dt_tile
+                .and_then(|t| t.get("curio_prop"))
+                .and_then(DsonValue::as_i32)
+                .unwrap_or(0);
+            let door_to = st_tile
+                .get_path(&["door_to", "area_to"])
+                .and_then(DsonValue::as_str)
+                .map(str::to_string);
+
+            let curio = if curio_hash != 0 {
+                curio_lookup.get(&curio_hash).cloned()
+            } else {
+                None
+            };
+
+            coord_index.insert((gx, gy), (aid.clone(), tiles.len()));
+            tiles.push(Tile {
+                index: idx,
+                key: tk.clone(),
+                gx,
+                gy,
+                content: TileContent::from_code(content_code),
+                curio,
+                door_to,
+            });
+        }
+
+        let endpoints = if kind == AreaKind::Corridor && !tiles.is_empty() {
+            let a = tiles
+                .first()
+                .and_then(|t| t.door_to.clone())
+                .unwrap_or_else(|| "?".to_string());
+            let b = tiles
+                .last()
+                .and_then(|t| t.door_to.clone())
+                .unwrap_or_else(|| "?".to_string());
+            Some((a, b))
+        } else {
+            None
+        };
+
+        areas.insert(
+            aid.clone(),
+            Area {
+                id: aid.clone(),
+                kind,
+                knowledge,
+                is_secret: aid.starts_with("sec"),
+                is_entrance: aid == entrance_id,
+                tiles,
+                endpoints,
+            },
+        );
+    }
+
+    Ok(DungeonMap {
+        width,
+        height,
+        min_x,
+        min_y,
+        areas,
+        coord_index,
+    })
+}
+
+/// Recompute aggregated expedition statistics and actionable tactical warnings.
+pub fn recompute_stats_and_alerts(snap: &mut ExpeditionSnapshot) {
+    let mut stats = ExpeditionStats::default();
+
+    for area in snap.map.areas.values() {
+        match area.kind {
+            AreaKind::Room => {
+                if !area.is_secret {
+                    stats.total_rooms += 1;
+                    if area.knowledge == Knowledge::Visited {
+                        stats.visited_rooms += 1;
+                    }
+                }
+                if let Some(tile) = area.tiles.first() {
+                    if tile.content.has_battle() {
+                        stats.room_battles += 1;
+                    }
+                    if tile.content.is_boss() {
+                        stats.quest_objectives.push(ObjectiveRef {
+                            area_id: area.id.clone(),
+                            tile_key: Some(tile.key.clone()),
+                            category: ObjectiveCategory::Boss,
+                            summary: format!("Boss 房 {}", area.id),
+                        });
+                    }
+                    if let Some(curio) = &tile.curio {
+                        stats.curios_total += 1;
+                        if curio.is_quest {
+                            stats.quest_objectives.push(ObjectiveRef {
+                                area_id: area.id.clone(),
+                                tile_key: Some(tile.key.clone()),
+                                category: ObjectiveCategory::Quest,
+                                summary: format!("房间 {} · {}", area.id, curio.name),
+                            });
+                        }
+                        if curio.risk == CurioRisk::Danger {
+                            stats.danger_curios.push(ObjectiveRef {
+                                area_id: area.id.clone(),
+                                tile_key: Some(tile.key.clone()),
+                                category: ObjectiveCategory::DangerCurio,
+                                summary: format!("房间 {} · {}", area.id, curio.name),
+                            });
+                        }
+                    } else if tile.content.is_quest_content() {
+                        stats.quest_objectives.push(ObjectiveRef {
+                            area_id: area.id.clone(),
+                            tile_key: Some(tile.key.clone()),
+                            category: ObjectiveCategory::Quest,
+                            summary: format!("任务房间 {}", area.id),
+                        });
+                    }
+                    if area.is_secret {
+                        let detail = tile
+                            .curio
+                            .as_ref()
+                            .map(|c| format!("{} ({})", c.name, c.tip))
+                            .unwrap_or_else(|| tile.content.label_zh().to_string());
+                        stats.secret_locations.push(ObjectiveRef {
+                            area_id: area.id.clone(),
+                            tile_key: Some(tile.key.clone()),
+                            category: ObjectiveCategory::Secret,
+                            summary: format!("隐藏房 {} · {}", area.id, detail),
+                        });
+                    }
+                }
+            }
+            AreaKind::Corridor => {
+                let ep = area
+                    .endpoints
+                    .as_ref()
+                    .map(|(a, b)| format!("{a}↔{b}"))
+                    .unwrap_or_default();
+                for tile in &area.tiles {
+                    if tile.content.has_battle() {
+                        stats.corridor_battles += 1;
+                    }
+                    match tile.content {
+                        TileContent::Trap => {
+                            stats.traps += 1;
+                            stats.traps_list.push(ObjectiveRef {
+                                area_id: area.id.clone(),
+                                tile_key: Some(tile.key.clone()),
+                                category: ObjectiveCategory::Trap,
+                                summary: format!("{} ({}) {}", area.id, ep, tile.key),
+                            });
+                        }
+                        TileContent::Obstacle => {
+                            stats.obstacles += 1;
+                            stats.obstacles_list.push(ObjectiveRef {
+                                area_id: area.id.clone(),
+                                tile_key: Some(tile.key.clone()),
+                                category: ObjectiveCategory::Obstacle,
+                                summary: format!("{} ({}) {}", area.id, ep, tile.key),
+                            });
+                        }
+                        TileContent::HungerCheck => {
+                            stats.hunger_checks += 1;
+                            stats.hunger_list.push(ObjectiveRef {
+                                area_id: area.id.clone(),
+                                tile_key: Some(tile.key.clone()),
+                                category: ObjectiveCategory::Hunger,
+                                summary: format!("{} ({}) {}", area.id, ep, tile.key),
+                            });
+                        }
+                        TileContent::SecretEntrance => {
+                            let target = tile.door_to.as_deref().unwrap_or("sec0");
+                            stats.secret_locations.push(ObjectiveRef {
+                                area_id: area.id.clone(),
+                                tile_key: Some(tile.key.clone()),
+                                category: ObjectiveCategory::Secret,
+                                summary: format!(
+                                    "隐藏入口 {} ({}) {} → {}",
+                                    area.id, ep, tile.key, target
+                                ),
+                            });
+                        }
+                        _ => {}
+                    }
+                    if let Some(curio) = &tile.curio {
+                        stats.curios_total += 1;
+                        if curio.is_quest {
+                            stats.quest_objectives.push(ObjectiveRef {
+                                area_id: area.id.clone(),
+                                tile_key: Some(tile.key.clone()),
+                                category: ObjectiveCategory::Quest,
+                                summary: format!("{} ({}) {} · {}", area.id, ep, tile.key, curio.name),
+                            });
+                        }
+                        if curio.risk == CurioRisk::Danger {
+                            stats.danger_curios.push(ObjectiveRef {
+                                area_id: area.id.clone(),
+                                tile_key: Some(tile.key.clone()),
+                                category: ObjectiveCategory::DangerCurio,
+                                summary: format!("{} ({}) {} · {}", area.id, ep, tile.key, curio.name),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Generate smart tactical alerts by cross-referencing map hazards against inventory!
+    let mut alerts = Vec::new();
+
+    let shovels = snap.supply_count("shovel");
+    if stats.obstacles > 0 && (shovels as usize) < stats.obstacles {
+        alerts.push(TacticalAlert {
+            severity: AlertSeverity::Critical,
+            message: format!(
+                "铲子短缺！图上还有 {} 处障碍物，背包仅剩 {} 把铲子",
+                stats.obstacles, shovels
+            ),
+            target_area: stats.obstacles_list.first().map(|o| o.area_id.clone()),
+        });
+    }
+
+    let keys = snap.supply_count("skeleton_key");
+    if !stats.secret_locations.is_empty() {
+        if keys <= 0 {
+            alerts.push(TacticalAlert {
+                severity: AlertSeverity::Warning,
+                message: "本图存在隐藏房间，但背包缺少万能钥匙（开箱将错失珍稀宝石）".into(),
+                target_area: stats.secret_locations.first().map(|o| o.area_id.clone()),
+            });
+        } else {
+            alerts.push(TacticalAlert {
+                severity: AlertSeverity::Info,
+                message: format!(
+                    "已定位隐藏房间，背包备有 {} 把万能钥匙，请预留 1 把！",
+                    keys
+                ),
+                target_area: stats.secret_locations.first().map(|o| o.area_id.clone()),
+            });
+        }
+    }
+
+    let food = snap.supply_count("food");
+    let needed_food = stats.hunger_checks * 4;
+    if stats.hunger_checks > 0 && (food as usize) < needed_food {
+        alerts.push(TacticalAlert {
+            severity: AlertSeverity::Warning,
+            message: format!(
+                "食物预警！图上仍有 {} 处饥饿检定(约需 {} 份食物)，当前剩余 {} 份",
+                stats.hunger_checks, needed_food, food
+            ),
+            target_area: stats.hunger_list.first().map(|o| o.area_id.clone()),
+        });
+    }
+
+    if !stats.danger_curios.is_empty() {
+        alerts.push(TacticalAlert {
+            severity: AlertSeverity::Warning,
+            message: format!(
+                "发现 {} 处高危奇物（如蹒跚者祭坛），互动前请核对！",
+                stats.danger_curios.len()
+            ),
+            target_area: stats.danger_curios.first().map(|o| o.area_id.clone()),
+        });
+    }
+
+    if snap.torchlight <= 25.0 {
+        alerts.push(TacticalAlert {
+            severity: AlertSeverity::Critical,
+            message: format!(
+                "火把值偏低 ({:.0})，高概率遭遇偷袭与蹒跚者！",
+                snap.torchlight
+            ),
+            target_area: None,
+        });
+    }
+
+    snap.stats = stats;
+    snap.alerts = alerts;
+}

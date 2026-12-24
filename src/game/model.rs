@@ -1,0 +1,422 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use serde::Serialize;
+
+use crate::game::catalog::CurioRisk;
+
+/// A discovered Darkest Dungeon save profile on disk.
+#[derive(Debug, Clone)]
+pub struct ProfileCandidate {
+    pub dir: PathBuf,
+    pub label: String,
+    pub in_expedition: bool,
+    pub modified: Option<SystemTime>,
+}
+
+/// Complete, strictly read-only snapshot of an active Darkest Dungeon expedition.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExpeditionSnapshot {
+    pub profile_label: String,
+    pub profile_dir: PathBuf,
+    pub is_demo: bool,
+    pub dungeon_id: String,
+    pub dungeon_name: String,
+    pub difficulty: i32,
+    pub difficulty_name: String,
+    pub length: i32,
+    pub length_name: String,
+    pub quest_type: String,
+    pub quest_type_name: String,
+    pub goal_ids: Vec<String>,
+    pub in_area: String,
+    pub in_tile_index: Option<usize>,
+    pub entrance_id: String,
+    pub torchlight: f32,
+    pub party: Vec<HeroInfo>,
+    pub supplies: BTreeMap<String, SupplyStack>,
+    pub extra_loot: Vec<LootItem>,
+    pub map: DungeonMap,
+    pub stats: ExpeditionStats,
+    pub alerts: Vec<TacticalAlert>,
+}
+
+impl ExpeditionSnapshot {
+    pub fn supply_count(&self, supply_id: &str) -> i32 {
+        self.supplies.get(supply_id).map_or(0, |s| s.amount)
+    }
+
+    pub fn torch_band(&self) -> TorchBand {
+        TorchBand::from_level(self.torchlight)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TorchBand {
+    Radiant,
+    Dim,
+    Shadowy,
+    Darkness,
+    PitchBlack,
+}
+
+impl TorchBand {
+    pub fn from_level(torch: f32) -> Self {
+        if torch >= 75.0 {
+            Self::Radiant
+        } else if torch >= 51.0 {
+            Self::Dim
+        } else if torch >= 26.0 {
+            Self::Shadowy
+        } else if torch >= 1.0 {
+            Self::Darkness
+        } else {
+            Self::PitchBlack
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Radiant => "耀眼 Radiant",
+            Self::Dim => "昏暗 Dim",
+            Self::Shadowy => "幽暗 Shadowy",
+            Self::Darkness => "黑暗 Darkness",
+            Self::PitchBlack => "漆黑 Pitch Black",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HeroInfo {
+    pub id: i32,
+    pub name: String,
+    pub class_id: String,
+    pub class_zh: String,
+    pub hp: Option<f32>,
+    pub stress: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SupplyStack {
+    pub id: String,
+    pub name_zh: String,
+    pub amount: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LootItem {
+    pub item_type: String,
+    pub id: String,
+    pub amount: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DungeonMap {
+    pub width: i32,
+    pub height: i32,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub areas: BTreeMap<String, Area>,
+    /// Quick lookup from normalized grid coordinate `(gx, gy)` to `(area_id, tile_index)`.
+    #[serde(skip)]
+    pub coord_index: BTreeMap<(i32, i32), (String, usize)>,
+}
+
+impl DungeonMap {
+    pub fn area(&self, id: &str) -> Option<&Area> {
+        self.areas.get(id)
+    }
+
+    pub fn rooms(&self) -> impl Iterator<Item = &Area> {
+        self.areas.values().filter(|a| a.kind == AreaKind::Room)
+    }
+
+    pub fn corridors(&self) -> impl Iterator<Item = &Area> {
+        self.areas.values().filter(|a| a.kind == AreaKind::Corridor)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AreaKind {
+    Room,
+    Corridor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Knowledge {
+    Hidden,
+    Unexplored,
+    Scouted,
+    Visited,
+}
+
+impl Knowledge {
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            0 => Self::Hidden,
+            1 => Self::Unexplored,
+            2 => Self::Scouted,
+            3 => Self::Visited,
+            _ => Self::Unexplored,
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Hidden => "隐藏",
+            Self::Unexplored => "未探",
+            Self::Scouted => "已侦",
+            Self::Visited => "已访",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TileContent {
+    Empty,
+    Battle,
+    BossBattle,
+    Trap,
+    Obstacle,
+    EmptyRoom,
+    BattleAndCurio,
+    Curio,
+    HungerCheck,
+    SecretTreasure,
+    BattleAndTreasure,
+    QuestRoom,
+    BattleAndQuestCurio,
+    SecretEntrance,
+    Unknown(i32),
+}
+
+impl TileContent {
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            0 => Self::Empty,
+            1 => Self::Battle,
+            2 => Self::BossBattle,
+            3 => Self::Trap,
+            4 => Self::Obstacle,
+            5 => Self::EmptyRoom,
+            6 => Self::BattleAndCurio,
+            7 => Self::Curio,
+            8 => Self::HungerCheck,
+            9 => Self::SecretTreasure,
+            10 => Self::BattleAndTreasure,
+            11 => Self::QuestRoom,
+            12 => Self::BattleAndQuestCurio,
+            13 => Self::SecretEntrance,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Empty => "空",
+            Self::Battle => "战斗",
+            Self::BossBattle => "Boss 战",
+            Self::Trap => "陷阱",
+            Self::Obstacle => "障碍物(需铲子)",
+            Self::EmptyRoom => "空房间",
+            Self::BattleAndCurio => "战斗 + 奇物",
+            Self::Curio => "奇物",
+            Self::HungerCheck => "饥饿检定",
+            Self::SecretTreasure => "隐藏宝箱",
+            Self::BattleAndTreasure => "战斗 + 宝箱",
+            Self::QuestRoom => "任务房间",
+            Self::BattleAndQuestCurio => "战斗 + 任务奇物",
+            Self::SecretEntrance => "隐藏房间入口",
+            Self::Unknown(_) => "未知事件",
+        }
+    }
+
+    pub fn has_battle(self) -> bool {
+        matches!(
+            self,
+            Self::Battle
+                | Self::BossBattle
+                | Self::BattleAndCurio
+                | Self::BattleAndTreasure
+                | Self::BattleAndQuestCurio
+        )
+    }
+
+    pub fn is_boss(self) -> bool {
+        matches!(self, Self::BossBattle)
+    }
+
+    pub fn is_quest_content(self) -> bool {
+        matches!(self, Self::QuestRoom | Self::BattleAndQuestCurio)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CurioInfo {
+    pub hash: i32,
+    pub name: String,
+    pub tip: String,
+    pub recommended_supply: Option<String>,
+    pub alt_supply: Option<String>,
+    pub is_quest: bool,
+    pub risk: CurioRisk,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Tile {
+    pub index: usize,
+    pub key: String,
+    pub gx: i32,
+    pub gy: i32,
+    pub content: TileContent,
+    pub curio: Option<CurioInfo>,
+    pub door_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Area {
+    pub id: String,
+    pub kind: AreaKind,
+    pub knowledge: Knowledge,
+    pub is_secret: bool,
+    pub is_entrance: bool,
+    pub tiles: Vec<Tile>,
+    /// For corridors: the two room IDs connected at tile0 and tileN.
+    pub endpoints: Option<(String, String)>,
+}
+
+impl Area {
+    /// Short display badge for rooms (e.g., `'A'`, `'*'`).
+    pub fn room_badge(&self) -> char {
+        if self.is_secret {
+            '*'
+        } else {
+            self.id
+                .chars()
+                .nth(3)
+                .map(|c| c.to_ascii_uppercase())
+                .unwrap_or('R')
+        }
+    }
+
+    /// Representative center grid position for cursor navigation & camera focus.
+    pub fn center_pos(&self) -> (i32, i32) {
+        if self.tiles.is_empty() {
+            return (0, 0);
+        }
+        let mid = &self.tiles[self.tiles.len() / 2];
+        (mid.gx, mid.gy)
+    }
+
+    pub fn has_quest_target(&self) -> bool {
+        self.tiles.iter().any(|t| {
+            t.content.is_quest_content() || t.curio.as_ref().is_some_and(|c| c.is_quest)
+        })
+    }
+
+    pub fn has_secret_entrance(&self) -> bool {
+        self.tiles
+            .iter()
+            .any(|t| t.content == TileContent::SecretEntrance)
+    }
+
+    pub fn has_battle(&self) -> bool {
+        self.tiles.iter().any(|t| t.content.has_battle())
+    }
+
+    pub fn has_boss(&self) -> bool {
+        self.tiles.iter().any(|t| t.content.is_boss())
+    }
+
+    pub fn has_obstacle(&self) -> bool {
+        self.tiles
+            .iter()
+            .any(|t| t.content == TileContent::Obstacle)
+    }
+
+    pub fn has_hunger(&self) -> bool {
+        self.tiles
+            .iter()
+            .any(|t| t.content == TileContent::HungerCheck)
+    }
+
+    pub fn has_trap(&self) -> bool {
+        self.tiles.iter().any(|t| t.content == TileContent::Trap)
+    }
+
+    pub fn has_danger_curio(&self) -> bool {
+        self.tiles
+            .iter()
+            .any(|t| t.curio.as_ref().is_some_and(|c| c.risk == CurioRisk::Danger))
+    }
+
+    pub fn is_notable(&self) -> bool {
+        self.is_secret
+            || self.is_entrance
+            || self.has_quest_target()
+            || self.has_secret_entrance()
+            || self.has_battle()
+            || self.has_obstacle()
+            || self.has_hunger()
+            || self.has_trap()
+            || self.tiles.iter().any(|t| t.curio.is_some())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ObjectiveRef {
+    pub area_id: String,
+    pub tile_key: Option<String>,
+    pub category: ObjectiveCategory,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectiveCategory {
+    Quest,
+    Secret,
+    Boss,
+    Obstacle,
+    Hunger,
+    Trap,
+    DangerCurio,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ExpeditionStats {
+    pub total_rooms: usize,
+    pub visited_rooms: usize,
+    pub room_battles: usize,
+    pub corridor_battles: usize,
+    pub traps: usize,
+    pub obstacles: usize,
+    pub hunger_checks: usize,
+    pub curios_total: usize,
+    pub quest_objectives: Vec<ObjectiveRef>,
+    pub secret_locations: Vec<ObjectiveRef>,
+    pub obstacles_list: Vec<ObjectiveRef>,
+    pub hunger_list: Vec<ObjectiveRef>,
+    pub traps_list: Vec<ObjectiveRef>,
+    pub danger_curios: Vec<ObjectiveRef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertSeverity {
+    Critical,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TacticalAlert {
+    pub severity: AlertSeverity,
+    pub message: String,
+    pub target_area: Option<String>,
+}
