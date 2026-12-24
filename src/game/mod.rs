@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod catalog;
 pub mod demo;
 pub mod discovery;

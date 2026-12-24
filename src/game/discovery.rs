@@ -27,6 +27,7 @@ pub fn list_profiles(explicit: Option<&Path>) -> Vec<ProfileCandidate> {
         } else {
             fs::metadata(&game_file).and_then(|m| m.modified()).ok()
         };
+        let modified_unix = ProfileCandidate::epoch_secs(modified);
         let label = label_hint.unwrap_or_else(|| make_profile_label(&canonical));
         seen.push(canonical.clone());
         results.push(ProfileCandidate {
@@ -34,6 +35,7 @@ pub fn list_profiles(explicit: Option<&Path>) -> Vec<ProfileCandidate> {
             label,
             in_expedition,
             modified,
+            modified_unix,
         });
     };
 

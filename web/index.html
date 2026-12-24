@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#050506" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>暗黑地牢 · 远征全图透视</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Subtle atmospheric dungeon backdrop (original loading screen art) -->
+    <div id="bgBackdrop" class="bg-backdrop" aria-hidden="true"></div>
+
+    <!-- Main workspace: Map Stage + Desktop Side Panel -->
+    <main class="workspace">
+      <section class="map-stage" aria-label="地牢全图">
+        <!-- High-DPI Interactive Darkest Dungeon Map Canvas -->
+        <canvas id="mapCanvas" class="map-canvas"></canvas>
+
+        <!-- Compact Top HUD Overlay -->
+        <header id="topHud" class="top-hud">
+          <div class="hud-row">
+            <div class="dungeon-title-group">
+              <div class="dungeon-name-line">
+                <h1 id="dungeonName" class="dungeon-name">暗黑地牢</h1>
+                <span id="difficultyBadge" class="meta-pill">连接中</span>
+                <span id="battleBadge" class="battle-pill hidden">⚔ 战斗中</span>
+              </div>
+              <div class="quest-subline">
+                <span id="questType">等待存档同步…</span>
+                <span class="dot-sep">·</span>
+                <span id="roomProgress">房间 0/0</span>
+              </div>
+            </div>
+
+            <div class="hud-actions">
+              <button id="sourceBtn" class="source-pill" type="button" title="切换存档或演示模式">
+                <span id="syncDot" class="sync-dot connecting"></span>
+                <span id="sourceLabel">连接中</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Authentic Darkest Dungeon Iron-Crown Torchlight Bar -->
+          <div id="torchRow" class="torch-row">
+            <div class="torch-meter" aria-label="火把亮度">
+              <div class="torch-meter-inner">
+                <div class="torch-track">
+                  <div id="torchFillLeft" class="torch-fill torch-fill-left"></div>
+                  <div id="torchFillRight" class="torch-fill torch-fill-right"></div>
+                </div>
+                <img
+                  id="torchOverlayImg"
+                  class="torch-overlay-img"
+                  src="/assets/ui/torch"
+                  alt=""
+                  draggable="false"
+                />
+              </div>
+            </div>
+            <div class="torch-readout">
+              <span id="torchValue" class="torch-value">100</span>
+              <span id="torchBand" class="torch-band">耀眼</span>
+            </div>
+          </div>
+
+          <!-- Actionable Tactical Alerts (only shown when relevant) -->
+          <div id="alertStrip" class="alert-strip hidden" role="status"></div>
+        </header>
+
+        <!-- Right-Edge Thumb-Reachable Map Controls -->
+        <div id="mapControls" class="map-controls" aria-label="地图控制">
+          <button id="btnCenterParty" class="ctrl-btn" type="button" title="定位队伍" aria-label="定位队伍">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="7" />
+              <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+              <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+            </svg>
+          </button>
+          <button id="btnFitMap" class="ctrl-btn" type="button" title="全图适配" aria-label="全图适配">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+            </svg>
+          </button>
+          <button id="btnZoomIn" class="ctrl-btn" type="button" title="放大" aria-label="放大">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+          <button id="btnZoomOut" class="ctrl-btn" type="button" title="缩小" aria-label="缩小">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M5 12h14" />
+            </svg>
+          </button>
+          <button id="btnLegend" class="ctrl-btn" type="button" title="图例说明" aria-label="图例说明">
+            <span class="ctrl-glyph">?</span>
+          </button>
+        </div>
+
+        <!-- Standby / Empty State Overlay (In Town / No Save / Sync Error) -->
+        <div id="standbyOverlay" class="standby-overlay hidden">
+          <div class="standby-card">
+            <div class="standby-crest">✦</div>
+            <h2 id="standbyTitle" class="standby-title">城镇休整中</h2>
+            <p id="standbySubtitle" class="standby-subtitle">
+              队伍目前位于哈姆雷特城镇。开启新远征后，本页将自动切换至全图透视。
+            </p>
+            <div id="standbyMeta" class="standby-meta"></div>
+            <div class="standby-actions">
+              <button id="standbyDemoBtn" class="dd-btn dd-btn-gold" type="button">预览内置演示远征</button>
+              <button id="standbyRefreshBtn" class="dd-btn" type="button">重新扫描存档</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tap-to-Inspect Floating Card (Mobile Bottom Sheet over Map) -->
+        <aside id="inspectCard" class="inspect-card hidden" aria-label="地点详情">
+          <div class="inspect-header">
+            <div class="inspect-title-wrap">
+              <div id="inspectIcon" class="inspect-icon"></div>
+              <div>
+                <div class="inspect-title-row">
+                  <h2 id="inspectTitle" class="inspect-title">房间</h2>
+                  <span id="inspectStatus" class="status-tag">未探</span>
+                </div>
+                <div id="inspectSub" class="inspect-sub"></div>
+              </div>
+            </div>
+            <button id="inspectClose" class="icon-close-btn" type="button" aria-label="关闭详情">✕</button>
+          </div>
+
+          <div id="inspectRoute" class="inspect-route hidden"></div>
+          <div id="inspectBody" class="inspect-body"></div>
+        </aside>
+
+        <!-- Mobile Bottom Navigation Dock -->
+        <nav id="bottomDock" class="bottom-dock" aria-label="战术面板">
+          <button class="dock-btn" data-panel="targets" type="button">
+            <span class="dock-icon">
+              <img src="/assets/map/marker_secret" alt="" width="20" height="20" />
+            </span>
+            <span class="dock-label">关键点</span>
+            <span id="badgeTargets" class="dock-badge hidden">0</span>
+          </button>
+          <button class="dock-btn" data-panel="supplies" type="button">
+            <span class="dock-icon">
+              <img src="/assets/map/marker_curio" alt="" width="20" height="20" />
+            </span>
+            <span class="dock-label">补给奇物</span>
+            <span id="badgeSupplies" class="dock-badge hidden">0</span>
+          </button>
+          <button class="dock-btn" data-panel="party" type="button">
+            <span class="dock-icon">
+              <img src="/assets/map/indicator" alt="" width="20" height="20" />
+            </span>
+            <span class="dock-label">队伍存档</span>
+            <span id="badgeParty" class="dock-badge hidden">4</span>
+          </button>
+        </nav>
+      </section>
+
+      <!-- Responsive Drawer (Slide-Up Sheet on Mobile, Docked Sidebar on Desktop) -->
+      <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+      <aside id="sideDrawer" class="side-drawer" aria-label="远征情报面板">
+        <div class="drawer-handle" aria-hidden="true"><span></span></div>
+        <div class="drawer-tabs">
+          <button class="drawer-tab active" data-panel="targets" type="button">关键点</button>
+          <button class="drawer-tab" data-panel="supplies" type="button">补给与奇物</button>
+          <button class="drawer-tab" data-panel="party" type="button">队伍与存档</button>
+          <button id="drawerClose" class="drawer-close-btn" type="button" aria-label="收起面板">✕</button>
+        </div>
+
+        <div id="drawerContent" class="drawer-content">
+          <div id="panelTargets" class="panel-pane active"></div>
+          <div id="panelSupplies" class="panel-pane"></div>
+          <div id="panelParty" class="panel-pane"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Authentic In-Game Map Legend Modal -->
+    <div id="legendModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="legendTitle">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="legendTitle" class="modal-title">地图图例 · 原版图标对照</h2>
+          <button id="legendClose" class="icon-close-btn" type="button" aria-label="关闭图例">✕</button>
+        </div>
+        <div class="legend-grid">
+          <div class="legend-item">
+            <img src="/assets/map/indicator" alt="" class="legend-img-sm" />
+            <span>队伍当前位置</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/room_entrance" alt="" class="legend-img" />
+            <span>入口房间</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/room_empty" alt="" class="legend-img" />
+            <span>空房间</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/room_battle" alt="" class="legend-img" />
+            <span>房间战斗</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/room_boss" alt="" class="legend-img" />
+            <span>Boss 房间</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/room_curio" alt="" class="legend-img" />
+            <span>房间奇物</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/room_treasure" alt="" class="legend-img" />
+            <span>房间宝箱 / 隐藏房</span>
+          </div>
+          <div class="legend-item">
+            <div class="legend-stack">
+              <img src="/assets/map/room_empty" alt="" class="legend-img" />
+              <img src="/assets/map/marker_room_visited" alt="" class="legend-img overlay" />
+            </div>
+            <span>已访问房间</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/marker_battle" alt="" class="legend-img-tile" />
+            <span>走廊战斗</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/marker_curio" alt="" class="legend-img-tile" />
+            <span>走廊奇物</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/marker_trap" alt="" class="legend-img-tile" />
+            <span>走廊陷阱</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/marker_obstacle" alt="" class="legend-img-tile" />
+            <span>障碍物 (需铲子)</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/marker_hunger" alt="" class="legend-img-tile" />
+            <span>饥饿检定</span>
+          </div>
+          <div class="legend-item">
+            <img src="/assets/map/marker_secret" alt="" class="legend-img-tile" />
+            <span>隐藏房间入口</span>
+          </div>
+        </div>
+        <p class="legend-footnote">
+          轻点地图上任意房间或走廊格点，即可查看奇物交互建议、背包补给匹配与最短路线威胁评估；双指捏合缩放，单指拖动平移。
+        </p>
+      </div>
+    </div>
+
+    <!-- Compact Source / Profile Picker Modal -->
+    <div id="sourceModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="sourceTitle">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="sourceTitle" class="modal-title">存档源切换</h2>
+          <button id="sourceClose" class="icon-close-btn" type="button" aria-label="关闭">✕</button>
+        </div>
+        <div id="sourceList" class="source-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,10 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+
+use serde::Serialize;
 
 use crate::game::model::{AreaKind, DungeonMap, TileContent};
 
 /// Computed tactical shortest path from the party's current position to a target area.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RoutePlan {
     pub from_area: String,
     pub to_area: String,

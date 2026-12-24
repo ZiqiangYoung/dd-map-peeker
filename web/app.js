@@ -1,0 +1,2055 @@
+(() => {
+  "use strict";
+
+  // Exact Darkest Dungeon constants read from scripts/layout/panel.map.darkest
+  const TILE_SIZE = 24;
+  const ROOM_SIZE = 64;
+  const INDICATOR_W = 51;
+  const INDICATOR_H = 48;
+
+  const MAP_SPRITE_NAMES = [
+    "hall_clear",
+    "hall_dark",
+    "hall_dim",
+    "hall_door",
+    "indicator",
+    "marker_battle",
+    "marker_curio",
+    "marker_hunger",
+    "marker_obstacle",
+    "marker_room_visited",
+    "marker_secret",
+    "marker_trap",
+    "room_battle",
+    "room_boss",
+    "cc_boss",
+    "room_curio",
+    "room_empty",
+    "room_entrance",
+    "room_treasure",
+    "room_unknown",
+  ];
+
+  const TREASURE_CURIO_IDS = new Set([
+    "heirloom_chest",
+    "unlocked_strongbox",
+    "locked_strongbox",
+    "secret_stash",
+    "locked_display_cabinet",
+    "lost_luggage",
+    "barnacle_crusted_chest",
+  ]);
+
+  const RISK_LABELS = {
+    safe: "安全",
+    caution: "谨慎",
+    danger: "极危",
+    quest: "★ 任务",
+  };
+
+  const KNOWLEDGE_LABELS = {
+    hidden: "隐藏",
+    unexplored: "透视揭示",
+    scouted: "已侦查",
+    visited: "已访问",
+  };
+
+  const CONTENT_LABELS = {
+    empty: "空地",
+    battle: "战斗",
+    boss_battle: "Boss 战",
+    trap: "陷阱",
+    obstacle: "障碍物 (需铲子)",
+    empty_room: "空房间",
+    battle_and_curio: "战斗 + 奇物",
+    curio: "奇物",
+    hunger_check: "饥饿检定",
+    secret_treasure: "隐藏宝箱",
+    battle_and_treasure: "战斗 + 宝箱",
+    quest_room: "任务房间",
+    battle_and_quest_curio: "战斗 + 任务奇物",
+    secret_entrance: "隐藏房间入口",
+  };
+
+  // =========================================================================
+  // Application State
+  // =========================================================================
+
+  const state = {
+    envelope: null,
+    snapshot: null,
+    wsConnected: false,
+    sprites: new Map(),
+    spritesLoaded: 0,
+
+    // Camera (world pixel coordinates -> screen CSS pixels)
+    cam: {
+      x: 0,
+      y: 0,
+      scale: 1.0,
+      targetX: 0,
+      targetY: 0,
+      targetScale: 1.0,
+      initialized: false,
+      userMoved: false,
+      lastDungeonKey: null,
+    },
+
+    // Smooth party indicator animation
+    partyPos: {
+      x: 0,
+      y: 0,
+      initialized: false,
+    },
+
+    // Selection & route
+    selectedAreaId: null,
+    selectedTileIndex: 0,
+    activeRoute: null,
+
+    // Active drawer panel on mobile / desktop
+    activePanel: "targets",
+    drawerOpen: false,
+
+    // Multi-touch & pointer tracking
+    pointers: new Map(),
+    dragStart: null,
+    dragMoved: false,
+    pinchStartDist: 0,
+    pinchStartScale: 1,
+    pinchCenter: null,
+    lastTapTime: 0,
+  };
+
+  // =========================================================================
+  // DOM References
+  // =========================================================================
+
+  const el = {
+    bgBackdrop: document.getElementById("bgBackdrop"),
+    canvas: document.getElementById("mapCanvas"),
+    topHud: document.getElementById("topHud"),
+    dungeonName: document.getElementById("dungeonName"),
+    difficultyBadge: document.getElementById("difficultyBadge"),
+    battleBadge: document.getElementById("battleBadge"),
+    questType: document.getElementById("questType"),
+    roomProgress: document.getElementById("roomProgress"),
+    sourceBtn: document.getElementById("sourceBtn"),
+    syncDot: document.getElementById("syncDot"),
+    sourceLabel: document.getElementById("sourceLabel"),
+    torchRow: document.getElementById("torchRow"),
+    torchMeter: document.querySelector(".torch-meter"),
+    torchFillLeft: document.getElementById("torchFillLeft"),
+    torchFillRight: document.getElementById("torchFillRight"),
+    torchValue: document.getElementById("torchValue"),
+    torchBand: document.getElementById("torchBand"),
+    alertStrip: document.getElementById("alertStrip"),
+
+    btnCenterParty: document.getElementById("btnCenterParty"),
+    btnFitMap: document.getElementById("btnFitMap"),
+    btnZoomIn: document.getElementById("btnZoomIn"),
+    btnZoomOut: document.getElementById("btnZoomOut"),
+    btnLegend: document.getElementById("btnLegend"),
+
+    standbyOverlay: document.getElementById("standbyOverlay"),
+    standbyTitle: document.getElementById("standbyTitle"),
+    standbySubtitle: document.getElementById("standbySubtitle"),
+    standbyMeta: document.getElementById("standbyMeta"),
+    standbyDemoBtn: document.getElementById("standbyDemoBtn"),
+    standbyRefreshBtn: document.getElementById("standbyRefreshBtn"),
+
+    inspectCard: document.getElementById("inspectCard"),
+    inspectIcon: document.getElementById("inspectIcon"),
+    inspectTitle: document.getElementById("inspectTitle"),
+    inspectStatus: document.getElementById("inspectStatus"),
+    inspectSub: document.getElementById("inspectSub"),
+    inspectRoute: document.getElementById("inspectRoute"),
+    inspectBody: document.getElementById("inspectBody"),
+    inspectClose: document.getElementById("inspectClose"),
+
+    bottomDock: document.getElementById("bottomDock"),
+    badgeTargets: document.getElementById("badgeTargets"),
+    badgeSupplies: document.getElementById("badgeSupplies"),
+    badgeParty: document.getElementById("badgeParty"),
+
+    drawerBackdrop: document.getElementById("drawerBackdrop"),
+    sideDrawer: document.getElementById("sideDrawer"),
+    drawerClose: document.getElementById("drawerClose"),
+    panelTargets: document.getElementById("panelTargets"),
+    panelSupplies: document.getElementById("panelSupplies"),
+    panelParty: document.getElementById("panelParty"),
+
+    legendModal: document.getElementById("legendModal"),
+    legendClose: document.getElementById("legendClose"),
+    sourceModal: document.getElementById("sourceModal"),
+    sourceClose: document.getElementById("sourceClose"),
+    sourceList: document.getElementById("sourceList"),
+  };
+
+  const ctx = el.canvas.getContext("2d", { alpha: false });
+
+  // =========================================================================
+  // Preload Original Game Sprites
+  // =========================================================================
+
+  function preloadSprites() {
+    for (const name of MAP_SPRITE_NAMES) {
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        state.sprites.set(name, img);
+        state.spritesLoaded += 1;
+      };
+      img.src = `/assets/map/${name}`;
+    }
+  }
+
+  // =========================================================================
+  // Helpers
+  // =========================================================================
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function tileWorldCenter(tile) {
+    return {
+      x: tile.mx * TILE_SIZE,
+      y: tile.my * TILE_SIZE,
+    };
+  }
+
+  function areaDisplayName(area) {
+    if (!area) return "";
+    if (area.is_secret) return "隐藏房间";
+    if (area.kind === "room") {
+      const badge = area.id.length >= 4 ? area.id[3].toUpperCase() : area.id;
+      return area.is_entrance ? `入口房间 ${badge}` : `房间 ${badge}`;
+    }
+    if (area.endpoints && area.endpoints.length === 2) {
+      const a = shortRoomId(area.endpoints[0]);
+      const b = shortRoomId(area.endpoints[1]);
+      return `走廊 ${a} ↔ ${b}`;
+    }
+    return `走廊 ${area.id}`;
+  }
+
+  function shortRoomId(id) {
+    if (!id) return "?";
+    if (id.startsWith("sec")) return "隐藏房";
+    return id.length >= 4 ? id[3].toUpperCase() : id;
+  }
+
+  function torchBandInfo(torch) {
+    if (torch >= 75) return { key: "radiant", label: "耀眼" };
+    if (torch >= 51) return { key: "dim", label: "昏暗" };
+    if (torch >= 26) return { key: "shadowy", label: "幽暗" };
+    if (torch >= 1) return { key: "darkness", label: "黑暗" };
+    return { key: "pitch_black", label: "漆黑" };
+  }
+
+  function isQuestRoom(area) {
+    return area.tiles.some(
+      (t) =>
+        t.content === "quest_room" ||
+        t.content === "battle_and_quest_curio" ||
+        (t.curio && t.curio.is_quest)
+    );
+  }
+
+  function isDangerArea(area) {
+    return area.tiles.some((t) => t.curio && t.curio.risk === "danger");
+  }
+
+  function contentLabel(content) {
+    if (typeof content === "string") {
+      return CONTENT_LABELS[content] || content;
+    }
+    return "未知事件";
+  }
+
+  function getPartyWorldPos(snap) {
+    if (!snap || !snap.map || !snap.map.areas) return null;
+    const area = snap.map.areas[snap.in_area];
+    if (!area || !area.tiles || area.tiles.length === 0) return null;
+    if (area.kind === "room") {
+      return tileWorldCenter(area.tiles[0]);
+    }
+    const idx = Math.max(
+      0,
+      Math.min(area.tiles.length - 1, snap.in_tile_index ?? 0)
+    );
+    return tileWorldCenter(area.tiles[idx]);
+  }
+
+  function resolveRoomSprites(area, dungeonId) {
+    const tile = area.tiles[0];
+    if (!tile) return { base: "room_empty", inset: null };
+
+    if (area.is_entrance) {
+      return { base: "room_entrance", inset: null };
+    }
+    if (area.is_secret || tile.content === "secret_treasure") {
+      return { base: "room_treasure", inset: null, secretBadge: true };
+    }
+    switch (tile.content) {
+      case "boss_battle":
+        return {
+          base: dungeonId === "courtyard" ? "cc_boss" : "room_boss",
+          inset: null,
+        };
+      case "battle":
+        return { base: "room_battle", inset: null };
+      case "battle_and_treasure":
+        return { base: "room_battle", inset: "room_treasure" };
+      case "battle_and_curio":
+        return {
+          base: "room_battle",
+          inset:
+            tile.curio && TREASURE_CURIO_IDS.has(tile.curio.id)
+              ? "room_treasure"
+              : "room_curio",
+        };
+      case "battle_and_quest_curio":
+        return { base: "room_battle", inset: "room_curio", questBadge: true };
+      case "quest_room":
+        return { base: "room_curio", inset: null, questBadge: true };
+      case "curio":
+        return {
+          base:
+            tile.curio && TREASURE_CURIO_IDS.has(tile.curio.id)
+              ? "room_treasure"
+              : "room_curio",
+          inset: null,
+          questBadge: Boolean(tile.curio && tile.curio.is_quest),
+        };
+      default:
+        return { base: "room_empty", inset: null };
+    }
+  }
+
+  function resolveCorridorMarker(tile) {
+    switch (tile.content) {
+      case "battle":
+      case "boss_battle":
+        return "marker_battle";
+      case "curio":
+      case "battle_and_curio":
+      case "battle_and_quest_curio":
+      case "quest_room":
+        return "marker_curio";
+      case "trap":
+        return "marker_trap";
+      case "obstacle":
+        return "marker_obstacle";
+      case "hunger_check":
+        return "marker_hunger";
+      case "secret_entrance":
+        return "marker_secret";
+      default:
+        return tile.curio ? "marker_curio" : null;
+    }
+  }
+
+  function supplyStock(supplyId) {
+    const snap = state.snapshot;
+    if (!snap || !snap.supplies || !supplyId) return 0;
+    return snap.supplies[supplyId] ? snap.supplies[supplyId].amount : 0;
+  }
+
+  // =========================================================================
+  // Camera & Coordinate Transforms
+  // =========================================================================
+
+  function getCanvasViewportInsets() {
+    const rect = el.canvas.getBoundingClientRect();
+    const isDesktop = window.innerWidth >= 920;
+    const topPad = (el.topHud ? el.topHud.offsetHeight : 96) + 14;
+    const bottomPad = isDesktop ? 24 : 122;
+    return {
+      width: rect.width,
+      height: rect.height,
+      topPad,
+      bottomPad,
+      sidePad: isDesktop ? 28 : 16,
+    };
+  }
+
+  function computeExactMapBounds(snap) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const area of Object.values(snap.map.areas)) {
+      const half = area.kind === "room" ? ROOM_SIZE / 2 + 6 : TILE_SIZE / 2 + 4;
+      for (const tile of area.tiles) {
+        const p = tileWorldCenter(tile);
+        if (p.x - half < minX) minX = p.x - half;
+        if (p.x + half > maxX) maxX = p.x + half;
+        if (p.y - half < minY) minY = p.y - half;
+        if (p.y + half > maxY) maxY = p.y + half;
+      }
+    }
+    if (!Number.isFinite(minX)) {
+      return { minX: -32, maxX: 32, minY: -32, maxY: 32 };
+    }
+    return { minX, maxX, minY, maxY };
+  }
+
+  function fitMapToView(immediate = false) {
+    const snap = state.snapshot;
+    if (!snap || !snap.map) return;
+
+    const { width, height, topPad, bottomPad, sidePad } = getCanvasViewportInsets();
+    if (width <= 0 || height <= 0) return;
+
+    const bounds = computeExactMapBounds(snap);
+    const worldW = Math.max(ROOM_SIZE, bounds.maxX - bounds.minX);
+    const worldH = Math.max(ROOM_SIZE, bounds.maxY - bounds.minY);
+    const centerX = (bounds.minX + bounds.maxX) / 2;
+    const centerY = (bounds.minY + bounds.maxY) / 2;
+
+    const availW = Math.max(120, width - sidePad * 2);
+    const availH = Math.max(160, height - topPad - bottomPad);
+    const fitScale = Math.min(availW / worldW, availH / worldH);
+    const clampedScale = Math.max(0.28, Math.min(2.2, fitScale));
+
+    // Shift camera target slightly so map centers inside the usable area between HUD & dock
+    const centerOffsetY = (topPad - bottomPad) / 2;
+
+    state.cam.targetScale = clampedScale;
+    state.cam.targetX = centerX;
+    state.cam.targetY = centerY - centerOffsetY / clampedScale;
+    state.cam.userMoved = false;
+
+    if (immediate || !state.cam.initialized) {
+      state.cam.x = state.cam.targetX;
+      state.cam.y = state.cam.targetY;
+      state.cam.scale = state.cam.targetScale;
+      state.cam.initialized = true;
+    }
+  }
+
+  function focusWorldPoint(wx, wy, desiredScale = null) {
+    const { topPad, bottomPad } = getCanvasViewportInsets();
+    const scale = desiredScale
+      ? Math.max(0.4, Math.min(2.8, desiredScale))
+      : Math.max(state.cam.targetScale, 1.05);
+    const centerOffsetY = (topPad - bottomPad) / 2;
+    state.cam.userMoved = true;
+    state.cam.targetScale = scale;
+    state.cam.targetX = wx;
+    state.cam.targetY = wy - centerOffsetY / scale;
+  }
+
+  function screenToWorld(sx, sy) {
+    const rect = el.canvas.getBoundingClientRect();
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    return {
+      x: (sx - cx) / state.cam.scale + state.cam.x,
+      y: (sy - cy) / state.cam.scale + state.cam.y,
+    };
+  }
+
+  function resizeCanvas() {
+    const rect = el.canvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 3.5);
+    const targetW = Math.max(1, Math.round(rect.width * dpr));
+    const targetH = Math.max(1, Math.round(rect.height * dpr));
+    if (el.canvas.width !== targetW || el.canvas.height !== targetH) {
+      el.canvas.width = targetW;
+      el.canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  // =========================================================================
+  // Authentic Darkest Dungeon Canvas Renderer
+  // =========================================================================
+
+  function renderFrame(nowMs) {
+    resizeCanvas();
+
+    const rect = el.canvas.getBoundingClientRect();
+    const viewW = rect.width;
+    const viewH = rect.height;
+
+    // Smooth camera interpolation
+    const ease = 0.18;
+    state.cam.x += (state.cam.targetX - state.cam.x) * ease;
+    state.cam.y += (state.cam.targetY - state.cam.y) * ease;
+    state.cam.scale += (state.cam.targetScale - state.cam.scale) * ease;
+
+    // Clear with obsidian dungeon background
+    ctx.fillStyle = "#060607";
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    const snap = state.snapshot;
+    if (!snap || !snap.map) {
+      requestAnimationFrame(renderFrame);
+      return;
+    }
+
+    const cam = state.cam;
+    ctx.save();
+    ctx.translate(viewW / 2, viewH / 2);
+    ctx.scale(cam.scale, cam.scale);
+    ctx.translate(-cam.x, -cam.y);
+
+    // 1. Authentic Darkest Dungeon 24x24 Stone Grid (mirrors panels/panel_map.png)
+    drawDungeonGrid(viewW, viewH, cam);
+
+    const areas = Object.values(snap.map.areas);
+    const corridors = [];
+    const rooms = [];
+    for (const a of areas) {
+      if (a.kind === "room") rooms.push(a);
+      else corridors.push(a);
+    }
+
+    // 2. Secret passage dashed golden connector beneath tiles
+    drawSecretLinks(corridors, snap.map.areas, nowMs);
+
+    // 3. Corridor tiles (24x24) — drawn BEFORE rooms so doorway tiles tuck seamlessly under 64x64 rooms
+    for (const corr of corridors) {
+      for (const tile of corr.tiles) {
+        drawCorridorTile(corr, tile, nowMs);
+      }
+    }
+
+    // 4. Shortest route golden spline (if a destination is selected)
+    if (state.activeRoute && state.activeRoute.areas.length > 1) {
+      drawRouteOverlay(snap, state.activeRoute, nowMs);
+    }
+
+    // 5. Room tiles (64x64) — drawn ABOVE corridor doorway tiles just like Darkest Dungeon
+    for (const room of rooms) {
+      drawRoomTile(room, snap.dungeon_id, nowMs);
+    }
+
+    // 6. Selected Corridor Tile Bracket (drawn above rooms if a corridor tile is selected)
+    if (state.selectedAreaId) {
+      const selArea = snap.map.areas[state.selectedAreaId];
+      if (selArea && selArea.kind === "corridor") {
+        const selTile = selArea.tiles[state.selectedTileIndex];
+        if (selTile) {
+          const p = tileWorldCenter(selTile);
+          drawSelectionBrackets(p.x - TILE_SIZE / 2 - 2, p.y - TILE_SIZE / 2 - 2, TILE_SIZE + 4, TILE_SIZE + 4, 6);
+        }
+      }
+    }
+
+    // 7. Party Location Indicator (original indicator.png, 51x48, exact panel.map.darkest bounce)
+    const partyTarget = getPartyWorldPos(snap);
+    if (partyTarget) {
+      if (!state.partyPos.initialized) {
+        state.partyPos.x = partyTarget.x;
+        state.partyPos.y = partyTarget.y;
+        state.partyPos.initialized = true;
+      } else {
+        state.partyPos.x += (partyTarget.x - state.partyPos.x) * 0.2;
+        state.partyPos.y += (partyTarget.y - state.partyPos.y) * 0.2;
+      }
+      drawPartyIndicator(state.partyPos.x, state.partyPos.y, snap.torchlight, nowMs);
+    }
+
+    ctx.restore();
+
+    // Subtle dark vignette framing the viewport edges
+    drawViewportVignette(viewW, viewH);
+
+    requestAnimationFrame(renderFrame);
+  }
+
+  function drawDungeonGrid(viewW, viewH, cam) {
+    const halfW = viewW / (2 * cam.scale);
+    const halfH = viewH / (2 * cam.scale);
+    const minX = Math.floor((cam.x - halfW) / TILE_SIZE) * TILE_SIZE - TILE_SIZE;
+    const maxX = Math.ceil((cam.x + halfW) / TILE_SIZE) * TILE_SIZE + TILE_SIZE;
+    const minY = Math.floor((cam.y - halfH) / TILE_SIZE) * TILE_SIZE - TILE_SIZE;
+    const maxY = Math.ceil((cam.y + halfH) / TILE_SIZE) * TILE_SIZE + TILE_SIZE;
+
+    ctx.beginPath();
+    ctx.strokeStyle = "rgba(180, 172, 152, 0.055)";
+    ctx.lineWidth = Math.max(0.75, 1 / cam.scale);
+    for (let x = minX; x <= maxX; x += TILE_SIZE) {
+      ctx.moveTo(x - TILE_SIZE / 2, minY);
+      ctx.lineTo(x - TILE_SIZE / 2, maxY);
+    }
+    for (let y = minY; y <= maxY; y += TILE_SIZE) {
+      ctx.moveTo(minX, y - TILE_SIZE / 2);
+      ctx.lineTo(maxX, y - TILE_SIZE / 2);
+    }
+    ctx.stroke();
+  }
+
+  function drawSecretLinks(corridors, areasMap, nowMs) {
+    const pulse = 0.55 + 0.35 * Math.sin(nowMs * 0.003);
+    for (const corr of corridors) {
+      for (const tile of corr.tiles) {
+        if (tile.content === "secret_entrance" && tile.door_to && areasMap[tile.door_to]) {
+          const secArea = areasMap[tile.door_to];
+          if (!secArea.tiles || !secArea.tiles[0]) continue;
+          const a = tileWorldCenter(tile);
+          const b = tileWorldCenter(secArea.tiles[0]);
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.setLineDash([5, 5]);
+          ctx.lineDashOffset = -(nowMs * 0.015);
+          ctx.strokeStyle = `rgba(245, 200, 75, ${pulse.toFixed(3)})`;
+          ctx.lineWidth = 2.2;
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+  }
+
+  function drawCorridorTile(corr, tile, nowMs) {
+    const p = tileWorldCenter(tile);
+    const x = p.x - TILE_SIZE / 2;
+    const y = p.y - TILE_SIZE / 2;
+
+    // Base hallway tile: exact in-game full-reveal look
+    // Visited -> hall_clear; Unvisited/Scouted -> hall_dim
+    const isVisited = tile.knowledge === "visited" || corr.knowledge === "visited";
+    const baseName = isVisited ? "hall_clear" : "hall_dim";
+    const baseImg = state.sprites.get(baseName);
+    if (baseImg) {
+      ctx.drawImage(baseImg, x, y, TILE_SIZE, TILE_SIZE);
+    } else {
+      ctx.fillStyle = isVisited ? "#68645c" : "#2e2d29";
+      ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
+    }
+
+    // Event marker (24x24 original sprite)
+    const markerName = resolveCorridorMarker(tile);
+    if (markerName) {
+      const markerImg = state.sprites.get(markerName);
+      if (markerImg) {
+        ctx.drawImage(markerImg, x, y, TILE_SIZE, TILE_SIZE);
+      }
+    }
+
+    // Highlight quest curio inside corridor with golden pulse & star pip
+    if (tile.curio && tile.curio.is_quest) {
+      const glow = 0.65 + 0.35 * Math.sin(nowMs * 0.0045);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 224, 112, ${glow.toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+      drawQuestStar(x + TILE_SIZE - 4, y + 4, 5.5);
+      ctx.restore();
+    } else if (tile.curio && tile.curio.risk === "danger") {
+      const glow = 0.6 + 0.4 * Math.sin(nowMs * 0.006);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 58, 42, ${glow.toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+      ctx.restore();
+    }
+  }
+
+  function drawRoomTile(room, dungeonId, nowMs) {
+    const tile = room.tiles[0];
+    if (!tile) return;
+    const p = tileWorldCenter(tile);
+    const x = p.x - ROOM_SIZE / 2;
+    const y = p.y - ROOM_SIZE / 2;
+
+    const spec = resolveRoomSprites(room, dungeonId);
+    const visited = room.knowledge === "visited";
+
+    // Crisp drop shadow separating room from underlying corridor doorways
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.88)";
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 2;
+
+    const baseImg = state.sprites.get(spec.base);
+    if (baseImg) {
+      ctx.drawImage(baseImg, x, y, ROOM_SIZE, ROOM_SIZE);
+    } else {
+      ctx.fillStyle = "#2b2a27";
+      ctx.fillRect(x, y, ROOM_SIZE, ROOM_SIZE);
+    }
+    ctx.restore();
+
+    // Combined rooms (Battle + Treasure / Battle + Curio): draw crisp uncropped inset icon in bottom-right
+    if (spec.inset) {
+      const insetImg = state.sprites.get(spec.inset);
+      if (insetImg) {
+        const size = 28;
+        const ix = x + ROOM_SIZE - size - 4;
+        const iy = y + ROOM_SIZE - size - 4;
+        ctx.save();
+        ctx.fillStyle = "#050505";
+        ctx.fillRect(ix - 2, iy - 2, size + 4, size + 4);
+        ctx.drawImage(insetImg, ix, iy, size, size);
+        ctx.strokeStyle = spec.questBadge ? "#f5cf64" : "#8b8473";
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(ix - 1, iy - 1, size + 2, size + 2);
+        ctx.restore();
+      }
+    }
+
+    // Authentic Darkest Dungeon visited room overlay (marker_room_visited.png: golden border + checkmark)
+    if (visited) {
+      const visitedImg = state.sprites.get("marker_room_visited");
+      if (visitedImg) {
+        ctx.drawImage(visitedImg, x, y, ROOM_SIZE, ROOM_SIZE);
+      }
+    }
+
+    // Secret room golden frame + original secret star emblem
+    if (spec.secretBadge) {
+      const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.0035);
+      ctx.save();
+      ctx.strokeStyle = `rgba(248, 206, 84, ${pulse.toFixed(3)})`;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(x - 1, y - 1, ROOM_SIZE + 2, ROOM_SIZE + 2);
+      const starImg = state.sprites.get("marker_secret");
+      if (starImg) {
+        ctx.drawImage(starImg, x + ROOM_SIZE - 20, y - 6, 24, 24);
+      }
+      ctx.restore();
+    }
+
+    // Quest objective room golden halo + crisp star crest
+    if (spec.questBadge || isQuestRoom(room)) {
+      const pulse = 0.6 + 0.4 * Math.sin(nowMs * 0.0045);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 220, 102, ${pulse.toFixed(3)})`;
+      ctx.lineWidth = 2.6;
+      ctx.strokeRect(x - 2, y - 2, ROOM_SIZE + 4, ROOM_SIZE + 4);
+      drawQuestStar(x + ROOM_SIZE - 4, y + 4, 9);
+      ctx.restore();
+    } else if (isDangerArea(room)) {
+      const pulse = 0.55 + 0.45 * Math.sin(nowMs * 0.006);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 58, 42, ${pulse.toFixed(3)})`;
+      ctx.lineWidth = 2.4;
+      ctx.strokeRect(x - 2, y - 2, ROOM_SIZE + 4, ROOM_SIZE + 4);
+      ctx.restore();
+    }
+
+    // Selected room corner brackets
+    if (state.selectedAreaId === room.id) {
+      drawSelectionBrackets(x - 5, y - 5, ROOM_SIZE + 10, ROOM_SIZE + 10, 13);
+    }
+  }
+
+  function drawRouteOverlay(snap, route, nowMs) {
+    const pts = buildRoutePolyline(snap, route);
+    if (pts.length < 2) return;
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Dark ink under-stroke for crisp legibility over all markers
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
+    ctx.lineWidth = 7;
+    ctx.stroke();
+
+    // Warm glowing gold tactical path
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.strokeStyle = "rgba(248, 206, 92, 0.9)";
+    ctx.lineWidth = 3.2;
+    ctx.setLineDash([8, 6]);
+    ctx.lineDashOffset = -(nowMs * 0.025);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function buildRoutePolyline(snap, route) {
+    const pts = [];
+    const areas = route.areas.map((id) => snap.map.areas[id]).filter(Boolean);
+    for (let i = 0; i < areas.length; i++) {
+      const area = areas[i];
+      if (area.kind === "room") {
+        if (area.tiles[0]) pts.push(tileWorldCenter(area.tiles[0]));
+      } else {
+        const prev = i > 0 ? areas[i - 1] : null;
+        const next = i + 1 < areas.length ? areas[i + 1] : null;
+        const orderedTiles = [...area.tiles];
+        // Orient corridor tiles to walk from prev room toward next room
+        if (prev && area.endpoints) {
+          if (area.endpoints[1] === prev.id) {
+            orderedTiles.reverse();
+          }
+        } else if (next && area.endpoints) {
+          if (area.endpoints[0] === next.id) {
+            orderedTiles.reverse();
+          }
+        }
+        // If stepping into a secret room mid-corridor, stop at secret entrance tile
+        for (const t of orderedTiles) {
+          pts.push(tileWorldCenter(t));
+          if (next && next.is_secret && t.door_to === next.id) {
+            break;
+          }
+        }
+      }
+    }
+    return pts;
+  }
+
+  function drawPartyIndicator(wx, wy, torchlight, nowMs) {
+    // Exact animation spec from panel.map.darkest:
+    // .bounce 5 .up_time 0.50 .down_time 0.50 .max_scale 1.05 .min_scale 0.95
+    const phase = (nowMs % 1000) / 1000;
+    const wave = Math.sin(phase * Math.PI * 2);
+    const bounceY = -wave * 5 - 6;
+    const scale = 1.0 + wave * 0.05;
+
+    // Ambient warm torch halo behind the marker
+    const lightRatio = Math.max(0.15, Math.min(1, (torchlight ?? 100) / 100));
+    const haloRadius = 32 + 16 * lightRatio;
+    const grad = ctx.createRadialGradient(wx, wy, 2, wx, wy, haloRadius);
+    grad.addColorStop(0, `rgba(255, 168, 42, ${(0.34 * lightRatio).toFixed(3)})`);
+    grad.addColorStop(0.55, `rgba(255, 92, 12, ${(0.14 * lightRatio).toFixed(3)})`);
+    grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(wx, wy, haloRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    const img = state.sprites.get("indicator");
+    const drawW = INDICATOR_W * scale;
+    const drawH = INDICATOR_H * scale;
+    if (img) {
+      ctx.drawImage(img, wx - drawW / 2, wy - drawH / 2 + bounceY, drawW, drawH);
+    }
+  }
+
+  function drawSelectionBrackets(x, y, w, h, arm) {
+    ctx.save();
+    ctx.strokeStyle = "#ffe58c";
+    ctx.lineWidth = 2.6;
+    ctx.shadowColor = "rgba(255, 210, 82, 0.85)";
+    ctx.shadowBlur = 8;
+
+    ctx.beginPath();
+    // Top-left
+    ctx.moveTo(x, y + arm);
+    ctx.lineTo(x, y);
+    ctx.lineTo(x + arm, y);
+    // Top-right
+    ctx.moveTo(x + w - arm, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + arm);
+    // Bottom-right
+    ctx.moveTo(x + w, y + h - arm);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x + w - arm, y + h);
+    // Bottom-left
+    ctx.moveTo(x + arm, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.lineTo(x, y + h - arm);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawQuestStar(cx, cy, radius) {
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? radius : radius * 0.44;
+      const angle = (Math.PI / 5) * i - Math.PI / 2;
+      const px = cx + Math.cos(angle) * r;
+      const py = cy + Math.sin(angle) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "#ffe275";
+    ctx.strokeStyle = "#090705";
+    ctx.lineWidth = 1.6;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawViewportVignette(viewW, viewH) {
+    const grad = ctx.createRadialGradient(
+      viewW / 2,
+      viewH / 2,
+      Math.min(viewW, viewH) * 0.32,
+      viewW / 2,
+      viewH / 2,
+      Math.max(viewW, viewH) * 0.72
+    );
+    grad.addColorStop(0, "rgba(0,0,0,0)");
+    grad.addColorStop(1, "rgba(0,0,0,0.46)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, viewW, viewH);
+  }
+
+  // =========================================================================
+  // Hit Testing & Map Selection
+  // =========================================================================
+
+  function hitTestWorld(wx, wy) {
+    const snap = state.snapshot;
+    if (!snap || !snap.map) return null;
+
+    const areas = Object.values(snap.map.areas);
+    // Check rooms first (higher visual z-order, generous touch padding)
+    const roomHalf = ROOM_SIZE / 2 + 4;
+    for (const area of areas) {
+      if (area.kind !== "room" || !area.tiles[0]) continue;
+      const p = tileWorldCenter(area.tiles[0]);
+      if (Math.abs(wx - p.x) <= roomHalf && Math.abs(wy - p.y) <= roomHalf) {
+        return { areaId: area.id, tileIndex: 0 };
+      }
+    }
+
+    // Check corridor tiles (generous touch radius for mobile fingers)
+    const tileHalf = TILE_SIZE / 2 + 5;
+    let best = null;
+    let bestDist = Infinity;
+    for (const area of areas) {
+      if (area.kind !== "corridor") continue;
+      for (let i = 0; i < area.tiles.length; i++) {
+        const p = tileWorldCenter(area.tiles[i]);
+        const dx = wx - p.x;
+        const dy = wy - p.y;
+        if (Math.abs(dx) <= tileHalf && Math.abs(dy) <= tileHalf) {
+          const d = dx * dx + dy * dy;
+          if (d < bestDist) {
+            bestDist = d;
+            best = { areaId: area.id, tileIndex: i };
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  async function selectLocation(areaId, tileIndex = 0, shouldFocus = false) {
+    const snap = state.snapshot;
+    if (!snap || !snap.map || !snap.map.areas[areaId]) {
+      clearSelection();
+      return;
+    }
+
+    const area = snap.map.areas[areaId];
+    const clampedIdx = Math.max(0, Math.min(area.tiles.length - 1, tileIndex));
+    state.selectedAreaId = areaId;
+    state.selectedTileIndex = clampedIdx;
+    state.activeRoute = null;
+
+    if (shouldFocus && area.tiles[clampedIdx]) {
+      const p = tileWorldCenter(area.tiles[clampedIdx]);
+      focusWorldPoint(p.x, p.y, Math.max(state.cam.targetScale, 1.15));
+    }
+
+    renderInspectCard();
+
+    // Fetch shortest tactical path if destination differs from party's current area
+    if (areaId !== snap.in_area) {
+      try {
+        const res = await fetch(`/api/route?to=${encodeURIComponent(areaId)}`);
+        if (res.ok && state.selectedAreaId === areaId) {
+          state.activeRoute = await res.json();
+          renderInspectRoute();
+        }
+      } catch {
+        // Ignore transient network hiccups
+      }
+    }
+  }
+
+  function clearSelection() {
+    state.selectedAreaId = null;
+    state.selectedTileIndex = 0;
+    state.activeRoute = null;
+    el.inspectCard.classList.add("hidden");
+  }
+
+  // =========================================================================
+  // Pointer / Multi-Touch Pan & Pinch-Zoom (Butter-Smooth on vivo X100 Ultra)
+  // =========================================================================
+
+  function setupCanvasGestures() {
+    const canvas = el.canvas;
+
+    canvas.addEventListener("pointerdown", (ev) => {
+      canvas.setPointerCapture(ev.pointerId);
+      state.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+
+      if (state.pointers.size === 1) {
+        state.dragStart = {
+          x: ev.clientX,
+          y: ev.clientY,
+          camX: state.cam.targetX,
+          camY: state.cam.targetY,
+        };
+        state.dragMoved = false;
+      } else if (state.pointers.size === 2) {
+        const [a, b] = Array.from(state.pointers.values());
+        state.pinchStartDist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        state.pinchStartScale = state.cam.targetScale;
+        state.pinchCenter = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        state.dragMoved = true;
+      }
+    });
+
+    canvas.addEventListener("pointermove", (ev) => {
+      if (!state.pointers.has(ev.pointerId)) return;
+      state.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+
+      if (state.pointers.size === 1 && state.dragStart) {
+        const dx = ev.clientX - state.dragStart.x;
+        const dy = ev.clientY - state.dragStart.y;
+        if (Math.hypot(dx, dy) > 6) {
+          state.dragMoved = true;
+          state.cam.userMoved = true;
+        }
+        state.cam.targetX = state.dragStart.camX - dx / state.cam.scale;
+        state.cam.targetY = state.dragStart.camY - dy / state.cam.scale;
+        state.cam.x = state.cam.targetX;
+        state.cam.y = state.cam.targetY;
+      } else if (state.pointers.size === 2) {
+        const [a, b] = Array.from(state.pointers.values());
+        const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        const midX = (a.x + b.x) / 2;
+        const midY = (a.y + b.y) / 2;
+
+        const rect = canvas.getBoundingClientRect();
+        const prevWorld = screenToWorld(midX - rect.left, midY - rect.top);
+
+        const nextScale = Math.max(
+          0.3,
+          Math.min(3.2, state.pinchStartScale * (dist / state.pinchStartDist))
+        );
+        state.cam.scale = nextScale;
+        state.cam.targetScale = nextScale;
+        state.cam.userMoved = true;
+
+        // Keep pinch focal point anchored under fingers
+        const cx = rect.width / 2;
+        const cy = rect.height / 2;
+        state.cam.x = prevWorld.x - (midX - rect.left - cx) / nextScale;
+        state.cam.y = prevWorld.y - (midY - rect.top - cy) / nextScale;
+        state.cam.targetX = state.cam.x;
+        state.cam.targetY = state.cam.y;
+      }
+    });
+
+    function onPointerEnd(ev) {
+      const wasSingleTap =
+        state.pointers.size === 1 && !state.dragMoved && ev.type === "pointerup";
+      state.pointers.delete(ev.pointerId);
+
+      if (state.pointers.size === 1) {
+        const remaining = Array.from(state.pointers.values())[0];
+        state.dragStart = {
+          x: remaining.x,
+          y: remaining.y,
+          camX: state.cam.targetX,
+          camY: state.cam.targetY,
+        };
+      } else {
+        state.dragStart = null;
+      }
+
+      if (wasSingleTap) {
+        const now = performance.now();
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+        const world = screenToWorld(sx, sy);
+        const hit = hitTestWorld(world.x, world.y);
+
+        if (hit) {
+          selectLocation(hit.areaId, hit.tileIndex, false);
+        } else if (now - state.lastTapTime < 280) {
+          fitMapToView(false);
+        } else {
+          clearSelection();
+        }
+        state.lastTapTime = now;
+      }
+    }
+
+    canvas.addEventListener("pointerup", onPointerEnd);
+    canvas.addEventListener("pointercancel", onPointerEnd);
+
+    // Desktop mouse wheel zoom anchored at cursor
+    canvas.addEventListener(
+      "wheel",
+      (ev) => {
+        ev.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+        const before = screenToWorld(sx, sy);
+        const factor = ev.deltaY < 0 ? 1.15 : 0.87;
+        const nextScale = Math.max(0.3, Math.min(3.2, state.cam.targetScale * factor));
+        state.cam.userMoved = true;
+        state.cam.targetScale = nextScale;
+        const cx = rect.width / 2;
+        const cy = rect.height / 2;
+        state.cam.targetX = before.x - (sx - cx) / nextScale;
+        state.cam.targetY = before.y - (sy - cy) / nextScale;
+      },
+      { passive: false }
+    );
+  }
+
+  // =========================================================================
+  // UI Rendering (HUD, Inspect Card, Drawers, Standby)
+  // =========================================================================
+
+  function applyEnvelope(envelope) {
+    state.envelope = envelope;
+    const view = envelope.state;
+
+    // Update top-right source badge
+    if (envelope.active_source.mode === "demo") {
+      el.sourceLabel.textContent = "DEMO";
+      el.syncDot.className = "sync-dot demo";
+    } else if (envelope.active_source.mode === "profile") {
+      const shortLabel = envelope.active_source.label.split(" ")[0] || "存档";
+      el.sourceLabel.textContent = shortLabel;
+      el.syncDot.className = state.wsConnected ? "sync-dot live" : "sync-dot connecting";
+    } else {
+      el.sourceLabel.textContent = "无存档";
+      el.syncDot.className = "sync-dot offline";
+    }
+
+    if (view.status === "active") {
+      const snap = view.snapshot;
+      state.snapshot = snap;
+      el.standbyOverlay.classList.add("hidden");
+      el.torchRow.classList.remove("hidden");
+
+      // Atmospheric background matching dungeon area
+      el.bgBackdrop.style.backgroundImage = `url("/assets/bg/${encodeURIComponent(snap.dungeon_id)}")`;
+
+      // Refit map when switching dungeon/save
+      const dungeonKey = `${snap.profile_label}|${snap.dungeon_id}|${snap.entrance_id}|${snap.map.width}x${snap.map.height}`;
+      if (state.cam.lastDungeonKey !== dungeonKey) {
+        state.cam.lastDungeonKey = dungeonKey;
+        state.partyPos.initialized = false;
+        clearSelection();
+        requestAnimationFrame(() => fitMapToView(true));
+      } else if (state.selectedAreaId) {
+        // Keep inspect card & route fresh when save updates
+        selectLocation(state.selectedAreaId, state.selectedTileIndex, false);
+      }
+
+      renderTopHud(snap);
+      renderAlerts(snap);
+      renderTargetsPanel(snap);
+      renderSuppliesPanel(snap);
+      renderPartyPanel(snap, envelope);
+    } else {
+      state.snapshot = null;
+      clearSelection();
+      el.standbyOverlay.classList.remove("hidden");
+      el.alertStrip.classList.add("hidden");
+      el.torchRow.classList.add("hidden");
+      el.bgBackdrop.style.backgroundImage = `url("/assets/bg/town")`;
+
+      if (view.status === "in_town") {
+        el.dungeonName.textContent = "哈姆雷特 · Hamlet";
+        el.difficultyBadge.textContent = "城镇休整";
+        el.questType.textContent = "静默监听中";
+        el.roomProgress.textContent = view.profile_label;
+        el.standbyTitle.textContent = "队伍正在城镇休整";
+        el.standbySubtitle.textContent =
+          "已在后台实时监听存档变化。整顿好补给并开启远征后，本页将瞬间切入全图透视。";
+        el.standbyMeta.textContent = `监听存档: ${view.profile_label}`;
+      } else if (view.status === "sync_error") {
+        el.dungeonName.textContent = "存档同步异常";
+        el.difficultyBadge.textContent = "重试中";
+        el.standbyTitle.textContent = "存档解析遇到异常";
+        el.standbySubtitle.textContent = view.message || "存档可能正在写入，稍后会自动重试。";
+        el.standbyMeta.textContent = view.profile_label || "";
+      } else {
+        el.dungeonName.textContent = "暗黑地牢 · 地图透视";
+        el.difficultyBadge.textContent = "待命";
+        el.questType.textContent = "等待检测存档";
+        el.roomProgress.textContent = "";
+        el.standbyTitle.textContent = "暂未检测到远征存档";
+        el.standbySubtitle.textContent = view.message;
+        el.standbyMeta.textContent = "";
+      }
+
+      renderPartyPanel(null, envelope);
+    }
+
+    renderSourceModal(envelope);
+  }
+
+  function renderTopHud(snap) {
+    el.dungeonName.textContent = snap.dungeon_name;
+    el.difficultyBadge.textContent = `${snap.difficulty_name} · ${snap.length_name}`;
+    el.battleBadge.classList.toggle("hidden", !snap.in_battle);
+    el.questType.textContent = snap.quest_type_name;
+    el.roomProgress.textContent = `已探房间 ${snap.stats.visited_rooms}/${snap.stats.total_rooms}`;
+
+    // Symmetric Darkest Dungeon Torchlight Bar
+    const torch = Math.max(0, Math.min(100, snap.torchlight ?? 0));
+    const halfPct = (torch / 2).toFixed(1) + "%";
+    el.torchFillLeft.style.width = halfPct;
+    el.torchFillRight.style.width = halfPct;
+
+    const band = torchBandInfo(torch);
+    el.torchMeter.className = `torch-meter band-${band.key}`;
+    el.torchValue.textContent = Math.round(torch);
+    el.torchBand.textContent = band.label;
+
+    // Dock badges
+    const keyTargetCount =
+      snap.stats.quest_objectives.length + snap.stats.secret_locations.length;
+    updateBadge(el.badgeTargets, keyTargetCount);
+    updateBadge(el.badgeSupplies, Object.keys(snap.supplies || {}).length);
+    updateBadge(el.badgeParty, snap.party.length);
+  }
+
+  function updateBadge(node, count) {
+    if (!node) return;
+    if (count > 0) {
+      node.textContent = String(count);
+      node.classList.remove("hidden");
+    } else {
+      node.classList.add("hidden");
+    }
+  }
+
+  function renderAlerts(snap) {
+    if (!snap.alerts || snap.alerts.length === 0) {
+      el.alertStrip.classList.add("hidden");
+      el.alertStrip.innerHTML = "";
+      return;
+    }
+
+    el.alertStrip.classList.remove("hidden");
+    el.alertStrip.innerHTML = snap.alerts
+      .map((a, idx) => {
+        const prefix = a.severity === "critical" ? "⚠" : a.severity === "warning" ? "!" : "★";
+        return `<button class="alert-chip ${a.severity}" type="button" data-alert-idx="${idx}"><span>${prefix}</span><span>${escapeHtml(a.message)}</span></button>`;
+      })
+      .join("");
+
+    el.alertStrip.querySelectorAll(".alert-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const alert = snap.alerts[Number(btn.dataset.alertIdx)];
+        if (alert && alert.target_area) {
+          selectLocation(alert.target_area, 0, true);
+        }
+      });
+    });
+  }
+
+  function renderInspectCard() {
+    const snap = state.snapshot;
+    if (!snap || !state.selectedAreaId) {
+      el.inspectCard.classList.add("hidden");
+      return;
+    }
+
+    const area = snap.map.areas[state.selectedAreaId];
+    if (!area) {
+      el.inspectCard.classList.add("hidden");
+      return;
+    }
+
+    const tile = area.tiles[state.selectedTileIndex] || area.tiles[0];
+    el.inspectCard.classList.remove("hidden");
+
+    // Icon thumbnail using original game asset
+    if (area.kind === "room") {
+      const spec = resolveRoomSprites(area, snap.dungeon_id);
+      el.inspectIcon.innerHTML = `<img src="/assets/map/${spec.base}" alt="" />`;
+    } else {
+      const marker = tile ? resolveCorridorMarker(tile) : null;
+      const iconName = marker || (area.knowledge === "visited" ? "hall_clear" : "hall_dim");
+      el.inspectIcon.innerHTML = `<img src="/assets/map/${iconName}" alt="" />`;
+    }
+
+    el.inspectTitle.textContent = areaDisplayName(area);
+
+    // Status pill
+    const isHere = snap.in_area === area.id;
+    if (isHere) {
+      el.inspectStatus.textContent = "队伍所在";
+      el.inspectStatus.className = "status-tag party";
+    } else if (area.is_secret) {
+      el.inspectStatus.textContent = "隐藏房";
+      el.inspectStatus.className = "status-tag secret";
+    } else {
+      el.inspectStatus.textContent = KNOWLEDGE_LABELS[area.knowledge] || area.knowledge;
+      el.inspectStatus.className = `status-tag ${area.knowledge}`;
+    }
+
+    // Subtitle
+    if (area.kind === "room") {
+      el.inspectSub.textContent = tile ? contentLabel(tile.content) : "";
+    } else {
+      el.inspectSub.textContent = tile
+        ? `第 ${tile.index + 1}/${area.tiles.length} 格 · ${contentLabel(tile.content)}`
+        : "";
+    }
+
+    renderInspectRoute();
+
+    // Body content
+    const parts = [];
+
+    // Corridor visual tile strip so player sees the full sequence of events in the hallway
+    if (area.kind === "corridor" && area.tiles.length > 0) {
+      const chips = area.tiles
+        .map((t, idx) => {
+          const marker = resolveCorridorMarker(t);
+          const imgName = marker || (t.knowledge === "visited" ? "hall_clear" : "hall_dim");
+          const sel = idx === state.selectedTileIndex ? "selected" : "";
+          const label = t.door_to && !marker
+            ? `→${shortRoomId(t.door_to)}`
+            : marker
+              ? shortContentLabel(t)
+              : `${idx + 1}`;
+          return `<button class="tile-chip ${sel}" type="button" data-tile-idx="${idx}"><img src="/assets/map/${imgName}" alt="" /><span>${escapeHtml(label)}</span></button>`;
+        })
+        .join("");
+      parts.push(`<div class="corridor-strip">${chips}</div>`);
+    }
+
+    // Selected tile Curio card
+    if (tile && tile.curio) {
+      parts.push(renderCurioCardHtml(tile.curio));
+    } else if (tile && tile.content === "obstacle") {
+      const shovels = supplyStock("shovel");
+      parts.push(`
+        <div class="curio-card">
+          <div class="curio-supply-thumb"><img src="/assets/supply/shovel" alt="铲子" /></div>
+          <div class="curio-info">
+            <div class="curio-name-row"><span class="curio-name">障碍物</span><span class="risk-badge caution">需铲子</span></div>
+            <div class="curio-tip">使用铲子直接清理；徒手清理会承受巨额压力与生命损失。</div>
+            <div class="supply-match-row">
+              <span class="supply-match-pill ${shovels > 0 ? "have" : "missing"}">
+                ${shovels > 0 ? `✓ 背包铲子 ×${shovels}` : "✗ 背包无铲子！"}
+              </span>
+            </div>
+          </div>
+        </div>
+      `);
+    } else if (tile && tile.content === "hunger_check") {
+      const food = supplyStock("food");
+      parts.push(`
+        <div class="curio-card">
+          <div class="curio-supply-thumb"><img src="/assets/supply/food" alt="食物" /></div>
+          <div class="curio-info">
+            <div class="curio-name-row"><span class="curio-name">饥饿检定</span><span class="risk-badge caution">需 4 份食物</span></div>
+            <div class="curio-tip">经过此格大概率触发全队进食，建议提前预留至少 4 份食物。</div>
+            <div class="supply-match-row">
+              <span class="supply-match-pill ${food >= 4 ? "have" : "missing"}">
+                ${food >= 4 ? `✓ 背包食物 ×${food}` : `✗ 食物不足 (仅剩 ${food})`}
+              </span>
+            </div>
+          </div>
+        </div>
+      `);
+    } else if (tile && tile.content === "secret_entrance") {
+      const keys = supplyStock("skeleton_key");
+      const secId = tile.door_to || "";
+      parts.push(`
+        <div class="curio-card risk-quest">
+          <div class="curio-supply-thumb"><img src="/assets/supply/skeleton_key" alt="万能钥匙" /></div>
+          <div class="curio-info">
+            <div class="curio-name-row"><span class="curio-name">隐藏房间入口</span><span class="risk-badge quest">★ 密门</span></div>
+            <div class="curio-tip">走到此格时按 W / ↑ 键进入隐藏房间！内部宝箱务必使用万能钥匙开启。</div>
+            <div class="supply-match-row">
+              <span class="supply-match-pill ${keys > 0 ? "have" : "missing"}">
+                ${keys > 0 ? `✓ 万能钥匙 ×${keys}` : "✗ 缺少万能钥匙"}
+              </span>
+              ${secId ? `<button class="dd-btn" style="height:26px;font-size:11.5px;padding:0 8px" type="button" data-jump-area="${escapeHtml(secId)}">查看隐藏房</button>` : ""}
+            </div>
+          </div>
+        </div>
+      `);
+    } else if (tile && tile.content === "trap") {
+      parts.push(`
+        <div class="curio-card">
+          <div class="curio-supply-thumb hand-only"><img src="/assets/map/marker_trap" alt="" style="width:24px;height:24px" /></div>
+          <div class="curio-info">
+            <div class="curio-name-row"><span class="curio-name">走廊陷阱</span><span class="risk-badge caution">可解除</span></div>
+            <div class="curio-tip">可选择高拆陷阱抗性英雄上前拆除，成功还能恢复压力。</div>
+          </div>
+        </div>
+      `);
+    } else if (tile && (tile.content === "battle" || tile.content === "boss_battle")) {
+      parts.push(`
+        <div class="curio-card risk-danger">
+          <div class="curio-supply-thumb hand-only"><img src="/assets/map/${tile.content === "boss_battle" ? "room_boss" : "marker_battle"}" alt="" style="width:28px;height:28px" /></div>
+          <div class="curio-info">
+            <div class="curio-name-row"><span class="curio-name">${tile.content === "boss_battle" ? "区域 Boss 战" : "敌方遭遇战"}</span><span class="risk-badge danger">战斗</span></div>
+            <div class="curio-tip">进入前请检查火把亮度、队伍站位与技能配置。</div>
+          </div>
+        </div>
+      `);
+    } else {
+      parts.push(`<div class="empty-hint">此处当前无额外事件或奇物。</div>`);
+    }
+
+    el.inspectBody.innerHTML = parts.join("");
+
+    // Wire corridor tile chips
+    el.inspectBody.querySelectorAll(".tile-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedTileIndex = Number(btn.dataset.tileIdx);
+        renderInspectCard();
+      });
+    });
+
+    // Wire secret room jump button
+    el.inspectBody.querySelectorAll("[data-jump-area]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectLocation(btn.dataset.jumpArea, 0, true);
+      });
+    });
+  }
+
+  function renderInspectRoute() {
+    const route = state.activeRoute;
+    if (!route || route.from_area === route.to_area) {
+      el.inspectRoute.classList.add("hidden");
+      return;
+    }
+    const shovels = supplyStock("shovel");
+    const shovelClass = route.obstacles > shovels ? "danger" : "ok";
+    const pills = [
+      `<span class="route-label">最短路线</span>`,
+      `<span class="route-pill">${route.rooms_crossed} 房 · ${route.corridor_tiles} 格</span>`,
+    ];
+    if (route.battles > 0) {
+      pills.push(`<span class="route-pill danger">⚔ ${route.battles} 战</span>`);
+    }
+    if (route.obstacles > 0) {
+      pills.push(`<span class="route-pill ${shovelClass}">⛏ ${route.obstacles} 障 (剩${shovels}铲)</span>`);
+    }
+    if (route.traps > 0) {
+      pills.push(`<span class="route-pill">☠ ${route.traps} 陷阱</span>`);
+    }
+    if (route.hunger_checks > 0) {
+      pills.push(`<span class="route-pill">🍖 ${route.hunger_checks} 饥饿</span>`);
+    }
+    if (route.battles === 0 && route.obstacles === 0 && route.traps === 0 && route.hunger_checks === 0) {
+      pills.push(`<span class="route-pill ok">✓ 沿途安全</span>`);
+    }
+    el.inspectRoute.innerHTML = pills.join("");
+    el.inspectRoute.classList.remove("hidden");
+  }
+
+  function renderCurioCardHtml(curio) {
+    const rec = curio.recommended_supply;
+    const alt = curio.alt_supply;
+    const recStock = supplyStock(rec);
+    const altStock = supplyStock(alt);
+
+    const thumbHtml = rec
+      ? `<div class="curio-supply-thumb"><img src="/assets/supply/${encodeURIComponent(rec)}" alt="${escapeHtml(curio.recommended_supply_name || rec)}" /></div>`
+      : `<div class="curio-supply-thumb hand-only"><img src="/assets/map/marker_curio" alt="" style="width:24px;height:24px" /></div>`;
+
+    const pills = [];
+    if (rec) {
+      const label = curio.recommended_supply_name || rec;
+      pills.push(
+        `<span class="supply-match-pill ${recStock > 0 ? "have" : "missing"}">${
+          recStock > 0 ? `✓ 推荐 ${escapeHtml(label)} (剩×${recStock})` : `✗ 缺 ${escapeHtml(label)}`
+        }</span>`
+      );
+    } else if (curio.risk === "safe") {
+      pills.push(`<span class="supply-match-pill have">✓ 徒手安全</span>`);
+    }
+    if (alt) {
+      const altLabel = curio.alt_supply_name || alt;
+      pills.push(
+        `<span class="supply-match-pill ${altStock > 0 ? "have" : "missing"}">${
+          altStock > 0 ? `备选 ${escapeHtml(altLabel)} (剩×${altStock})` : `无备选 ${escapeHtml(altLabel)}`
+        }</span>`
+      );
+    }
+
+    return `
+      <div class="curio-card risk-${curio.risk}">
+        ${thumbHtml}
+        <div class="curio-info">
+          <div class="curio-name-row">
+            <span class="curio-name">${escapeHtml(curio.name)}</span>
+            <span class="risk-badge ${curio.risk}">${RISK_LABELS[curio.risk] || curio.risk}</span>
+          </div>
+          <div class="curio-tip">${escapeHtml(curio.tip)}</div>
+          <div class="supply-match-row">${pills.join("")}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function shortContentLabel(tile) {
+    if (tile.curio && tile.curio.is_quest) return "★任务";
+    switch (tile.content) {
+      case "battle":
+        return "战斗";
+      case "curio":
+        return tile.curio ? tile.curio.name.slice(0, 3) : "奇物";
+      case "trap":
+        return "陷阱";
+      case "obstacle":
+        return "障碍";
+      case "hunger_check":
+        return "饥饿";
+      case "secret_entrance":
+        return "密门";
+      default:
+        return "空";
+    }
+  }
+
+  function renderTargetsPanel(snap) {
+    const groups = [
+      {
+        title: "★ 任务目标与 Boss",
+        icon: "room_boss",
+        items: snap.stats.quest_objectives,
+      },
+      {
+        title: "✦ 隐藏房间与密门",
+        icon: "marker_secret",
+        items: snap.stats.secret_locations,
+      },
+      {
+        title: "⚠ 高危奇物预警",
+        icon: "marker_curio",
+        items: snap.stats.danger_curios,
+      },
+      {
+        title: "⛏ 障碍物 (需铲子)",
+        icon: "marker_obstacle",
+        items: snap.stats.obstacles_list,
+      },
+      {
+        title: "🍖 饥饿检定",
+        icon: "marker_hunger",
+        items: snap.stats.hunger_list,
+      },
+      {
+        title: "☠ 走廊陷阱",
+        icon: "marker_trap",
+        items: snap.stats.traps_list,
+      },
+    ];
+
+    const sections = [];
+    for (const grp of groups) {
+      if (!grp.items || grp.items.length === 0) continue;
+      const rows = grp.items
+        .map((item) => {
+          const area = snap.map.areas[item.area_id];
+          const tileIdx = findTileIndexByKey(area, item.tile_key);
+          const tile = area && area.tiles ? area.tiles[tileIdx] : null;
+          const icon =
+            item.category === "quest"
+              ? "marker_secret"
+              : item.category === "boss"
+                ? "room_boss"
+                : grp.icon;
+          const cleanTitle = formatTargetTitle(item, area, tile);
+          const cleanSub = formatTargetSubtitle(area, tileIdx);
+          return `
+            <button class="target-row" type="button" data-area="${escapeHtml(item.area_id)}" data-tile="${tileIdx}">
+              <img src="/assets/map/${icon}" alt="" />
+              <div class="target-row-main">
+                <div class="target-row-title">${escapeHtml(cleanTitle)}</div>
+                <div class="target-row-sub">${escapeHtml(cleanSub)}</div>
+              </div>
+              <span class="target-row-arrow">定位 ›</span>
+            </button>
+          `;
+        })
+        .join("");
+
+      sections.push(`
+        <div>
+          <div class="section-heading">
+            <span>${grp.title}</span>
+            <span class="section-count">${grp.items.length}</span>
+          </div>
+          <div class="target-list">${rows}</div>
+        </div>
+      `);
+    }
+
+    el.panelTargets.innerHTML =
+      sections.length > 0
+        ? sections.join("")
+        : `<div class="empty-hint">全图已无剩余特殊事件或障碍物。</div>`;
+
+    wireJumpButtons(el.panelTargets);
+  }
+
+  function renderSuppliesPanel(snap) {
+    const supplies = Object.values(snap.supplies || {});
+    const supplyGrid = supplies.length
+      ? `<div class="supply-grid">${supplies
+          .map(
+            (s) => `
+          <div class="supply-slot">
+            <div class="supply-slot-img-wrap">
+              <img src="/assets/supply/${encodeURIComponent(s.id)}" alt="${escapeHtml(s.name_zh)}" />
+              <span class="supply-qty">${s.amount}</span>
+            </div>
+            <div class="supply-name">${escapeHtml(s.name_zh)}</div>
+          </div>`
+          )
+          .join("")}</div>`
+      : `<div class="empty-hint">背包当前无可用补给品。</div>`;
+
+    // Loot summary if any
+    let lootSection = "";
+    if (snap.extra_loot && snap.extra_loot.length > 0) {
+      const lootCards = snap.extra_loot
+        .map(
+          (l) => `
+          <div class="supply-slot">
+            <div class="supply-slot-img-wrap">
+              <img src="/assets/loot/${encodeURIComponent(l.item_type)}/${encodeURIComponent(l.id || l.item_type)}" alt="" />
+              <span class="supply-qty">${l.amount}</span>
+            </div>
+            <div class="supply-name">${escapeHtml(l.id || l.item_type)}</div>
+          </div>`
+        )
+        .join("");
+      lootSection = `
+        <div>
+          <div class="section-heading"><span>战利品</span><span class="section-count">${snap.extra_loot.length}</span></div>
+          <div class="supply-grid">${lootCards}</div>
+        </div>
+      `;
+    }
+
+    // All curios on map with instant backpack supply match
+    const curioEntries = [];
+    for (const area of Object.values(snap.map.areas)) {
+      area.tiles.forEach((tile, idx) => {
+        if (tile.curio) {
+          curioEntries.push({ area, tile, idx });
+        }
+      });
+    }
+
+    const curioRows = curioEntries.length
+      ? curioEntries
+          .map(({ area, tile, idx }) => {
+            const c = tile.curio;
+            const rec = c.recommended_supply;
+            const stock = supplyStock(rec);
+            const matchText = rec
+              ? stock > 0
+                ? `✓ ${c.recommended_supply_name || rec} ×${stock}`
+                : `✗ 缺 ${c.recommended_supply_name || rec}`
+              : c.risk === "safe"
+                ? "✓ 徒手安全"
+                : c.tip;
+            const iconSrc = rec
+              ? `/assets/supply/${encodeURIComponent(rec)}`
+              : `/assets/map/marker_curio`;
+            return `
+              <button class="target-row" type="button" data-area="${escapeHtml(area.id)}" data-tile="${idx}">
+                <img src="${iconSrc}" alt="" />
+                <div class="target-row-main">
+                  <div class="target-row-title">${escapeHtml(c.name)} · ${escapeHtml(areaDisplayName(area))}</div>
+                  <div class="target-row-sub">${escapeHtml(matchText)}</div>
+                </div>
+                <span class="target-row-arrow">定位 ›</span>
+              </button>
+            `;
+          })
+          .join("")
+      : `<div class="empty-hint">地图上暂无剩余奇物。</div>`;
+
+    el.panelSupplies.innerHTML = `
+      <div>
+        <div class="section-heading"><span>当前背包补给</span><span class="section-count">${supplies.length} 种</span></div>
+        ${supplyGrid}
+      </div>
+      ${lootSection}
+      <div>
+        <div class="section-heading"><span>全图奇物与补给对照</span><span class="section-count">${curioEntries.length}</span></div>
+        <div class="target-list">${curioRows}</div>
+      </div>
+    `;
+
+    wireJumpButtons(el.panelSupplies);
+  }
+
+  function renderPartyPanel(snap, envelope) {
+    let partyHtml = "";
+    if (snap && snap.party && snap.party.length > 0) {
+      const heroCards = snap.party
+        .map((h) => {
+          const hp = h.hp != null ? Math.round(h.hp) : null;
+          const stress = h.stress != null ? Math.round(h.stress) : 0;
+          const stressPct = Math.max(0, Math.min(100, (stress / 200) * 100));
+          const hpPct = hp != null ? Math.max(8, Math.min(100, (hp / 60) * 100)) : 100;
+          return `
+            <div class="hero-card">
+              <img class="hero-portrait" src="/assets/hero/${encodeURIComponent(h.class_id)}/${h.colour_variation ?? 0}" alt="${escapeHtml(h.class_zh)}" />
+              <div class="hero-info">
+                <div class="hero-name-row">
+                  <span class="hero-name">${escapeHtml(h.name)}</span>
+                  <span class="hero-class">${escapeHtml(h.class_zh)}</span>
+                </div>
+                <div class="hero-bars">
+                  <div class="stat-bar-row">
+                    <span class="stat-bar-label">生命</span>
+                    <div class="stat-bar-track"><div class="stat-bar-fill hp" style="width:${hpPct}%"></div></div>
+                    <span class="stat-bar-val">${hp != null ? hp : "--"}</span>
+                  </div>
+                  <div class="stat-bar-row">
+                    <span class="stat-bar-label">压力</span>
+                    <div class="stat-bar-track">
+                      <div class="stat-bar-fill stress ${stress >= 100 ? "high" : ""}" style="width:${stressPct}%"></div>
+                      <div class="stat-bar-midline" title="折磨阈值 100"></div>
+                    </div>
+                    <span class="stat-bar-val">${stress}/200</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+      partyHtml = `
+        <div>
+          <div class="section-heading"><span>远征小队</span><span class="section-count">${snap.party.length} 名英雄</span></div>
+          <div class="party-list">${heroCards}</div>
+        </div>
+      `;
+    }
+
+    const assetStatus = envelope.assets_original
+      ? "✓ 已加载本地原版游戏素材"
+      : "ℹ 使用内置矢量素材（未检测到游戏目录）";
+
+    const profileRows = buildSourceListHtml(envelope);
+
+    el.panelParty.innerHTML = `
+      ${partyHtml}
+      <div>
+        <div class="section-heading"><span>存档源与模式</span><span class="section-count">${escapeHtml(assetStatus)}</span></div>
+        <div class="target-list">${profileRows}</div>
+      </div>
+    `;
+
+    wireSourceButtons(el.panelParty);
+  }
+
+  function buildSourceListHtml(envelope) {
+    const items = [];
+    const active = envelope.active_source;
+
+    for (const p of envelope.profiles || []) {
+      const isAct = active.mode === "profile" && active.dir === p.dir;
+      const badge = p.in_expedition ? "远征进行中" : "城镇休整";
+      items.push(`
+        <button class="source-item ${isAct ? "active" : ""}" type="button" data-switch-mode="profile" data-dir="${escapeHtml(p.dir)}">
+          <div>
+            <div class="source-item-title">${escapeHtml(p.label)}</div>
+            <div class="source-item-sub">${badge} · ${escapeHtml(p.dir)}</div>
+          </div>
+          <span class="status-tag ${p.in_expedition ? "visited" : ""}">${isAct ? "当前" : badge}</span>
+        </button>
+      `);
+    }
+
+    const demoActive = active.mode === "demo";
+    items.push(`
+      <button class="source-item ${demoActive ? "active" : ""}" type="button" data-switch-mode="demo">
+        <div>
+          <div class="source-item-title">DEMO · 内置演示远征</div>
+          <div class="source-item-sub">遗迹 Lv.3 中型收集任务（含隐藏房、蹒跚者祭坛与完整 4 人小队）</div>
+        </div>
+        <span class="status-tag ${demoActive ? "visited" : ""}">${demoActive ? "当前" : "体验"}</span>
+      </button>
+    `);
+
+    return items.join("");
+  }
+
+  function renderSourceModal(envelope) {
+    el.sourceList.innerHTML = buildSourceListHtml(envelope);
+    wireSourceButtons(el.sourceList);
+  }
+
+  function wireSourceButtons(container) {
+    container.querySelectorAll("[data-switch-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mode = btn.dataset.switchMode;
+        const body =
+          mode === "demo"
+            ? { mode: "demo" }
+            : { mode: "profile", dir: btn.dataset.dir };
+        await switchSource(body);
+        el.sourceModal.classList.add("hidden");
+        closeDrawer();
+      });
+    });
+  }
+
+  function wireJumpButtons(container) {
+    container.querySelectorAll(".target-row[data-area]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const areaId = btn.dataset.area;
+        const tileIdx = Number(btn.dataset.tile || 0);
+        closeDrawer();
+        selectLocation(areaId, tileIdx, true);
+      });
+    });
+  }
+
+  function formatTargetTitle(item, area, tile) {
+    if (tile && tile.curio) {
+      return tile.curio.name;
+    }
+    switch (item.category) {
+      case "boss":
+        return "区域 Boss 战";
+      case "quest":
+        return "任务目标房间";
+      case "secret":
+        return area && area.is_secret ? "隐藏宝箱 (务必使用万能钥匙)" : "隐藏房间密门入口";
+      case "obstacle":
+        return "走廊障碍物 (需要铲子)";
+      case "hunger":
+        return "饥饿检定 (需 4 份食物)";
+      case "trap":
+        return "走廊陷阱";
+      case "danger_curio":
+        return "高危奇物";
+      default:
+        return item.summary;
+    }
+  }
+
+  function formatTargetSubtitle(area, tileIdx) {
+    if (!area) return "";
+    if (area.kind === "corridor") {
+      return `${areaDisplayName(area)} · 第 ${tileIdx + 1}/${area.tiles.length} 格`;
+    }
+    return areaDisplayName(area);
+  }
+
+  function findTileIndexByKey(area, key) {
+    if (!area || !key) return 0;
+    const idx = area.tiles.findIndex((t) => t.key === key);
+    return idx >= 0 ? idx : 0;
+  }
+
+  // =========================================================================
+  // Drawer & Controls Wiring
+  // =========================================================================
+
+  function openDrawer(panelName) {
+    state.activePanel = panelName;
+    state.drawerOpen = true;
+    syncDrawerPanels();
+    el.sideDrawer.classList.add("open");
+    el.drawerBackdrop.classList.remove("hidden");
+  }
+
+  function closeDrawer() {
+    state.drawerOpen = false;
+    el.sideDrawer.classList.remove("open");
+    el.drawerBackdrop.classList.add("hidden");
+    document.querySelectorAll(".dock-btn").forEach((b) => b.classList.remove("active"));
+  }
+
+  function syncDrawerPanels() {
+    const p = state.activePanel;
+    document.querySelectorAll(".drawer-tab").forEach((t) => {
+      t.classList.toggle("active", t.dataset.panel === p);
+    });
+    document.querySelectorAll(".dock-btn").forEach((b) => {
+      b.classList.toggle("active", state.drawerOpen && b.dataset.panel === p);
+    });
+    el.panelTargets.classList.toggle("active", p === "targets");
+    el.panelSupplies.classList.toggle("active", p === "supplies");
+    el.panelParty.classList.toggle("active", p === "party");
+  }
+
+  function setupUiControls() {
+    document.querySelectorAll(".dock-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const panel = btn.dataset.panel;
+        if (state.drawerOpen && state.activePanel === panel) {
+          closeDrawer();
+        } else {
+          openDrawer(panel);
+        }
+      });
+    });
+
+    document.querySelectorAll(".drawer-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        state.activePanel = tab.dataset.panel;
+        syncDrawerPanels();
+      });
+    });
+
+    el.drawerClose.addEventListener("click", closeDrawer);
+    el.drawerBackdrop.addEventListener("click", closeDrawer);
+    el.inspectClose.addEventListener("click", clearSelection);
+
+    el.btnCenterParty.addEventListener("click", () => {
+      const p = getPartyWorldPos(state.snapshot);
+      if (p) focusWorldPoint(p.x, p.y, 1.35);
+    });
+
+    el.btnFitMap.addEventListener("click", () => fitMapToView(false));
+
+    el.btnZoomIn.addEventListener("click", () => {
+      state.cam.userMoved = true;
+      state.cam.targetScale = Math.min(3.2, state.cam.targetScale * 1.28);
+    });
+
+    el.btnZoomOut.addEventListener("click", () => {
+      state.cam.userMoved = true;
+      state.cam.targetScale = Math.max(0.28, state.cam.targetScale * 0.78);
+    });
+
+    el.btnLegend.addEventListener("click", () => {
+      el.legendModal.classList.remove("hidden");
+    });
+    el.legendClose.addEventListener("click", () => {
+      el.legendModal.classList.add("hidden");
+    });
+    el.legendModal.addEventListener("click", (ev) => {
+      if (ev.target === el.legendModal) el.legendModal.classList.add("hidden");
+    });
+
+    el.sourceBtn.addEventListener("click", () => {
+      el.sourceModal.classList.remove("hidden");
+    });
+    el.sourceClose.addEventListener("click", () => {
+      el.sourceModal.classList.add("hidden");
+    });
+    el.sourceModal.addEventListener("click", (ev) => {
+      if (ev.target === el.sourceModal) el.sourceModal.classList.add("hidden");
+    });
+
+    el.standbyDemoBtn.addEventListener("click", () => switchSource({ mode: "demo" }));
+    el.standbyRefreshBtn.addEventListener("click", () => switchSource({ mode: "refresh" }));
+
+    const onViewportResize = () => {
+      resizeCanvas();
+      if (state.snapshot && !state.cam.userMoved) {
+        fitMapToView(true);
+      }
+    };
+    window.addEventListener("resize", onViewportResize);
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(onViewportResize);
+      ro.observe(el.canvas);
+      if (el.topHud) ro.observe(el.topHud);
+    }
+  }
+
+  // =========================================================================
+  // Live WebSocket Sync + Initial HTTP Fetch
+  // =========================================================================
+
+  async function switchSource(payload) {
+    try {
+      const res = await fetch("/api/source", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const envelope = await res.json();
+        applyEnvelope(envelope);
+      }
+    } catch {
+      // Handled by WS reconnect
+    }
+  }
+
+  async function fetchInitialState() {
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      if (res.ok) {
+        const envelope = await res.json();
+        applyEnvelope(envelope);
+      }
+    } catch {
+      // WebSocket loop will retry
+    }
+  }
+
+  function connectWebSocket() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${location.host}/ws`;
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch {
+      setTimeout(connectWebSocket, 2000);
+      return;
+    }
+
+    ws.addEventListener("open", () => {
+      state.wsConnected = true;
+      if (state.envelope && state.envelope.active_source.mode === "profile") {
+        el.syncDot.className = "sync-dot live";
+      }
+    });
+
+    ws.addEventListener("message", (ev) => {
+      try {
+        const envelope = JSON.parse(ev.data);
+        applyEnvelope(envelope);
+      } catch {
+        // Ignore malformed messages
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      state.wsConnected = false;
+      el.syncDot.className = "sync-dot connecting";
+      setTimeout(connectWebSocket, 1800);
+    });
+
+    ws.addEventListener("error", () => {
+      ws.close();
+    });
+  }
+
+  // =========================================================================
+  // Bootstrap
+  // =========================================================================
+
+  preloadSprites();
+  setupCanvasGestures();
+  setupUiControls();
+  fetchInitialState();
+  connectWebSocket();
+  requestAnimationFrame(renderFrame);
+})();

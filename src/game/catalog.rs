@@ -638,6 +638,8 @@ pub fn hero_class_name(cls: &str) -> &'static str {
         "plague_doctor" => "瘟疫医生",
         "shieldbreaker" => "破盾者",
         "vestal" => "修女",
+        "duelist" => "决斗家",
+        "runaway" => "逃亡者",
         _ => "冒险者",
     }
 }
@@ -656,6 +658,7 @@ pub fn supply_name(id: &str) -> &'static str {
         "laudanum" => "鸦片酊",
         "the_blood" => "猩红之血",
         "aegis_scale" => "护盾鳞片",
+        "spice" => "碎片尘埃",
         "food" => "食物",
         _ => "补给品",
     }

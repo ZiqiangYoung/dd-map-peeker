@@ -1,18 +1,27 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
 use crate::game::catalog::CurioRisk;
 
 /// A discovered Darkest Dungeon save profile on disk.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ProfileCandidate {
     pub dir: PathBuf,
     pub label: String,
     pub in_expedition: bool,
+    #[serde(skip)]
     pub modified: Option<SystemTime>,
+    pub modified_unix: Option<u64>,
+}
+
+impl ProfileCandidate {
+    pub fn epoch_secs(time: Option<SystemTime>) -> Option<u64> {
+        time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+    }
 }
 
 /// Complete, strictly read-only snapshot of an active Darkest Dungeon expedition.
@@ -32,6 +41,7 @@ pub struct ExpeditionSnapshot {
     pub goal_ids: Vec<String>,
     pub in_area: String,
     pub in_tile_index: Option<usize>,
+    pub in_battle: bool,
     pub entrance_id: String,
     pub torchlight: f32,
     pub party: Vec<HeroInfo>,
@@ -79,11 +89,11 @@ impl TorchBand {
 
     pub fn label_zh(self) -> &'static str {
         match self {
-            Self::Radiant => "耀眼 Radiant",
-            Self::Dim => "昏暗 Dim",
-            Self::Shadowy => "幽暗 Shadowy",
-            Self::Darkness => "黑暗 Darkness",
-            Self::PitchBlack => "漆黑 Pitch Black",
+            Self::Radiant => "耀眼",
+            Self::Dim => "昏暗",
+            Self::Shadowy => "幽暗",
+            Self::Darkness => "黑暗",
+            Self::PitchBlack => "漆黑",
         }
     }
 }
@@ -94,6 +104,8 @@ pub struct HeroInfo {
     pub name: String,
     pub class_id: String,
     pub class_zh: String,
+    /// Skin colour palette index (`0..=3` -> `A..=D`).
+    pub colour_variation: u8,
     pub hp: Option<f32>,
     pub stress: Option<f32>,
 }
@@ -116,6 +128,8 @@ pub struct LootItem {
 pub struct DungeonMap {
     pub width: i32,
     pub height: i32,
+    pub bounds_w: f32,
+    pub bounds_h: f32,
     pub min_x: f32,
     pub min_y: f32,
     pub areas: BTreeMap<String, Area>,
@@ -169,8 +183,8 @@ impl Knowledge {
         match self {
             Self::Hidden => "隐藏",
             Self::Unexplored => "未探",
-            Self::Scouted => "已侦",
-            Self::Visited => "已访",
+            Self::Scouted => "已侦查",
+            Self::Visited => "已访问",
         }
     }
 }
@@ -258,11 +272,14 @@ impl TileContent {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CurioInfo {
+    pub id: Option<String>,
     pub hash: i32,
     pub name: String,
     pub tip: String,
     pub recommended_supply: Option<String>,
+    pub recommended_supply_name: Option<String>,
     pub alt_supply: Option<String>,
+    pub alt_supply_name: Option<String>,
     pub is_quest: bool,
     pub risk: CurioRisk,
 }
@@ -271,8 +288,13 @@ pub struct CurioInfo {
 pub struct Tile {
     pub index: usize,
     pub key: String,
+    /// Exact normalized map coordinate (`mappos[0] - min_x`), preserving `.5` sub-tile precision.
+    pub mx: f32,
+    /// Exact normalized map coordinate (`mappos[1] - min_y`), preserving `.5` sub-tile precision.
+    pub my: f32,
     pub gx: i32,
     pub gy: i32,
+    pub knowledge: Knowledge,
     pub content: TileContent,
     pub curio: Option<CurioInfo>,
     pub door_to: Option<String>,
@@ -304,7 +326,7 @@ impl Area {
         }
     }
 
-    /// Representative center grid position for cursor navigation & camera focus.
+    /// Representative center grid position.
     pub fn center_pos(&self) -> (i32, i32) {
         if self.tiles.is_empty() {
             return (0, 0);

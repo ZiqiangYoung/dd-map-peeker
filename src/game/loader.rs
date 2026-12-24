@@ -90,6 +90,10 @@ pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
         .and_then(|r| r.get("torchlight"))
         .and_then(DsonValue::as_f32)
         .unwrap_or(100.0);
+    let in_battle = raid_root
+        .and_then(|r| r.get("inbattle"))
+        .and_then(DsonValue::as_bool)
+        .unwrap_or(false);
 
     let tracker_hints = load_tracker_hints(profile_dir);
     let (curio_lookup, _quest_hashes) =
@@ -120,6 +124,7 @@ pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
         goal_ids,
         in_area,
         in_tile_index,
+        in_battle,
         entrance_id,
         torchlight,
         party,
@@ -209,11 +214,16 @@ fn resolve_curios(
             resolved.insert(
                 ch,
                 CurioInfo {
+                    id: Some(def.id.to_string()),
                     hash: ch,
                     name: def.name_zh.to_string(),
                     tip: def.tip.to_string(),
                     recommended_supply: def.recommended_supply.map(str::to_string),
+                    recommended_supply_name: def
+                        .recommended_supply
+                        .map(|s| supply_name(s).to_string()),
                     alt_supply: def.alt_supply.map(str::to_string),
+                    alt_supply_name: def.alt_supply.map(|s| supply_name(s).to_string()),
                     is_quest,
                     risk: def.risk,
                 },
@@ -228,11 +238,14 @@ fn resolve_curios(
             resolved.insert(
                 ch,
                 CurioInfo {
+                    id: None,
                     hash: ch,
                     name: format!("★任务物品 ({goal_label})"),
                     tip: "直接互动拾取/激活".to_string(),
                     recommended_supply: None,
+                    recommended_supply_name: None,
                     alt_supply: None,
+                    alt_supply_name: None,
                     is_quest: true,
                     risk: CurioRisk::Quest,
                 },
@@ -251,11 +264,14 @@ fn resolve_curios(
             resolved.insert(
                 ch,
                 CurioInfo {
+                    id: None,
                     hash: ch,
                     name: format!("未知奇物 ({ch})"),
                     tip: format!("历史记录: {}", tip_parts.join(", ")),
                     recommended_supply: None,
+                    recommended_supply_name: None,
                     alt_supply: None,
+                    alt_supply_name: None,
                     is_quest: false,
                     risk: CurioRisk::Caution,
                 },
@@ -264,11 +280,14 @@ fn resolve_curios(
             resolved.insert(
                 ch,
                 CurioInfo {
+                    id: None,
                     hash: ch,
                     name: format!("未知奇物 ({ch})"),
                     tip: "暂无词典记录，请谨慎互动".to_string(),
                     recommended_supply: None,
+                    recommended_supply_name: None,
                     alt_supply: None,
+                    alt_supply_name: None,
                     is_quest: false,
                     risk: CurioRisk::Caution,
                 },
@@ -316,6 +335,11 @@ fn load_party_info(profile_dir: &Path, hero_ids: &[i32]) -> Vec<HeroInfo> {
         let hp = actor
             .and_then(|a| a.get("current_hp"))
             .and_then(DsonValue::as_f32);
+        let colour_variation = actor
+            .and_then(|a| a.get("colour_variation"))
+            .and_then(DsonValue::as_i32)
+            .map(|v| v.clamp(0, 3) as u8)
+            .unwrap_or(0);
         let stress = hd.get("m_Stress").and_then(DsonValue::as_f32);
 
         party.push(HeroInfo {
@@ -323,6 +347,7 @@ fn load_party_info(profile_dir: &Path, hero_ids: &[i32]) -> Vec<HeroInfo> {
             name,
             class_zh: hero_class_name(&class_id).to_string(),
             class_id,
+            colour_variation,
             hp,
             stress,
         });
@@ -422,8 +447,10 @@ fn build_dungeon_map(
     let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
     let max_y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let width = (max_x - min_x).round() as i32 + 1;
-    let height = (max_y - min_y).round() as i32 + 1;
+    let bounds_w = (max_x - min_x).max(0.0);
+    let bounds_h = (max_y - min_y).max(0.0);
+    let width = bounds_w.round() as i32 + 1;
+    let height = bounds_h.round() as i32 + 1;
 
     let mut areas = BTreeMap::new();
     let mut coord_index = BTreeMap::new();
@@ -466,8 +493,10 @@ fn build_dungeon_map(
             if pos.len() < 2 {
                 continue;
             }
-            let gx = (pos[0] - min_x).round() as i32;
-            let gy = (pos[1] - min_y).round() as i32;
+            let mx = pos[0] - min_x;
+            let my = pos[1] - min_y;
+            let gx = mx.round() as i32;
+            let gy = my.round() as i32;
 
             let dt_tile = da
                 .and_then(|d| d.get("tiles"))
@@ -477,6 +506,11 @@ fn build_dungeon_map(
                 .and_then(|t| t.get("content"))
                 .and_then(DsonValue::as_i32)
                 .unwrap_or(0);
+            let tile_knowledge = dt_tile
+                .and_then(|t| t.get("knowledge"))
+                .and_then(DsonValue::as_i32)
+                .map(Knowledge::from_code)
+                .unwrap_or(knowledge);
             let curio_hash = dt_tile
                 .and_then(|t| t.get("curio_prop"))
                 .and_then(DsonValue::as_i32)
@@ -484,6 +518,7 @@ fn build_dungeon_map(
             let door_to = st_tile
                 .get_path(&["door_to", "area_to"])
                 .and_then(DsonValue::as_str)
+                .filter(|s| !s.is_empty() && *s != "none")
                 .map(str::to_string);
 
             let curio = if curio_hash != 0 {
@@ -496,8 +531,11 @@ fn build_dungeon_map(
             tiles.push(Tile {
                 index: idx,
                 key: tk.clone(),
+                mx,
+                my,
                 gx,
                 gy,
+                knowledge: tile_knowledge,
                 content: TileContent::from_code(content_code),
                 curio,
                 door_to,
@@ -535,6 +573,8 @@ fn build_dungeon_map(
     Ok(DungeonMap {
         width,
         height,
+        bounds_w,
+        bounds_h,
         min_x,
         min_y,
         areas,

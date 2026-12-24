@@ -2,35 +2,39 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-/// 《暗黑地牢》(Darkest Dungeon) 纯只读远征地图透视与战术终端仪表盘
+/// 《暗黑地牢》(Darkest Dungeon) 纯只读远征地图透视 Web 服务
 #[derive(Debug, Parser)]
 #[command(
     name = "dd-map-peeker",
     version,
-    about = "《暗黑地牢》纯只读远征地图透视与战术终端 (绝不写入或修改任何存档文件)",
-    long_about = "自动解码《暗黑地牢》二进制 DSON 存档（persist.map.json / persist.raid.json / persist.curio_tracker.json / persist.roster.json），\n提供交互式地牢空间透视图、实时最短路径与威胁评估、背包补给联动提示、隐藏房间与任务目标定位。"
+    about = "《暗黑地牢》纯只读远征地图透视 Web 服务 (支持局域网手机访问 · 原版素材全开地图 · 零存档写入)",
+    long_about = "自动以严格只读方式解码《暗黑地牢》二进制 DSON 存档（persist.map.json / persist.raid.json / persist.curio_tracker.json / persist.roster.json），\n并直接引用本地游戏原版素材，通过局域网 Web 页面实时呈现与游戏内地图全开一致的远征全图。"
 )]
 pub struct Cli {
-    /// 存档目录路径（如 profile_0）或 persist.map.json 文件路径；省略时自动搜索当前目录与 Steam 存档目录
+    /// 存档目录路径（如 profile_0）或 persist.map.json 文件路径；省略时自动搜索 Steam 存档目录
     pub profile_dir: Option<PathBuf>,
 
-    /// 仅渲染一次静态彩色透视图后退出（当 stdout 非 TTY 时也会自动启用）
-    #[arg(long, short = '1')]
-    pub once: bool,
+    /// Web 服务监听地址（默认 0.0.0.0 以支持局域网手机浏览器访问）
+    #[arg(long, default_value = "0.0.0.0")]
+    pub host: String,
 
-    /// 以结构化 JSON 格式输出解析后的远征数据后退出
+    /// Web 服务监听端口（默认 8765）
+    #[arg(long, short = 'p', default_value_t = 8765)]
+    pub port: u16,
+
+    /// 《暗黑地牢》游戏安装目录（用于直接读取原版地图与图标素材；省略时自动搜索 Steam 安装目录）
     #[arg(long)]
-    pub json: bool,
+    pub game_dir: Option<PathBuf>,
 
-    /// 启动内置示例远征（无需本地存档即可体验完整交互式 TUI 与全部战术功能）
+    /// 启动内置示例远征（无需本地存档即可预览完整界面与地图）
     #[arg(long)]
     pub demo: bool,
 
-    /// 存档轮询兜底间隔秒数（默认 1.5s；配合内核文件系统事件实现实时刷新）
-    #[arg(long, default_value_t = 1.5)]
+    /// 存档轮询兜底间隔秒数（默认 1.0s；配合内核文件系统事件实现实时推送）
+    #[arg(long, default_value_t = 1.0)]
     pub interval: f64,
 
-    /// 使用纯 ASCII 字符集渲染地图与边框（兼容极简终端环境）
+    /// 以结构化 JSON 格式输出一次解析后的远征数据后退出
     #[arg(long)]
-    pub ascii: bool,
+    pub json: bool,
 }

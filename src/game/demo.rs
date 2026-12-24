@@ -15,31 +15,37 @@ fn make_curio(id: &str) -> CurioInfo {
         .get(&h)
         .expect("demo curio id exists in catalog");
     CurioInfo {
+        id: Some(def.id.to_string()),
         hash: h,
         name: def.name_zh.to_string(),
         tip: def.tip.to_string(),
         recommended_supply: def.recommended_supply.map(str::to_string),
+        recommended_supply_name: def.recommended_supply.map(|s| supply_name(s).to_string()),
         alt_supply: def.alt_supply.map(str::to_string),
+        alt_supply_name: def.alt_supply.map(|s| supply_name(s).to_string()),
         is_quest: def.name_zh.starts_with('★'),
         risk: def.risk,
     }
 }
 
-/// Build an atmospheric, realistic Ruins (Lv.3 Medium Gather Quest) expedition
-/// with branching corridors, a secret room, quest curios, battles, traps,
-/// obstacles, hunger checks, Shambler's Altar, and a full 4-hero party.
+/// Build a realistic Ruins (Lv.3 Medium Gather Quest) expedition with authentic
+/// Darkest Dungeon 7-unit room spacing (6-tile corridors: doorway + 4 visible tiles + doorway),
+/// a tucked secret room, quest curios, battles, traps, obstacles, hunger checks,
+/// Shambler's Altar, and a full 4-hero party.
 pub fn build_demo_expedition() -> ExpeditionSnapshot {
     let mut areas = BTreeMap::new();
     let mut coord_index = BTreeMap::new();
 
     let mut add_room = |id: &str,
-                        gx: i32,
-                        gy: i32,
+                        mx: f32,
+                        my: f32,
                         knowledge: Knowledge,
                         content: TileContent,
                         curio: Option<CurioInfo>,
                         is_entrance: bool| {
         let is_secret = id.starts_with("sec");
+        let gx = mx.round() as i32;
+        let gy = my.round() as i32;
         coord_index.insert((gx, gy), (id.to_string(), 0));
         areas.insert(
             id.to_string(),
@@ -52,8 +58,11 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
                 tiles: vec![Tile {
                     index: 0,
                     key: "tile0".to_string(),
+                    mx,
+                    my,
                     gx,
                     gy,
+                    knowledge,
                     content,
                     curio,
                     door_to: None,
@@ -63,20 +72,20 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         );
     };
 
-    // Room grid layout (5-unit spacing between rooms, realistic DD topology)
+    // Room grid layout (7-unit spacing = 6 corridor tiles: tile0 doorway, 4 visible tiles, tile5 doorway)
     //
-    //         [E] ─────── [F] ─────── [G]
-    //          │           │           │
-    //   [@A] ─[B] ─────── [C] ─────── [D]
-    //          │           │   (*)     │
-    //         [H] ─────── [I] ─────── [J]
+    //           [E] ───────── [F] ───────── [G]
+    //            │             │             │
+    //   [@A] ── [B] ───────── [C] ───────── [D]
+    //            │             │  (*)        │
+    //           [H] ───────── [I] ───────── [J]
     //
-    add_room("rm_a", 0, 5, Knowledge::Visited, TileContent::EmptyRoom, None, true);
-    add_room("rm_b", 5, 5, Knowledge::Visited, TileContent::EmptyRoom, None, false);
+    add_room("rm_a", 0.0, 7.0, Knowledge::Visited, TileContent::EmptyRoom, None, true);
+    add_room("rm_b", 7.0, 7.0, Knowledge::Visited, TileContent::EmptyRoom, None, false);
     add_room(
         "rm_c",
-        10,
-        5,
+        14.0,
+        7.0,
         Knowledge::Scouted,
         TileContent::BattleAndCurio,
         Some(make_curio("holy_fountain")),
@@ -84,8 +93,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
     );
     add_room(
         "rm_d",
-        15,
-        5,
+        21.0,
+        7.0,
         Knowledge::Unexplored,
         TileContent::BattleAndQuestCurio,
         Some(make_curio("holy_relic")),
@@ -93,8 +102,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
     );
     add_room(
         "rm_e",
-        5,
-        0,
+        7.0,
+        0.0,
         Knowledge::Scouted,
         TileContent::BattleAndTreasure,
         Some(make_curio("heirloom_chest")),
@@ -102,8 +111,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
     );
     add_room(
         "rm_f",
-        10,
-        0,
+        14.0,
+        0.0,
         Knowledge::Unexplored,
         TileContent::Curio,
         Some(make_curio("altar_of_light")),
@@ -111,8 +120,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
     );
     add_room(
         "rm_g",
-        15,
-        0,
+        21.0,
+        0.0,
         Knowledge::Unexplored,
         TileContent::BattleAndQuestCurio,
         Some(make_curio("holy_relic")),
@@ -120,8 +129,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
     );
     add_room(
         "rm_h",
-        5,
-        10,
+        7.0,
+        14.0,
         Knowledge::Unexplored,
         TileContent::Battle,
         None,
@@ -129,8 +138,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
     );
     add_room(
         "rm_i",
-        10,
-        10,
+        14.0,
+        14.0,
         Knowledge::Unexplored,
         TileContent::Curio,
         Some(make_curio("confession_booth")),
@@ -138,18 +147,18 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
     );
     add_room(
         "rm_j",
-        15,
-        10,
+        21.0,
+        14.0,
         Knowledge::Unexplored,
         TileContent::BattleAndTreasure,
         Some(make_curio("locked_display_cabinet")),
         false,
     );
-    // Secret room tucked near cr_i
+    // Secret room tucked near cr_i (authentic .5 offset like real DD maps!)
     add_room(
         "sec0",
-        12,
-        8,
+        17.5,
+        10.5,
         Knowledge::Hidden,
         TileContent::SecretTreasure,
         Some(make_curio("secret_stash")),
@@ -161,10 +170,10 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
                             end_a: &str,
                             end_b: &str,
                             knowledge: Knowledge,
-                            coords: &[(i32, i32)],
+                            coords: &[(f32, f32)],
                             events: &[(usize, TileContent, Option<CurioInfo>, Option<&str>)]| {
         let mut tiles = Vec::with_capacity(coords.len());
-        for (idx, &(gx, gy)) in coords.iter().enumerate() {
+        for (idx, &(mx, my)) in coords.iter().enumerate() {
             let mut content = TileContent::Empty;
             let mut curio = None;
             let mut door_to = if idx == 0 {
@@ -183,12 +192,17 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
                 }
             }
 
+            let gx = mx.round() as i32;
+            let gy = my.round() as i32;
             coord_index.insert((gx, gy), (id.to_string(), idx));
             tiles.push(Tile {
                 index: idx,
                 key: format!("tile{idx}"),
+                mx,
+                my,
                 gx,
                 gy,
+                knowledge,
                 content,
                 curio,
                 door_to,
@@ -208,25 +222,25 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         );
     };
 
-    // Corridors
+    // Corridors (6 tiles each: tile0 doorway, tile1..tile4 visible interior, tile5 doorway)
     add_corridor(
         "cr_a",
         "rm_a",
         "rm_b",
         Knowledge::Visited,
-        &[(1, 5), (2, 5), (3, 5), (4, 5)],
-        &[(1, TileContent::Curio, Some(make_curio("sconce")), None)],
+        &[(1.0, 7.0), (2.0, 7.0), (3.0, 7.0), (4.0, 7.0), (5.0, 7.0), (6.0, 7.0)],
+        &[(2, TileContent::Curio, Some(make_curio("sconce")), None)],
     );
     add_corridor(
         "cr_b",
         "rm_b",
         "rm_c",
         Knowledge::Scouted,
-        &[(6, 5), (7, 5), (8, 5), (9, 5)],
+        &[(8.0, 7.0), (9.0, 7.0), (10.0, 7.0), (11.0, 7.0), (12.0, 7.0), (13.0, 7.0)],
         &[
             (1, TileContent::Trap, None, None),
-            (2, TileContent::Battle, None, None),
-            (3, TileContent::Curio, Some(make_curio("decorative_urn")), None),
+            (3, TileContent::Battle, None, None),
+            (4, TileContent::Curio, Some(make_curio("decorative_urn")), None),
         ],
     );
     add_corridor(
@@ -234,10 +248,10 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_c",
         "rm_d",
         Knowledge::Unexplored,
-        &[(11, 5), (12, 5), (13, 5), (14, 5)],
+        &[(15.0, 7.0), (16.0, 7.0), (17.0, 7.0), (18.0, 7.0), (19.0, 7.0), (20.0, 7.0)],
         &[
-            (1, TileContent::Obstacle, None, None),
-            (2, TileContent::Curio, Some(make_curio("alchemy_table")), None),
+            (2, TileContent::Obstacle, None, None),
+            (4, TileContent::Curio, Some(make_curio("alchemy_table")), None),
         ],
     );
     add_corridor(
@@ -245,10 +259,10 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_b",
         "rm_e",
         Knowledge::Scouted,
-        &[(5, 4), (5, 3), (5, 2), (5, 1)],
+        &[(7.0, 6.0), (7.0, 5.0), (7.0, 4.0), (7.0, 3.0), (7.0, 2.0), (7.0, 1.0)],
         &[
-            (1, TileContent::HungerCheck, None, None),
-            (2, TileContent::Curio, Some(make_curio("suit_of_armor")), None),
+            (2, TileContent::HungerCheck, None, None),
+            (4, TileContent::Curio, Some(make_curio("suit_of_armor")), None),
         ],
     );
     add_corridor(
@@ -256,10 +270,10 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_e",
         "rm_f",
         Knowledge::Unexplored,
-        &[(6, 0), (7, 0), (8, 0), (9, 0)],
+        &[(8.0, 0.0), (9.0, 0.0), (10.0, 0.0), (11.0, 0.0), (12.0, 0.0), (13.0, 0.0)],
         &[
-            (1, TileContent::Battle, None, None),
-            (2, TileContent::Curio, Some(make_curio("holy_relic")), None),
+            (2, TileContent::Battle, None, None),
+            (4, TileContent::Curio, Some(make_curio("holy_relic")), None),
         ],
     );
     add_corridor(
@@ -267,10 +281,10 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_f",
         "rm_g",
         Knowledge::Unexplored,
-        &[(11, 0), (12, 0), (13, 0), (14, 0)],
+        &[(15.0, 0.0), (16.0, 0.0), (17.0, 0.0), (18.0, 0.0), (19.0, 0.0), (20.0, 0.0)],
         &[
-            (1, TileContent::Trap, None, None),
-            (2, TileContent::Obstacle, None, None),
+            (2, TileContent::Trap, None, None),
+            (4, TileContent::Obstacle, None, None),
         ],
     );
     add_corridor(
@@ -278,18 +292,18 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_c",
         "rm_f",
         Knowledge::Unexplored,
-        &[(10, 4), (10, 3), (10, 2), (10, 1)],
-        &[(2, TileContent::Curio, Some(make_curio("shamblers_altar")), None)],
+        &[(14.0, 6.0), (14.0, 5.0), (14.0, 4.0), (14.0, 3.0), (14.0, 2.0), (14.0, 1.0)],
+        &[(3, TileContent::Curio, Some(make_curio("shamblers_altar")), None)],
     );
     add_corridor(
         "cr_h",
         "rm_b",
         "rm_h",
         Knowledge::Unexplored,
-        &[(5, 6), (5, 7), (5, 8), (5, 9)],
+        &[(7.0, 8.0), (7.0, 9.0), (7.0, 10.0), (7.0, 11.0), (7.0, 12.0), (7.0, 13.0)],
         &[
-            (1, TileContent::Curio, Some(make_curio("iron_maiden")), None),
-            (2, TileContent::Battle, None, None),
+            (2, TileContent::Curio, Some(make_curio("iron_maiden")), None),
+            (4, TileContent::Battle, None, None),
         ],
     );
     add_corridor(
@@ -297,10 +311,10 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_c",
         "rm_i",
         Knowledge::Unexplored,
-        &[(10, 6), (10, 7), (10, 8), (10, 9)],
+        &[(14.0, 8.0), (14.0, 9.0), (14.0, 10.0), (14.0, 11.0), (14.0, 12.0), (14.0, 13.0)],
         &[
             (1, TileContent::HungerCheck, None, None),
-            (2, TileContent::SecretEntrance, None, Some("sec0")),
+            (3, TileContent::SecretEntrance, None, Some("sec0")),
         ],
     );
     add_corridor(
@@ -308,18 +322,18 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_h",
         "rm_i",
         Knowledge::Unexplored,
-        &[(6, 10), (7, 10), (8, 10), (9, 10)],
-        &[(2, TileContent::Curio, Some(make_curio("locked_sarcophagus")), None)],
+        &[(8.0, 14.0), (9.0, 14.0), (10.0, 14.0), (11.0, 14.0), (12.0, 14.0), (13.0, 14.0)],
+        &[(3, TileContent::Curio, Some(make_curio("locked_sarcophagus")), None)],
     );
     add_corridor(
         "cr_k",
         "rm_i",
         "rm_j",
         Knowledge::Unexplored,
-        &[(11, 10), (12, 10), (13, 10), (14, 10)],
+        &[(15.0, 14.0), (16.0, 14.0), (17.0, 14.0), (18.0, 14.0), (19.0, 14.0), (20.0, 14.0)],
         &[
-            (1, TileContent::Obstacle, None, None),
-            (2, TileContent::Trap, None, None),
+            (2, TileContent::Obstacle, None, None),
+            (4, TileContent::Trap, None, None),
         ],
     );
     add_corridor(
@@ -327,16 +341,16 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_d",
         "rm_j",
         Knowledge::Unexplored,
-        &[(15, 6), (15, 7), (15, 8), (15, 9)],
-        &[(1, TileContent::Battle, None, None)],
+        &[(21.0, 8.0), (21.0, 9.0), (21.0, 10.0), (21.0, 11.0), (21.0, 12.0), (21.0, 13.0)],
+        &[(2, TileContent::Battle, None, None)],
     );
     add_corridor(
         "cr_m",
         "rm_g",
         "rm_d",
         Knowledge::Unexplored,
-        &[(15, 1), (15, 2), (15, 3), (15, 4)],
-        &[(2, TileContent::Curio, Some(make_curio("crate")), None)],
+        &[(21.0, 1.0), (21.0, 2.0), (21.0, 3.0), (21.0, 4.0), (21.0, 5.0), (21.0, 6.0)],
+        &[(3, TileContent::Curio, Some(make_curio("crate")), None)],
     );
 
     let supply_pairs = [
@@ -367,6 +381,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
             name: "雷纳德 (Reynauld)".into(),
             class_id: "crusader".into(),
             class_zh: "十字军".into(),
+            colour_variation: 0,
             hp: Some(46.0),
             stress: Some(18.0),
         },
@@ -375,6 +390,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
             name: "迪斯马斯 (Dismas)".into(),
             class_id: "highwayman".into(),
             class_zh: "强盗".into(),
+            colour_variation: 0,
             hp: Some(33.0),
             stress: Some(34.0),
         },
@@ -383,6 +399,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
             name: "帕拉塞尔苏斯".into(),
             class_id: "plague_doctor".into(),
             class_zh: "瘟疫医生".into(),
+            colour_variation: 1,
             hp: Some(28.0),
             stress: Some(22.0),
         },
@@ -391,6 +408,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
             name: "朱妮娅".into(),
             class_id: "vestal".into(),
             class_zh: "修女".into(),
+            colour_variation: 2,
             hp: Some(31.0),
             stress: Some(64.0),
         },
@@ -411,6 +429,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         goal_ids: vec!["holy_relic".into()],
         in_area: "rm_b".into(),
         in_tile_index: Some(0),
+        in_battle: false,
         entrance_id: "rm_a".into(),
         torchlight: 82.0,
         party,
@@ -433,8 +452,10 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
             },
         ],
         map: DungeonMap {
-            width: 16,
-            height: 11,
+            width: 22,
+            height: 15,
+            bounds_w: 21.0,
+            bounds_h: 14.0,
             min_x: 0.0,
             min_y: 0.0,
             areas,

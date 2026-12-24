@@ -11,8 +11,8 @@ pub enum PeekerError {
         source: std::io::Error,
     },
 
-    #[error("终端 I/O 错误: {0}")]
-    Terminal(#[from] std::io::Error),
+    #[error("服务运行时错误: {0}")]
+    Runtime(#[from] std::io::Error),
 
     #[error("DSON 二进制解码失败: {0}")]
     Dson(#[from] DsonError),
