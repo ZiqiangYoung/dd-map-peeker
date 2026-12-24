@@ -6,12 +6,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast};
 
 use crate::game::assets::AssetResolver;
-use crate::game::demo::build_demo_expedition;
+use crate::game::demo::build_demo_expedition_with_loc;
 use crate::game::discovery::{discover_profile_dir, list_profiles, make_profile_label};
-use crate::game::loader::load_expedition;
+use crate::game::loader::load_expedition_with_loc;
+use crate::game::localization::GameLocalization;
 use crate::game::model::{ExpeditionSnapshot, ProfileCandidate};
 use crate::game::pathfinder::{RoutePlan, compute_route};
-use crate::game::planner::{AutoRoutePlan, PlanMode, compute_auto_plan};
+use crate::game::planner::{AutoRoutePlan, PlanMode, compute_auto_plan_with_loc};
 use crate::watcher::{SaveWatcher, WatchEvent};
 
 /// High-level live view state sent to Web clients.
@@ -50,6 +51,7 @@ pub struct ServerEnvelope {
     pub state: ViewState,
     pub profiles: Vec<ProfileCandidate>,
     pub assets_original: bool,
+    pub localization_official: bool,
     pub game_dir: Option<String>,
     pub active_source: ActiveSource,
 }
@@ -81,6 +83,7 @@ struct InnerState {
 pub struct WebAppState {
     inner: RwLock<InnerState>,
     assets: AssetResolver,
+    localization: Arc<GameLocalization>,
     tx: broadcast::Sender<Arc<String>>,
 }
 
@@ -91,18 +94,29 @@ impl WebAppState {
         poll_interval: Duration,
         assets: AssetResolver,
     ) -> Arc<Self> {
+        let localization = Arc::new(GameLocalization::from_game_dir(assets.game_dir()));
+        Self::with_localization(explicit_profile, demo_mode, poll_interval, assets, localization)
+    }
+
+    pub fn with_localization(
+        explicit_profile: Option<PathBuf>,
+        demo_mode: bool,
+        poll_interval: Duration,
+        assets: AssetResolver,
+        localization: Arc<GameLocalization>,
+    ) -> Arc<Self> {
         let (tx, _) = broadcast::channel(32);
 
         let (initial_source, initial_state) = if demo_mode {
             (
                 ActiveSource::Demo,
                 ViewState::Active {
-                    snapshot: Box::new(build_demo_expedition()),
+                    snapshot: Box::new(build_demo_expedition_with_loc(&localization)),
                 },
             )
         } else if let Ok(dir) = discover_profile_dir(explicit_profile.as_deref()) {
             let label = make_profile_label(&dir);
-            let state = match load_expedition(&dir) {
+            let state = match load_expedition_with_loc(&dir, &localization) {
                 Ok(snap) => ViewState::Active {
                     snapshot: Box::new(snap),
                 },
@@ -136,6 +150,7 @@ impl WebAppState {
                 watcher: None,
             }),
             assets,
+            localization,
             tx,
         });
 
@@ -154,6 +169,10 @@ impl WebAppState {
         &self.assets
     }
 
+    pub fn localization(&self) -> &GameLocalization {
+        &self.localization
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<String>> {
         self.tx.subscribe()
     }
@@ -166,6 +185,7 @@ impl WebAppState {
             state: guard.state.clone(),
             profiles,
             assets_original: self.assets.has_original_assets(),
+            localization_official: self.localization.has_official_localization(),
             game_dir: self
                 .assets
                 .game_dir()
@@ -192,7 +212,9 @@ impl WebAppState {
     pub async fn compute_auto_plan(&self, mode: PlanMode) -> Option<AutoRoutePlan> {
         let guard = self.inner.read().await;
         match &guard.state {
-            ViewState::Active { snapshot } => compute_auto_plan(snapshot, mode),
+            ViewState::Active { snapshot } => {
+                compute_auto_plan_with_loc(snapshot, mode, &self.localization)
+            }
             _ => None,
         }
     }
@@ -206,7 +228,7 @@ impl WebAppState {
                     guard.version += 1;
                     guard.active_source = ActiveSource::Demo;
                     guard.state = ViewState::Active {
-                        snapshot: Box::new(build_demo_expedition()),
+                        snapshot: Box::new(build_demo_expedition_with_loc(&self.localization)),
                     };
                 }
                 self.broadcast_current().await
@@ -234,7 +256,7 @@ impl WebAppState {
     async fn switch_to_profile(self: &Arc<Self>, dir: PathBuf) -> ServerEnvelope {
         let canonical = std::fs::canonicalize(&dir).unwrap_or(dir);
         let label = make_profile_label(&canonical);
-        let new_state = match load_expedition(&canonical) {
+        let new_state = match load_expedition_with_loc(&canonical, &self.localization) {
             Ok(snap) => ViewState::Active {
                 snapshot: Box::new(snap),
             },
@@ -267,7 +289,11 @@ impl WebAppState {
             guard.poll_interval
         };
 
-        let (watcher, rx) = SaveWatcher::spawn(profile_dir.clone(), poll_interval);
+        let (watcher, rx) = SaveWatcher::spawn(
+            profile_dir.clone(),
+            poll_interval,
+            Arc::clone(&self.localization),
+        );
         let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
 
         {

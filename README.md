@@ -63,13 +63,15 @@ src/
 ├── dson/              # 纯只读二进制 DSON 解码器（零 unsafe，完整边界校验）
 │   ├── hash.rs        # 暗黑地牢哈希算法与 ASCII4 解码
 │   └── parser.rs      # Header/M1/M2 解析、字节对齐与嵌套 DSON 递归解码
-├── game/              # 游戏领域模型、原版素材解析与战术引擎
+├── game/              # 游戏领域模型、原版素材解析、官方本地化与战术引擎
 │   ├── assets.rs      # 本地游戏目录自动发现、原版 PNG 安全读取与矢量降级
-│   ├── catalog.rs     # 奇物词典（补给映射与风险分级）、职业/副本元数据
+│   ├── localization.rs# 统一游戏术语本地化模块（官方简中 XML > 内置词典 > 英文 ID）
+│   ├── catalog.rs     # 奇物战术建议/风险分级与内置中文回退词典
 │   ├── discovery.rs   # 多路径 Steam / Flatpak 存档自动发现
 │   ├── model.rs       # 强类型远征快照与精确浮点地图拓扑结构
 │   ├── loader.rs      # 存档加载、奇物推断与背包预警分析
 │   ├── pathfinder.rs  # Dijkstra 最短路径与沿途威胁统计
+│   ├── planner.rs     # 最快完成任务 / 避战最大利益自动路径规划器
 │   └── demo.rs        # 内置演示远征生成器
 └── web/               # Axum Web 服务层
     ├── mod.rs         # HTTP 路由、原版素材接口、WebSocket 实时推送与静态资源嵌入

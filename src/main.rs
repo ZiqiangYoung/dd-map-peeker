@@ -7,9 +7,10 @@ use clap::Parser;
 use dd_map_peeker::cli::Cli;
 use dd_map_peeker::error::PeekerError;
 use dd_map_peeker::game::assets::AssetResolver;
-use dd_map_peeker::game::demo::build_demo_expedition;
+use dd_map_peeker::game::demo::build_demo_expedition_with_loc;
 use dd_map_peeker::game::discovery::discover_profile_dir;
-use dd_map_peeker::game::loader::load_expedition;
+use dd_map_peeker::game::loader::load_expedition_with_loc;
+use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::web;
 use dd_map_peeker::web::state::WebAppState;
 
@@ -31,13 +32,16 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> dd_map_peeker::error::Result<()> {
+    let assets = AssetResolver::discover(cli.game_dir.as_deref());
+
     // Optional one-shot JSON output for debugging / scripting
     if cli.json {
+        let loc = GameLocalization::from_game_dir(assets.game_dir());
         let snap = if cli.demo {
-            build_demo_expedition()
+            build_demo_expedition_with_loc(&loc)
         } else {
             let dir = discover_profile_dir(cli.profile_dir.as_deref())?;
-            load_expedition(&dir)?
+            load_expedition_with_loc(&dir, &loc)?
         };
         let json = serde_json::to_string_pretty(&snap)
             .map_err(|e| PeekerError::Runtime(io::Error::other(e)))?;
@@ -46,7 +50,6 @@ async fn run(cli: Cli) -> dd_map_peeker::error::Result<()> {
     }
 
     let interval = Duration::from_secs_f64(cli.interval.clamp(0.2, 60.0));
-    let assets = AssetResolver::discover(cli.game_dir.as_deref());
     let state = WebAppState::new(cli.profile_dir, cli.demo, interval, assets);
 
     web::serve(&cli.host, cli.port, state).await

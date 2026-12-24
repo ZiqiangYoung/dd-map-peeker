@@ -83,6 +83,17 @@ async fn print_startup_banner(addr: SocketAddr, state: &WebAppState) {
         println!("  原版素材 : ℹ 未检测到本地安装目录，已启用内置矢量图元 (可用 --game-dir 指定)");
     }
 
+    let loc = state.localization();
+    if loc.has_official_localization() {
+        println!(
+            "  官方汉化 : ✓ 已加载官方简体中文 XML ({} 份词表，共 {} 条)",
+            loc.loaded_file_count(),
+            loc.official_entry_count()
+        );
+    } else {
+        println!("  官方汉化 : ℹ 未检测到官方 XML 本地化文件，已启用内置中文词典回退");
+    }
+
     match &env.active_source {
         state::ActiveSource::Demo => {
             println!("  当前存档 : DEMO 内置演示远征");

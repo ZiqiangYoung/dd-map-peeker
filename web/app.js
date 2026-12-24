@@ -38,6 +38,13 @@
     "locked_display_cabinet",
     "lost_luggage",
     "barnacle_crusted_chest",
+    "cc_treasure_chest",
+    "goal_strongbox",
+    "redkey_heirloom_chest",
+    "bluekey_heirloom_chest",
+    "greenkey_heirloom_chest",
+    "yellowkey_heirloom_chest",
+    "trinket_chest",
   ]);
 
   const RISK_LABELS = {
@@ -363,6 +370,14 @@
     const snap = state.snapshot;
     if (!snap || !snap.supplies || !supplyId) return 0;
     return snap.supplies[supplyId] ? snap.supplies[supplyId].amount : 0;
+  }
+
+  function supplyLabel(supplyId, fallback) {
+    const snap = state.snapshot;
+    if (snap && snap.supplies && snap.supplies[supplyId] && snap.supplies[supplyId].name_zh) {
+      return snap.supplies[supplyId].name_zh;
+    }
+    return fallback;
   }
 
   // =========================================================================
@@ -1716,15 +1731,16 @@
       parts.push(renderCurioCardHtml(tile.curio));
     } else if (tile && tile.content === "obstacle") {
       const shovels = supplyStock("shovel");
+      const shovelName = supplyLabel("shovel", "铁铲");
       parts.push(`
         <div class="curio-card">
-          <div class="curio-supply-thumb"><img src="/assets/supply/shovel" alt="铲子" /></div>
+          <div class="curio-supply-thumb"><img src="/assets/supply/shovel" alt="${escapeHtml(shovelName)}" /></div>
           <div class="curio-info">
-            <div class="curio-name-row"><span class="curio-name">障碍物</span><span class="risk-badge caution">需铲子</span></div>
-            <div class="curio-tip">使用铲子直接清理；徒手清理会承受巨额压力与生命损失。</div>
+            <div class="curio-name-row"><span class="curio-name">障碍物</span><span class="risk-badge caution">需${escapeHtml(shovelName)}</span></div>
+            <div class="curio-tip">使用${escapeHtml(shovelName)}直接清理；徒手清理会承受巨额压力与生命损失。</div>
             <div class="supply-match-row">
               <span class="supply-match-pill ${shovels > 0 ? "have" : "missing"}">
-                ${shovels > 0 ? `✓ 背包铲子 ×${shovels}` : "✗ 背包无铲子！"}
+                ${shovels > 0 ? `✓ 背包${escapeHtml(shovelName)} ×${shovels}` : `✗ 背包无${escapeHtml(shovelName)}！`}
               </span>
             </div>
           </div>
@@ -1732,15 +1748,16 @@
       `);
     } else if (tile && tile.content === "hunger_check") {
       const food = supplyStock("food");
+      const foodName = supplyLabel("food", "食物");
       parts.push(`
         <div class="curio-card">
-          <div class="curio-supply-thumb"><img src="/assets/supply/food" alt="食物" /></div>
+          <div class="curio-supply-thumb"><img src="/assets/supply/food" alt="${escapeHtml(foodName)}" /></div>
           <div class="curio-info">
-            <div class="curio-name-row"><span class="curio-name">饥饿检定</span><span class="risk-badge caution">需 4 份食物</span></div>
-            <div class="curio-tip">经过此格大概率触发全队进食，建议提前预留至少 4 份食物。</div>
+            <div class="curio-name-row"><span class="curio-name">饥饿检定</span><span class="risk-badge caution">需 4 份${escapeHtml(foodName)}</span></div>
+            <div class="curio-tip">经过此格大概率触发全队进食，建议提前预留至少 4 份${escapeHtml(foodName)}。</div>
             <div class="supply-match-row">
               <span class="supply-match-pill ${food >= 4 ? "have" : "missing"}">
-                ${food >= 4 ? `✓ 背包食物 ×${food}` : `✗ 食物不足 (仅剩 ${food})`}
+                ${food >= 4 ? `✓ 背包${escapeHtml(foodName)} ×${food}` : `✗ ${escapeHtml(foodName)}不足 (仅剩 ${food})`}
               </span>
             </div>
           </div>
@@ -1748,16 +1765,17 @@
       `);
     } else if (tile && tile.content === "secret_entrance") {
       const keys = supplyStock("skeleton_key");
+      const keyName = supplyLabel("skeleton_key", "万能钥匙");
       const secId = tile.door_to || "";
       parts.push(`
         <div class="curio-card risk-quest">
-          <div class="curio-supply-thumb"><img src="/assets/supply/skeleton_key" alt="万能钥匙" /></div>
+          <div class="curio-supply-thumb"><img src="/assets/supply/skeleton_key" alt="${escapeHtml(keyName)}" /></div>
           <div class="curio-info">
             <div class="curio-name-row"><span class="curio-name">隐藏房间入口</span><span class="risk-badge quest">★ 密门</span></div>
-            <div class="curio-tip">走到此格时按 W / ↑ 键进入隐藏房间！内部宝箱务必使用万能钥匙开启。</div>
+            <div class="curio-tip">走到此格时按 W / ↑ 键进入隐藏房间！内部宝箱务必使用${escapeHtml(keyName)}开启。</div>
             <div class="supply-match-row">
               <span class="supply-match-pill ${keys > 0 ? "have" : "missing"}">
-                ${keys > 0 ? `✓ 万能钥匙 ×${keys}` : "✗ 缺少万能钥匙"}
+                ${keys > 0 ? `✓ ${escapeHtml(keyName)} ×${keys}` : `✗ 缺少${escapeHtml(keyName)}`}
               </span>
               ${secId ? `<button class="dd-btn" style="height:26px;font-size:11.5px;padding:0 8px" type="button" data-jump-area="${escapeHtml(secId)}">查看隐藏房</button>` : ""}
             </div>
@@ -1867,6 +1885,10 @@
       );
     }
 
+    const descHtml = curio.description
+      ? `<div class="curio-desc">${escapeHtml(curio.description)}</div>`
+      : "";
+
     return `
       <div class="curio-card risk-${curio.risk}">
         ${thumbHtml}
@@ -1875,6 +1897,7 @@
             <span class="curio-name">${escapeHtml(curio.name)}</span>
             <span class="risk-badge ${curio.risk}">${RISK_LABELS[curio.risk] || curio.risk}</span>
           </div>
+          ${descHtml}
           <div class="curio-tip">${escapeHtml(curio.tip)}</div>
           <div class="supply-match-row">${pills.join("")}</div>
         </div>
@@ -2032,10 +2055,10 @@
           (l) => `
           <div class="supply-slot">
             <div class="supply-slot-img-wrap">
-              <img src="/assets/loot/${encodeURIComponent(l.item_type)}/${encodeURIComponent(l.id || l.item_type)}" alt="" />
+              <img src="/assets/loot/${encodeURIComponent(l.item_type)}/${encodeURIComponent(l.id || l.item_type)}" alt="${escapeHtml(l.name_zh || l.id || l.item_type)}" />
               <span class="supply-qty">${l.amount}</span>
             </div>
-            <div class="supply-name">${escapeHtml(l.id || l.item_type)}</div>
+            <div class="supply-name">${escapeHtml(l.name_zh || l.id || l.item_type)}</div>
           </div>`
         )
         .join("");
@@ -2148,8 +2171,10 @@
     }
 
     const assetStatus = envelope.assets_original
-      ? "✓ 已加载本地原版游戏素材"
-      : "ℹ 使用内置矢量素材（未检测到游戏目录）";
+      ? envelope.localization_official
+        ? "✓ 原版素材 + 官方简中词库"
+        : "✓ 原版素材 · 内置词典回退"
+      : "ℹ 内置矢量素材与词典回退";
 
     const profileRows = buildSourceListHtml(envelope);
 

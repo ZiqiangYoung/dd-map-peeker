@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::game::catalog::{CurioRisk, supply_name};
+use crate::game::catalog::{CurioRisk, canonical_curio_id};
+use crate::game::localization::GameLocalization;
 use crate::game::model::{AreaKind, CurioInfo, ExpeditionSnapshot, Knowledge, TileContent};
 
 /// Supported automatic optimal route planning modes.
@@ -338,14 +339,24 @@ where
 // Public Entry Point
 // ============================================================================
 
-/// Compute an automatically optimized tactical route for the given mode.
+/// Compute an automatically optimized tactical route for the given mode using fallback localization.
 pub fn compute_auto_plan(snap: &ExpeditionSnapshot, mode: PlanMode) -> Option<AutoRoutePlan> {
+    let loc = GameLocalization::fallback_only();
+    compute_auto_plan_with_loc(snap, mode, &loc)
+}
+
+/// Compute an automatically optimized tactical route for the given mode using `loc`.
+pub fn compute_auto_plan_with_loc(
+    snap: &ExpeditionSnapshot,
+    mode: PlanMode,
+    loc: &GameLocalization,
+) -> Option<AutoRoutePlan> {
     let graph = TileGraph::from_snapshot(snap);
     let start_node = graph.resolve_start_node(snap)?;
 
     match mode {
-        PlanMode::FastestQuest => Some(plan_fastest_quest(snap, &graph, start_node)),
-        PlanMode::SafeMaxProfit => Some(plan_safe_max_profit(snap, &graph, start_node)),
+        PlanMode::FastestQuest => Some(plan_fastest_quest(snap, &graph, start_node, loc)),
+        PlanMode::SafeMaxProfit => Some(plan_safe_max_profit(snap, &graph, start_node, loc)),
     }
 }
 
@@ -368,6 +379,7 @@ fn plan_fastest_quest(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
     start_node: usize,
+    loc: &GameLocalization,
 ) -> AutoRoutePlan {
     let (mut candidates, required_count, quest_desc) = identify_quest_targets(snap, graph);
 
@@ -501,6 +513,7 @@ fn plan_fastest_quest(
             &order,
             &quest_desc,
             warnings.clone(),
+            loc,
         );
         let exact_score = score_fastest_plan(snap, &plan);
         if best_plan
@@ -949,7 +962,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
         };
     }
 
-    match curio.id.as_deref() {
+    match curio.id.as_deref().map(canonical_curio_id) {
         Some("secret_stash") => CurioProfitProfile {
             bare_value: 260,
             rec_supply: Some("skeleton_key"),
@@ -967,7 +980,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 180,
             is_treasure: true,
         },
-        Some("locked_display_cabinet") => CurioProfitProfile {
+        Some("locked_display_cabinet") | Some("cc_treasure_chest") => CurioProfitProfile {
             bare_value: 100,
             rec_supply: Some("skeleton_key"),
             rec_value: 260,
@@ -1080,7 +1093,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 0,
             is_treasure: false,
         },
-        Some("throbbing_hive") => CurioProfitProfile {
+        Some("cc_hive") | Some("cc_egg_cluster") => CurioProfitProfile {
             bare_value: 0,
             rec_supply: Some("torch"),
             rec_value: 180,
@@ -1096,15 +1109,17 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 0,
             is_treasure: false,
         },
-        Some("mummified_remains") | Some("rack_of_blades") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("bandage"),
-            rec_value: 175,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("eerie_spiderweb") => CurioProfitProfile {
+        Some("mummified_remains") | Some("knife_rack") | Some("cc_bone_pile") => {
+            CurioProfitProfile {
+                bare_value: 0,
+                rec_supply: Some("bandage"),
+                rec_value: 175,
+                alt_supply: None,
+                alt_value: 0,
+                is_treasure: false,
+            }
+        }
+        Some("cosmic_spiderweb") => CurioProfitProfile {
             bare_value: 0,
             rec_supply: Some("bandage"),
             rec_value: 165,
@@ -1120,7 +1135,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 0,
             is_treasure: false,
         },
-        Some("wine_crate") => CurioProfitProfile {
+        Some("cc_wine_crate") => CurioProfitProfile {
             bare_value: 0,
             rec_supply: Some("shovel"),
             rec_value: 175,
@@ -1136,7 +1151,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 60,
             is_treasure: false,
         },
-        Some("bloodflowers") => CurioProfitProfile {
+        Some("cc_bloodflower") => CurioProfitProfile {
             bare_value: 0,
             rec_supply: Some("shovel"),
             rec_value: 170,
@@ -1144,7 +1159,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 75,
             is_treasure: false,
         },
-        Some("dinner_cart") => CurioProfitProfile {
+        Some("dinner_cart") | Some("cc_food_cart") => CurioProfitProfile {
             bare_value: 0,
             rec_supply: Some("medicinal_herbs"),
             rec_value: 165,
@@ -1217,7 +1232,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 0,
             is_treasure: false,
         },
-        Some("bone_altar") => CurioProfitProfile {
+        Some("skull_altar") => CurioProfitProfile {
             bare_value: 115,
             rec_supply: None,
             rec_value: 0,
@@ -1233,7 +1248,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 0,
             is_treasure: false,
         },
-        Some("confession_booth") | Some("damned_fountain") => CurioProfitProfile {
+        Some("confession_booth") | Some("cc_damned_fountain") => CurioProfitProfile {
             bare_value: 0,
             rec_supply: Some("holy_water"),
             rec_value: 100,
@@ -1249,7 +1264,7 @@ fn curio_profit_profile(node: &TileNode) -> CurioProfitProfile {
             alt_value: 0,
             is_treasure: false,
         },
-        Some("ship_figurehead") => CurioProfitProfile {
+        Some("ships_figurehead") => CurioProfitProfile {
             bare_value: 85,
             rec_supply: None,
             rec_value: 0,
@@ -1326,6 +1341,7 @@ fn plan_safe_max_profit(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
     start_node: usize,
+    loc: &GameLocalization,
 ) -> AutoRoutePlan {
     let shovels = snap.supply_count("shovel");
     let food = snap.supply_count("food");
@@ -1443,7 +1459,7 @@ fn plan_safe_max_profit(
             .unwrap_or_else(|| node.content.label_zh().into());
 
         let detail = if let Some(sup) = chosen_supply {
-            format!("使用{} · 预估收益 +{}", supply_name(sup), chosen_val)
+            format!("使用{} · 预估收益 +{}", loc.supply_name(sup), chosen_val)
         } else if node.curio.as_ref().is_some_and(|c| c.is_quest) {
             format!("零战斗顺路收集任务物品 · 收益 +{}", chosen_val)
         } else {
@@ -1457,7 +1473,7 @@ fn plan_safe_max_profit(
             detail,
             value_score: chosen_val,
             recommended_supply: chosen_supply.map(str::to_string),
-            recommended_supply_name: chosen_supply.map(|s| supply_name(s).to_string()),
+            recommended_supply_name: chosen_supply.map(|s| loc.supply_name(s)),
         });
     }
 
@@ -1544,6 +1560,7 @@ fn plan_safe_max_profit(
             &order,
             "零战斗安全收益",
             warnings.clone(),
+            loc,
         );
         if plan.net_score > 0
             && best_plan
@@ -1770,6 +1787,7 @@ fn build_auto_plan_from_path(
     _order: &[usize],
     quest_desc: &str,
     mut warnings: Vec<String>,
+    loc: &GameLocalization,
 ) -> AutoRoutePlan {
     // 1. Annotate tile-level steps with mid-corridor backtracking & turnaround markers
     let mut steps: Vec<PlanStep> = node_path
@@ -1938,7 +1956,7 @@ fn build_auto_plan_from_path(
         .map(|(id, needed)| {
             let in_stock = snap.supply_count(&id);
             SupplyUsage {
-                name_zh: supply_name(&id).to_string(),
+                name_zh: loc.supply_name(&id),
                 id,
                 needed,
                 in_stock,
@@ -1960,14 +1978,16 @@ fn build_auto_plan_from_path(
     let net_score = gross_profit - step_penalty - obstacle_penalty - trap_penalty - hunger_penalty;
 
     if obstacles > shovels_stock {
+        let shovel_label = loc.supply_name("shovel");
         warnings.push(format!(
-            "路线含 {} 处障碍物，背包仅有 {} 把铲子（徒手挖开将掉血加压）。",
+            "路线含 {} 处障碍物，背包仅有 {} 把{shovel_label}（徒手挖开将掉血加压）。",
             obstacles, shovels_stock
         ));
     }
     if hunger_checks * 4 > food_stock {
+        let food_label = loc.supply_name("food");
         warnings.push(format!(
-            "路线含 {} 处饥饿检定（约需 {} 食物），背包仅剩 {} 份。",
+            "路线含 {} 处饥饿检定（约需 {} {food_label}），背包仅剩 {} 份。",
             hunger_checks,
             hunger_checks * 4,
             food_stock

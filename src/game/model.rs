@@ -80,6 +80,7 @@ pub struct SupplyStack {
 pub struct LootItem {
     pub item_type: String,
     pub id: String,
+    pub name_zh: String,
     pub amount: i32,
 }
 
@@ -234,6 +235,9 @@ pub struct CurioInfo {
     pub id: Option<String>,
     pub hash: i32,
     pub name: String,
+    /// Official in-game curio flavor/description from `curios.string_table.xml` (when available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub tip: String,
     pub recommended_supply: Option<String>,
     pub recommended_supply_name: Option<String>,

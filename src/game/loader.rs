@@ -3,20 +3,28 @@ use std::path::Path;
 
 use crate::dson::{DsonValue, parse_file};
 use crate::error::{PeekerError, Result};
-use crate::game::catalog::{
-    CurioRisk, curio_catalog_by_hash, difficulty_name, dungeon_name, hero_class_name, length_name,
-    quest_type_name, supply_hash_map, supply_name,
-};
+use crate::game::catalog::{CurioRisk, curio_tactic_by_id};
 use crate::game::discovery::make_profile_label;
+use crate::game::localization::GameLocalization;
 use crate::game::model::{
     AlertSeverity, Area, AreaKind, CurioInfo, DungeonMap, ExpeditionSnapshot, ExpeditionStats,
     HeroInfo, Knowledge, LootItem, ObjectiveCategory, ObjectiveRef, SupplyStack, TacticalAlert,
     Tile, TileContent,
 };
 
-/// Strictly read-only loader that parses Darkest Dungeon's binary save files
-/// in `profile_dir` into a rich `ExpeditionSnapshot`.
+/// Strictly read-only loader using built-in fallback localization.
+/// Prefer [`load_expedition_with_loc`] whenever a [`GameLocalization`] instance is available.
 pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
+    let loc = GameLocalization::fallback_only();
+    load_expedition_with_loc(profile_dir, &loc)
+}
+
+/// Strictly read-only loader that parses Darkest Dungeon's binary save files
+/// in `profile_dir` into a rich `ExpeditionSnapshot` localized with `loc`.
+pub fn load_expedition_with_loc(
+    profile_dir: &Path,
+    loc: &GameLocalization,
+) -> Result<ExpeditionSnapshot> {
     let map_path = profile_dir.join("persist.map.json");
     if !map_path.is_file() {
         return Err(PeekerError::NotInExpedition(profile_dir.to_path_buf()));
@@ -91,17 +99,17 @@ pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
         .and_then(DsonValue::as_bool)
         .unwrap_or(false);
 
-    let tracker_hints = load_tracker_hints(profile_dir);
+    let tracker_hints = load_tracker_hints(profile_dir, loc);
     let (curio_lookup, _quest_hashes) =
-        resolve_curios(dyn_areas, &quest_type, &goal_ids, &tracker_hints);
+        resolve_curios(dyn_areas, &quest_type, &goal_ids, &tracker_hints, loc);
 
     let party_ids = raid_root
         .and_then(|r| r.get_path(&["party", "heroes"]))
         .and_then(DsonValue::as_i32_slice)
         .unwrap_or(&[]);
-    let party = load_party_info(profile_dir, party_ids);
+    let party = load_party_info(profile_dir, party_ids, loc);
 
-    let (supplies, extra_loot) = extract_inventory(raid_root);
+    let (supplies, extra_loot) = extract_inventory(raid_root, loc);
 
     let map = build_dungeon_map(sta_areas, dyn_areas, &entrance_id, &curio_lookup)?;
 
@@ -109,13 +117,13 @@ pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
         profile_label: make_profile_label(profile_dir),
         profile_dir: profile_dir.to_path_buf(),
         is_demo: false,
-        dungeon_name: dungeon_name(&dungeon_id).to_string(),
+        dungeon_name: loc.dungeon_name(&dungeon_id),
         dungeon_id,
         difficulty,
-        difficulty_name: difficulty_name(difficulty).to_string(),
+        difficulty_name: loc.difficulty_name(difficulty),
         length,
-        length_name: length_name(length).to_string(),
-        quest_type_name: quest_type_name(&quest_type).to_string(),
+        length_name: loc.length_name(length),
+        quest_type_name: loc.quest_type_name(&quest_type),
         quest_type,
         goal_ids,
         in_area,
@@ -130,11 +138,14 @@ pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
         alerts: Vec::new(),
     };
 
-    recompute_stats_and_alerts(&mut snapshot);
+    recompute_stats_and_alerts_with_loc(&mut snapshot, loc);
     Ok(snapshot)
 }
 
-fn load_tracker_hints(profile_dir: &Path) -> HashMap<i32, Vec<(String, String)>> {
+fn load_tracker_hints(
+    profile_dir: &Path,
+    loc: &GameLocalization,
+) -> HashMap<i32, Vec<(String, String)>> {
     let tracker_path = profile_dir.join("persist.curio_tracker.json");
     let mut hints: HashMap<i32, Vec<(String, String)>> = HashMap::new();
     let Ok(doc) = parse_file(&tracker_path) else {
@@ -147,7 +158,6 @@ fn load_tracker_hints(profile_dir: &Path) -> HashMap<i32, Vec<(String, String)>>
         return hints;
     };
 
-    let supply_hashes = supply_hash_map();
     for entry in results.values() {
         let Some(prop_h) = entry.get("prop_name_id").and_then(DsonValue::as_i32) else {
             continue;
@@ -160,9 +170,8 @@ fn load_tracker_hints(profile_dir: &Path) -> HashMap<i32, Vec<(String, String)>>
             .and_then(DsonValue::as_str)
             .unwrap_or("")
             .to_string();
-        let item_name = supply_hashes
-            .get(&item_h)
-            .map(|(_, zh)| (*zh).to_string())
+        let item_name = loc
+            .supply_name_from_hash(item_h)
             .unwrap_or_else(|| format!("#{item_h}"));
         hints.entry(prop_h).or_default().push((item_name, res));
     }
@@ -174,8 +183,8 @@ fn resolve_curios(
     quest_type: &str,
     goal_ids: &[String],
     tracker_hints: &HashMap<i32, Vec<(String, String)>>,
+    loc: &GameLocalization,
 ) -> (HashMap<i32, CurioInfo>, HashSet<i32>) {
-    let catalog = curio_catalog_by_hash();
     let mut resolved = HashMap::new();
     let mut quest_hashes = HashSet::new();
 
@@ -201,26 +210,73 @@ fn resolve_curios(
     };
 
     for (&ch, &cnt) in &counts {
-        if let Some(def) = catalog.get(&ch) {
-            let is_quest = def.risk == CurioRisk::Quest || def.name_zh.starts_with('★');
+        if let Some(curio_id) = loc.curio_id_from_hash(ch) {
+            let tactic = curio_tactic_by_id(curio_id);
+            let name = loc.curio_name(curio_id);
+            let description = loc.curio_description(curio_id);
+
+            let is_quest = tactic.is_some_and(|d| d.risk == CurioRisk::Quest)
+                || description
+                    .as_deref()
+                    .is_some_and(|desc| desc.contains("任务目标"))
+                || (tactic.is_none()
+                    && is_quest_curio_mission
+                    && !tracker_hints.contains_key(&ch)
+                    && cnt == 3);
+
             if is_quest {
                 quest_hashes.insert(ch);
             }
+
+            let (tip, rec, alt, risk) = if let Some(def) = tactic {
+                (
+                    def.tip.to_string(),
+                    def.recommended_supply,
+                    def.alt_supply,
+                    if is_quest { CurioRisk::Quest } else { def.risk },
+                )
+            } else if is_quest {
+                ("直接互动拾取/激活".to_string(), None, None, CurioRisk::Quest)
+            } else if let Some(list) = tracker_hints.get(&ch) {
+                let tip_parts: Vec<String> = list
+                    .iter()
+                    .map(|(it, res)| {
+                        if res.is_empty() {
+                            format!("{it}→有效")
+                        } else {
+                            format!("{it}→{res}")
+                        }
+                    })
+                    .collect();
+                (
+                    format!("历史记录: {}", tip_parts.join(", ")),
+                    None,
+                    None,
+                    CurioRisk::Caution,
+                )
+            } else {
+                (
+                    "暂无交互建议记录，请谨慎互动".to_string(),
+                    None,
+                    None,
+                    CurioRisk::Caution,
+                )
+            };
+
             resolved.insert(
                 ch,
                 CurioInfo {
-                    id: Some(def.id.to_string()),
+                    id: Some(curio_id.to_string()),
                     hash: ch,
-                    name: def.name_zh.to_string(),
-                    tip: def.tip.to_string(),
-                    recommended_supply: def.recommended_supply.map(str::to_string),
-                    recommended_supply_name: def
-                        .recommended_supply
-                        .map(|s| supply_name(s).to_string()),
-                    alt_supply: def.alt_supply.map(str::to_string),
-                    alt_supply_name: def.alt_supply.map(|s| supply_name(s).to_string()),
+                    name,
+                    description,
+                    tip,
+                    recommended_supply: rec.map(str::to_string),
+                    recommended_supply_name: rec.map(|s| loc.supply_name(s)),
+                    alt_supply: alt.map(str::to_string),
+                    alt_supply_name: alt.map(|s| loc.supply_name(s)),
                     is_quest,
-                    risk: def.risk,
+                    risk,
                 },
             );
             continue;
@@ -235,7 +291,8 @@ fn resolve_curios(
                 CurioInfo {
                     id: None,
                     hash: ch,
-                    name: format!("★任务物品 ({goal_label})"),
+                    name: format!("任务奇物 ({goal_label})"),
+                    description: None,
                     tip: "直接互动拾取/激活".to_string(),
                     recommended_supply: None,
                     recommended_supply_name: None,
@@ -262,6 +319,7 @@ fn resolve_curios(
                     id: None,
                     hash: ch,
                     name: format!("未知奇物 ({ch})"),
+                    description: None,
                     tip: format!("历史记录: {}", tip_parts.join(", ")),
                     recommended_supply: None,
                     recommended_supply_name: None,
@@ -278,6 +336,7 @@ fn resolve_curios(
                     id: None,
                     hash: ch,
                     name: format!("未知奇物 ({ch})"),
+                    description: None,
                     tip: "暂无词典记录，请谨慎互动".to_string(),
                     recommended_supply: None,
                     recommended_supply_name: None,
@@ -293,7 +352,11 @@ fn resolve_curios(
     (resolved, quest_hashes)
 }
 
-fn load_party_info(profile_dir: &Path, hero_ids: &[i32]) -> Vec<HeroInfo> {
+fn load_party_info(
+    profile_dir: &Path,
+    hero_ids: &[i32],
+    loc: &GameLocalization,
+) -> Vec<HeroInfo> {
     if hero_ids.is_empty() {
         return Vec::new();
     }
@@ -340,7 +403,7 @@ fn load_party_info(profile_dir: &Path, hero_ids: &[i32]) -> Vec<HeroInfo> {
         party.push(HeroInfo {
             id: hid,
             name,
-            class_zh: hero_class_name(&class_id).to_string(),
+            class_zh: loc.hero_class_name(&class_id),
             class_id,
             colour_variation,
             hp,
@@ -352,6 +415,7 @@ fn load_party_info(profile_dir: &Path, hero_ids: &[i32]) -> Vec<HeroInfo> {
 
 fn extract_inventory(
     raid_root: Option<&DsonValue>,
+    loc: &GameLocalization,
 ) -> (BTreeMap<String, SupplyStack>, Vec<LootItem>) {
     let mut supplies: BTreeMap<String, SupplyStack> = BTreeMap::new();
     let mut extra_loot: Vec<LootItem> = Vec::new();
@@ -375,7 +439,7 @@ fn extract_inventory(
             "provision" => {
                 let entry = supplies.entry("food".to_string()).or_insert(SupplyStack {
                     id: "food".to_string(),
-                    name_zh: "食物".to_string(),
+                    name_zh: loc.supply_name("food"),
                     amount: 0,
                 });
                 entry.amount += amount;
@@ -385,12 +449,7 @@ fn extract_inventory(
                 let name_zh = if iid.is_empty() {
                     "补给".to_string()
                 } else {
-                    let mapped = supply_name(iid);
-                    if mapped == "补给品" {
-                        iid.to_string()
-                    } else {
-                        mapped.to_string()
-                    }
+                    loc.supply_name(iid)
                 };
                 let entry = supplies.entry(key.clone()).or_insert(SupplyStack {
                     id: key,
@@ -399,9 +458,19 @@ fn extract_inventory(
                 });
                 entry.amount += amount;
             }
+            "estate" if matches!(iid, "the_blood" | "the_cure" | "snake_scale" | "aegis_scale") => {
+                let key = iid.to_string();
+                let entry = supplies.entry(key.clone()).or_insert(SupplyStack {
+                    id: key,
+                    name_zh: loc.supply_name(iid),
+                    amount: 0,
+                });
+                entry.amount += amount;
+            }
             "" => {}
             other => {
                 extra_loot.push(LootItem {
+                    name_zh: loc.loot_name(other, iid),
                     item_type: other.to_string(),
                     id: iid.to_string(),
                     amount,
@@ -577,8 +646,19 @@ fn build_dungeon_map(
     })
 }
 
-/// Recompute aggregated expedition statistics and actionable tactical warnings.
+/// Recompute aggregated expedition statistics and actionable tactical warnings
+/// using fallback localization.
 pub fn recompute_stats_and_alerts(snap: &mut ExpeditionSnapshot) {
+    let loc = GameLocalization::fallback_only();
+    recompute_stats_and_alerts_with_loc(snap, &loc);
+}
+
+/// Recompute aggregated expedition statistics and actionable tactical warnings
+/// using localized supply and curio terminology.
+pub fn recompute_stats_and_alerts_with_loc(
+    snap: &mut ExpeditionSnapshot,
+    loc: &GameLocalization,
+) {
     let mut stats = ExpeditionStats::default();
 
     for area in snap.map.areas.values() {
@@ -721,13 +801,16 @@ pub fn recompute_stats_and_alerts(snap: &mut ExpeditionSnapshot) {
 
     // Generate smart tactical alerts by cross-referencing map hazards against inventory!
     let mut alerts = Vec::new();
+    let shovel_label = loc.supply_name("shovel");
+    let key_label = loc.supply_name("skeleton_key");
+    let food_label = loc.supply_name("food");
 
     let shovels = snap.supply_count("shovel");
     if stats.obstacles > 0 && (shovels as usize) < stats.obstacles {
         alerts.push(TacticalAlert {
             severity: AlertSeverity::Critical,
             message: format!(
-                "铲子短缺！图上还有 {} 处障碍物，背包仅剩 {} 把铲子",
+                "{shovel_label}短缺！图上还有 {} 处障碍物，背包仅剩 {} 把{shovel_label}",
                 stats.obstacles, shovels
             ),
             target_area: stats.obstacles_list.first().map(|o| o.area_id.clone()),
@@ -739,14 +822,16 @@ pub fn recompute_stats_and_alerts(snap: &mut ExpeditionSnapshot) {
         if keys <= 0 {
             alerts.push(TacticalAlert {
                 severity: AlertSeverity::Warning,
-                message: "本图存在隐藏房间，但背包缺少万能钥匙（开箱将错失珍稀宝石）".into(),
+                message: format!(
+                    "本图存在隐藏房间，但背包缺少{key_label}（开箱将错失珍稀宝石）"
+                ),
                 target_area: stats.secret_locations.first().map(|o| o.area_id.clone()),
             });
         } else {
             alerts.push(TacticalAlert {
                 severity: AlertSeverity::Info,
                 message: format!(
-                    "已定位隐藏房间，背包备有 {} 把万能钥匙，请预留 1 把！",
+                    "已定位隐藏房间，背包备有 {} 把{key_label}，请预留 1 把！",
                     keys
                 ),
                 target_area: stats.secret_locations.first().map(|o| o.area_id.clone()),
@@ -760,7 +845,7 @@ pub fn recompute_stats_and_alerts(snap: &mut ExpeditionSnapshot) {
         alerts.push(TacticalAlert {
             severity: AlertSeverity::Warning,
             message: format!(
-                "食物预警！图上仍有 {} 处饥饿检定(约需 {} 份食物)，当前剩余 {} 份",
+                "{food_label}预警！图上仍有 {} 处饥饿检定(约需 {} 份{food_label})，当前剩余 {} 份",
                 stats.hunger_checks, needed_food, food
             ),
             target_area: stats.hunger_list.first().map(|o| o.area_id.clone()),
@@ -768,10 +853,11 @@ pub fn recompute_stats_and_alerts(snap: &mut ExpeditionSnapshot) {
     }
 
     if !stats.danger_curios.is_empty() {
+        let example = loc.curio_name("shamblers_altar");
         alerts.push(TacticalAlert {
             severity: AlertSeverity::Warning,
             message: format!(
-                "发现 {} 处高危奇物（如蹒跚者祭坛），互动前请核对！",
+                "发现 {} 处高危奇物（如{example}），互动前请核对！",
                 stats.danger_curios.len()
             ),
             target_area: stats.danger_curios.first().map(|o| o.area_id.clone()),

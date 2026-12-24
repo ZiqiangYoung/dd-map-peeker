@@ -103,6 +103,14 @@ impl AssetResolver {
                 "dlc/580100_crimson_court/features/crimson_court/panels/icons_equip/estate/inv_estate+the_blood.png".into(),
                 "panels/icons_equip/supply/inv_supply+the_blood.png".into(),
             ],
+            "the_cure" => vec![
+                "dlc/580100_crimson_court/features/crimson_court/panels/icons_equip/estate/inv_estate+the_cure.png".into(),
+                "panels/icons_equip/supply/inv_supply+the_cure.png".into(),
+            ],
+            "snake_scale" | "aegis_scale" => vec![
+                "dlc/702540_shieldbreaker/panels/icons_equip/estate/inv_estate+snake_scale.png".into(),
+                "dlc/702540_shieldbreaker/panels/icons_equip/supply/inv_supply+snake_scale.png".into(),
+            ],
             "spice" => vec![
                 "dlc/735730_color_of_madness/panels/icons_equip/supply/inv_supply+spice.png".into(),
                 "panels/icons_equip/supply/inv_supply+spice.png".into(),
@@ -138,11 +146,31 @@ impl AssetResolver {
                 "panels/icons_equip/gold/inv_gold+_2.png".into(),
                 "panels/icons_equip/gold/inv_gold+_0.png".into(),
             ],
-            "heirloom" => vec![format!("panels/icons_equip/heirloom/inv_heirloom+{id}.png")],
+            "heirloom" => vec![
+                format!("panels/icons_equip/heirloom/inv_heirloom+{id}.png"),
+                format!("dlc/580100_crimson_court/features/districts/panels/icons_equip/heirloom/inv_heirloom+{id}.png"),
+                format!("dlc/735730_color_of_madness/panels/icons_equip/heirloom/inv_heirloom+{id}.png"),
+            ],
             "gem" => vec![format!("panels/icons_equip/gem/inv_gem+{id}.png")],
-            "quest_item" => vec![format!(
-                "panels/icons_equip/quest_item/inv_quest_item+{id}.png"
-            )],
+            "quest_item" => vec![
+                format!("panels/icons_equip/quest_item/inv_quest_item+{id}.png"),
+                format!("dlc/580100_crimson_court/features/crimson_court/panels/icons_equip/quest_item/inv_quest_item+{id}.png"),
+            ],
+            "estate" => vec![
+                format!("dlc/580100_crimson_court/features/crimson_court/panels/icons_equip/estate/inv_estate+{id}.png"),
+                format!("dlc/702540_shieldbreaker/panels/icons_equip/estate/inv_estate+{id}.png"),
+                format!("dlc/735730_color_of_madness/panels/icons_equip/estate/inv_estate+{id}.png"),
+            ],
+            "shard" => vec![
+                "dlc/735730_color_of_madness/panels/icons_equip/shard/inv_shard+_0.png".into(),
+                "dlc/735730_color_of_madness/panels/icons_equip/shard/inv_shard+.png".into(),
+            ],
+            "trinket" => vec![
+                format!("panels/icons_equip/trinket/inv_trinket+{id}.png"),
+                format!("dlc/580100_crimson_court/features/crimson_court/panels/icons_equip/trinket/inv_trinket+{id}.png"),
+                format!("dlc/702540_shieldbreaker/panels/icons_equip/trinket/inv_trinket+{id}.png"),
+                format!("dlc/735730_color_of_madness/panels/icons_equip/trinket/inv_trinket+{id}.png"),
+            ],
             _ => return None,
         };
 
@@ -216,7 +244,7 @@ impl AssetResolver {
                 "dlc/580100_crimson_court/features/crimson_court/loading_screen/loading_screen.courtyard_0.png",
                 "loading_screen/loading_screen.crypts_0.png",
             ],
-            "farmstead" => &[
+            "farm" | "farmstead" => &[
                 "dlc/735730_color_of_madness/loading_screen/loading_screen.farm_0.png",
                 "loading_screen/loading_screen.weald_0.png",
             ],

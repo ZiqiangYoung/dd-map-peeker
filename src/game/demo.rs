@@ -2,37 +2,43 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::dson::dd_hash_i32;
-use crate::game::catalog::{curio_catalog_by_hash, supply_name};
-use crate::game::loader::recompute_stats_and_alerts;
+use crate::game::catalog::{CurioRisk, curio_tactic_by_id};
+use crate::game::loader::recompute_stats_and_alerts_with_loc;
+use crate::game::localization::GameLocalization;
 use crate::game::model::{
     Area, AreaKind, CurioInfo, DungeonMap, ExpeditionSnapshot, ExpeditionStats, HeroInfo,
     Knowledge, LootItem, SupplyStack, Tile, TileContent,
 };
 
-fn make_curio(id: &str) -> CurioInfo {
+fn make_curio(id: &str, loc: &GameLocalization) -> CurioInfo {
     let h = dd_hash_i32(id);
-    let def = curio_catalog_by_hash()
-        .get(&h)
-        .expect("demo curio id exists in catalog");
+    let def = curio_tactic_by_id(id).expect("demo curio id exists in catalog");
     CurioInfo {
         id: Some(def.id.to_string()),
         hash: h,
-        name: def.name_zh.to_string(),
+        name: loc.curio_name(def.id),
+        description: loc.curio_description(def.id),
         tip: def.tip.to_string(),
         recommended_supply: def.recommended_supply.map(str::to_string),
-        recommended_supply_name: def.recommended_supply.map(|s| supply_name(s).to_string()),
+        recommended_supply_name: def.recommended_supply.map(|s| loc.supply_name(s)),
         alt_supply: def.alt_supply.map(str::to_string),
-        alt_supply_name: def.alt_supply.map(|s| supply_name(s).to_string()),
-        is_quest: def.name_zh.starts_with('★'),
+        alt_supply_name: def.alt_supply.map(|s| loc.supply_name(s)),
+        is_quest: def.risk == CurioRisk::Quest,
         risk: def.risk,
     }
 }
 
-/// Build a realistic Ruins (Lv.3 Medium Gather Quest) expedition with authentic
-/// Darkest Dungeon 7-unit room spacing (6-tile corridors: doorway + 4 visible tiles + doorway),
-/// a tucked secret room, quest curios, battles, traps, obstacles, hunger checks,
-/// Shambler's Altar, and a full 4-hero party.
+/// Build the built-in demo expedition using fallback localization.
 pub fn build_demo_expedition() -> ExpeditionSnapshot {
+    let loc = GameLocalization::fallback_only();
+    build_demo_expedition_with_loc(&loc)
+}
+
+/// Build a realistic Ruins (Lv.3 Medium Gather Quest) expedition localized with `loc`,
+/// featuring authentic Darkest Dungeon 7-unit room spacing (6-tile corridors: doorway +
+/// 4 visible tiles + doorway), a tucked secret room, quest curios, battles, traps,
+/// obstacles, hunger checks, Shambler's Altar, and a full 4-hero party.
+pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnapshot {
     let mut areas = BTreeMap::new();
     let mut coord_index = BTreeMap::new();
 
@@ -88,7 +94,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         7.0,
         Knowledge::Scouted,
         TileContent::BattleAndCurio,
-        Some(make_curio("holy_fountain")),
+        Some(make_curio("holy_fountain", loc)),
         false,
     );
     add_room(
@@ -97,7 +103,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         7.0,
         Knowledge::Unexplored,
         TileContent::BattleAndQuestCurio,
-        Some(make_curio("holy_relic")),
+        Some(make_curio("reliquary", loc)),
         false,
     );
     add_room(
@@ -106,7 +112,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         0.0,
         Knowledge::Scouted,
         TileContent::BattleAndTreasure,
-        Some(make_curio("heirloom_chest")),
+        Some(make_curio("heirloom_chest", loc)),
         false,
     );
     add_room(
@@ -115,7 +121,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         0.0,
         Knowledge::Unexplored,
         TileContent::Curio,
-        Some(make_curio("altar_of_light")),
+        Some(make_curio("altar_of_light", loc)),
         false,
     );
     add_room(
@@ -124,7 +130,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         0.0,
         Knowledge::Unexplored,
         TileContent::BattleAndQuestCurio,
-        Some(make_curio("holy_relic")),
+        Some(make_curio("reliquary", loc)),
         false,
     );
     add_room(
@@ -142,7 +148,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         14.0,
         Knowledge::Unexplored,
         TileContent::Curio,
-        Some(make_curio("confession_booth")),
+        Some(make_curio("confession_booth", loc)),
         false,
     );
     add_room(
@@ -151,7 +157,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         14.0,
         Knowledge::Unexplored,
         TileContent::BattleAndTreasure,
-        Some(make_curio("locked_display_cabinet")),
+        Some(make_curio("locked_display_cabinet", loc)),
         false,
     );
     // Secret room tucked near cr_i (authentic .5 offset like real DD maps!)
@@ -161,7 +167,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         10.5,
         Knowledge::Hidden,
         TileContent::SecretTreasure,
-        Some(make_curio("secret_stash")),
+        Some(make_curio("secret_stash", loc)),
         false,
     );
 
@@ -229,7 +235,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_b",
         Knowledge::Visited,
         &[(1.0, 7.0), (2.0, 7.0), (3.0, 7.0), (4.0, 7.0), (5.0, 7.0), (6.0, 7.0)],
-        &[(2, TileContent::Curio, Some(make_curio("sconce")), None)],
+        &[(2, TileContent::Curio, Some(make_curio("sconce", loc)), None)],
     );
     add_corridor(
         "cr_b",
@@ -240,7 +246,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         &[
             (1, TileContent::Trap, None, None),
             (3, TileContent::Battle, None, None),
-            (4, TileContent::Curio, Some(make_curio("decorative_urn")), None),
+            (4, TileContent::Curio, Some(make_curio("decorative_urn", loc)), None),
         ],
     );
     add_corridor(
@@ -251,7 +257,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         &[(15.0, 7.0), (16.0, 7.0), (17.0, 7.0), (18.0, 7.0), (19.0, 7.0), (20.0, 7.0)],
         &[
             (2, TileContent::Obstacle, None, None),
-            (4, TileContent::Curio, Some(make_curio("alchemy_table")), None),
+            (4, TileContent::Curio, Some(make_curio("alchemy_table", loc)), None),
         ],
     );
     add_corridor(
@@ -262,7 +268,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         &[(7.0, 6.0), (7.0, 5.0), (7.0, 4.0), (7.0, 3.0), (7.0, 2.0), (7.0, 1.0)],
         &[
             (2, TileContent::HungerCheck, None, None),
-            (4, TileContent::Curio, Some(make_curio("suit_of_armor")), None),
+            (4, TileContent::Curio, Some(make_curio("suit_of_armor", loc)), None),
         ],
     );
     add_corridor(
@@ -273,7 +279,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         &[(8.0, 0.0), (9.0, 0.0), (10.0, 0.0), (11.0, 0.0), (12.0, 0.0), (13.0, 0.0)],
         &[
             (2, TileContent::Battle, None, None),
-            (4, TileContent::Curio, Some(make_curio("holy_relic")), None),
+            (4, TileContent::Curio, Some(make_curio("reliquary", loc)), None),
         ],
     );
     add_corridor(
@@ -293,7 +299,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_f",
         Knowledge::Unexplored,
         &[(14.0, 6.0), (14.0, 5.0), (14.0, 4.0), (14.0, 3.0), (14.0, 2.0), (14.0, 1.0)],
-        &[(3, TileContent::Curio, Some(make_curio("shamblers_altar")), None)],
+        &[(3, TileContent::Curio, Some(make_curio("shamblers_altar", loc)), None)],
     );
     add_corridor(
         "cr_h",
@@ -302,7 +308,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         Knowledge::Unexplored,
         &[(7.0, 8.0), (7.0, 9.0), (7.0, 10.0), (7.0, 11.0), (7.0, 12.0), (7.0, 13.0)],
         &[
-            (2, TileContent::Curio, Some(make_curio("iron_maiden")), None),
+            (2, TileContent::Curio, Some(make_curio("iron_maiden", loc)), None),
             (4, TileContent::Battle, None, None),
         ],
     );
@@ -323,7 +329,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_i",
         Knowledge::Unexplored,
         &[(8.0, 14.0), (9.0, 14.0), (10.0, 14.0), (11.0, 14.0), (12.0, 14.0), (13.0, 14.0)],
-        &[(3, TileContent::Curio, Some(make_curio("locked_sarcophagus")), None)],
+        &[(3, TileContent::Curio, Some(make_curio("locked_sarcophagus", loc)), None)],
     );
     add_corridor(
         "cr_k",
@@ -350,7 +356,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         "rm_d",
         Knowledge::Unexplored,
         &[(21.0, 1.0), (21.0, 2.0), (21.0, 3.0), (21.0, 4.0), (21.0, 5.0), (21.0, 6.0)],
-        &[(3, TileContent::Curio, Some(make_curio("crate")), None)],
+        &[(3, TileContent::Curio, Some(make_curio("crate", loc)), None)],
     );
 
     let supply_pairs = [
@@ -369,7 +375,7 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
             id.to_string(),
             SupplyStack {
                 id: id.to_string(),
-                name_zh: supply_name(id).to_string(),
+                name_zh: loc.supply_name(id),
                 amount,
             },
         );
@@ -379,8 +385,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         HeroInfo {
             id: 1,
             name: "雷纳德 (Reynauld)".into(),
+            class_zh: loc.hero_class_name("crusader"),
             class_id: "crusader".into(),
-            class_zh: "十字军".into(),
             colour_variation: 0,
             hp: Some(46.0),
             stress: Some(18.0),
@@ -388,8 +394,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         HeroInfo {
             id: 2,
             name: "迪斯马斯 (Dismas)".into(),
+            class_zh: loc.hero_class_name("highwayman"),
             class_id: "highwayman".into(),
-            class_zh: "强盗".into(),
             colour_variation: 0,
             hp: Some(33.0),
             stress: Some(34.0),
@@ -397,8 +403,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         HeroInfo {
             id: 3,
             name: "帕拉塞尔苏斯".into(),
+            class_zh: loc.hero_class_name("plague_doctor"),
             class_id: "plague_doctor".into(),
-            class_zh: "瘟疫医生".into(),
             colour_variation: 1,
             hp: Some(28.0),
             stress: Some(22.0),
@@ -406,8 +412,8 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         HeroInfo {
             id: 4,
             name: "朱妮娅".into(),
+            class_zh: loc.hero_class_name("vestal"),
             class_id: "vestal".into(),
-            class_zh: "修女".into(),
             colour_variation: 2,
             hp: Some(31.0),
             stress: Some(64.0),
@@ -419,13 +425,13 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         profile_dir: PathBuf::from("<built-in demo>"),
         is_demo: true,
         dungeon_id: "crypts".into(),
-        dungeon_name: "遗迹 · Ruins".into(),
+        dungeon_name: loc.dungeon_name("crypts"),
         difficulty: 3,
-        difficulty_name: "老兵 Lv.3".into(),
+        difficulty_name: loc.difficulty_name(3),
         length: 2,
-        length_name: "中型".into(),
+        length_name: loc.length_name(2),
         quest_type: "gather".into(),
-        quest_type_name: "收集任务物品".into(),
+        quest_type_name: loc.quest_type_name("gather"),
         goal_ids: vec!["holy_relic".into()],
         in_area: "rm_b".into(),
         in_tile_index: Some(0),
@@ -435,16 +441,19 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         supplies,
         extra_loot: vec![
             LootItem {
+                name_zh: loc.loot_name("gold", "gold"),
                 item_type: "gold".into(),
                 id: "gold".into(),
                 amount: 3250,
             },
             LootItem {
+                name_zh: loc.loot_name("heirloom", "bust"),
                 item_type: "heirloom".into(),
                 id: "bust".into(),
                 amount: 6,
             },
             LootItem {
+                name_zh: loc.loot_name("gem", "emerald"),
                 item_type: "gem".into(),
                 id: "emerald".into(),
                 amount: 2,
@@ -464,6 +473,6 @@ pub fn build_demo_expedition() -> ExpeditionSnapshot {
         alerts: Vec::new(),
     };
 
-    recompute_stats_and_alerts(&mut snap);
+    recompute_stats_and_alerts_with_loc(&mut snap, loc);
     snap
 }

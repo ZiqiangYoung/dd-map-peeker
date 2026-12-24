@@ -4,8 +4,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
+use dd_map_peeker::dson::dd_hash_i32;
 use dd_map_peeker::game::assets::AssetResolver;
-use dd_map_peeker::game::demo::build_demo_expedition;
+use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_with_loc};
+use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::game::model::TileContent;
 use dd_map_peeker::game::pathfinder::compute_route;
 use dd_map_peeker::game::planner::{PlanMode, compute_auto_plan};
@@ -29,7 +31,7 @@ fn demo_expedition_stats_and_alerts_are_consistent() {
     assert!(
         snap.alerts
             .iter()
-            .any(|a| a.message.contains("铲子短缺")),
+            .any(|a| a.message.contains("铁铲短缺")),
         "expected shovel deficit warning in demo alerts: {:?}",
         snap.alerts
     );
@@ -323,4 +325,105 @@ fn planner_safe_max_profit_avoids_all_battles_and_backtracks_mid_corridor() {
     assert_eq!(plan_mid.start_area, "cr_h");
     assert_eq!(plan_mid.start_tile_index, 1);
     assert!(plan_mid.waypoints.iter().any(|w| w.area_id == "cr_h" && w.tile_index == 2));
+}
+
+#[test]
+fn localization_enforces_three_tier_priority_and_preserves_tactics() {
+    let mut loc = GameLocalization::fallback_only();
+    let sample_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<root>
+  <language id="schinese">
+    <entry id="hero_class_name_crusader"><![CDATA[官方十字军]]></entry>
+    <entry id="str_curio_title_holy_fountain"><![CDATA[官方圣泉]]></entry>
+    <entry id="str_curio_content_holy_fountain"><![CDATA[以神圣意图装饰的喷泉]]></entry>
+    <entry id="str_curio_title_cosmic_spiderweb"><![CDATA[诡异的蛛网]]></entry>
+    <entry id="str_curio_title_custom_xml_curio"><![CDATA[仅存在于XML的新奇物]]></entry>
+    <entry id="str_curio_content_custom_xml_curio"><![CDATA[官方描述文本]]></entry>
+    <entry id="str_inventory_title_supplyshovel"><![CDATA[官方铁铲]]></entry>
+    <entry id="str_inventory_title_supplyholy_water"><![CDATA[官方圣水]]></entry>
+    <entry id="str_inventory_title_gememerald"><![CDATA[官方绿宝石]]></entry>
+    <entry id="str_monstername_necromancer_A"><![CDATA[死灵法师学徒]]></entry>
+    <entry id="dungeon_name_crypts"><![CDATA[官方遗迹]]></entry>
+    <entry id="town_quest_difficulty_3"><![CDATA[精英（3级）]]></entry>
+    <entry id="town_quest_length_2"><![CDATA[中型]]></entry>
+  </language>
+</root>"#;
+    loc.load_xml_str(sample_xml);
+
+    // 1. Tier 1: Official XML overrides built-in fallback
+    assert_eq!(loc.hero_class_name("crusader"), "官方十字军");
+    assert_eq!(loc.curio_name("holy_fountain"), "官方圣泉");
+    assert_eq!(
+        loc.curio_description("holy_fountain").as_deref(),
+        Some("以神圣意图装饰的喷泉")
+    );
+    assert_eq!(loc.supply_name("shovel"), "官方铁铲");
+    assert_eq!(loc.loot_name("gem", "emerald"), "官方绿宝石");
+    assert_eq!(loc.monster_name("necromancer"), "死灵法师学徒");
+    assert_eq!(loc.dungeon_name("crypts"), "官方遗迹");
+
+    // Official XML curio hashes resolve even if absent from tactical catalog
+    let xml_only_hash = dd_hash_i32("custom_xml_curio");
+    assert_eq!(loc.curio_id_from_hash(xml_only_hash), Some("custom_xml_curio"));
+    assert_eq!(loc.curio_name("custom_xml_curio"), "仅存在于XML的新奇物");
+    assert_eq!(
+        loc.curio_description("custom_xml_curio").as_deref(),
+        Some("官方描述文本")
+    );
+
+    // Canonical game curio hash for Weald eerie spiderweb (`cosmic_spiderweb` = -2101263498)
+    assert_eq!(dd_hash_i32("cosmic_spiderweb"), -2_101_263_498);
+    assert_eq!(loc.curio_id_from_hash(-2_101_263_498), Some("cosmic_spiderweb"));
+    assert_eq!(loc.curio_name("eerie_spiderweb"), "诡异的蛛网");
+
+    // 2. Tier 2: Built-in Chinese fallback when absent from XML (e.g. instant-loot curios)
+    assert_eq!(loc.hero_class_name("vestal"), "修女");
+    assert_eq!(loc.curio_name("crate"), "木箱");
+    assert_eq!(loc.supply_name("torch"), "火把");
+    assert_eq!(loc.loot_name("heirloom", "bust"), "雕像");
+    assert_eq!(loc.dungeon_name("weald"), "荒野");
+
+    // 3. Tier 3: Raw English ID as final fallback
+    assert_eq!(loc.hero_class_name("custom_mod_class"), "custom_mod_class");
+    assert_eq!(loc.curio_name("custom_mod_curio"), "custom_mod_curio");
+    assert_eq!(loc.supply_name("custom_mod_supply"), "custom_mod_supply");
+    assert_eq!(loc.loot_name("trinket", "mod_trinket_x"), "mod_trinket_x");
+    assert_eq!(loc.monster_name("custom_mod_boss"), "custom_mod_boss");
+    assert_eq!(loc.dungeon_name("custom_mod_dungeon"), "custom_mod_dungeon");
+
+    // Demo expedition uses official localization AND preserves project tactical tips
+    let snap = build_demo_expedition_with_loc(&loc);
+    assert_eq!(snap.dungeon_name, "官方遗迹");
+    assert_eq!(snap.party[0].class_zh, "官方十字军");
+    assert_eq!(snap.supplies["shovel"].name_zh, "官方铁铲");
+    assert!(
+        snap.extra_loot
+            .iter()
+            .any(|l| l.id == "emerald" && l.name_zh == "官方绿宝石")
+    );
+    let fountain = snap.map.areas["rm_c"].tiles[0]
+        .curio
+        .as_ref()
+        .expect("holy_fountain in rm_c");
+    assert_eq!(fountain.name, "官方圣泉");
+    assert_eq!(
+        fountain.description.as_deref(),
+        Some("以神圣意图装饰的喷泉")
+    );
+    assert_eq!(
+        fountain.recommended_supply_name.as_deref(),
+        Some("官方圣水")
+    );
+    assert!(
+        fountain.tip.contains("回血"),
+        "project-authored tactical tip must be preserved: {}",
+        fountain.tip
+    );
+    assert!(
+        snap.alerts
+            .iter()
+            .any(|a| a.message.contains("官方铁铲短缺")),
+        "tactical alerts should use localized supply names: {:?}",
+        snap.alerts
+    );
 }
