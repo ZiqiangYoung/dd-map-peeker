@@ -223,8 +223,6 @@
     planStrategyIcon: document.getElementById("planStrategyIcon"),
     planStrategyName: document.getElementById("planStrategyName"),
     planMinSummary: document.getElementById("planMinSummary"),
-    planSummaryRow: document.getElementById("planSummaryRow"),
-    planSummary: document.getElementById("planSummary"),
     planMetrics: document.getElementById("planMetrics"),
     planBody: document.getElementById("planBody"),
     planToggleSteps: document.getElementById("planToggleSteps"),
@@ -1758,7 +1756,6 @@
 
     el.planStrategyIcon.textContent = meta.icon;
     el.planStrategyName.textContent = plan.mode_name || meta.name;
-    el.planSummary.textContent = plan.summary;
 
     // Concise 1-line summary when minimized into a slim floating bar
     const minParts = [`${plan.total_steps}步`];
@@ -1898,7 +1895,7 @@
         })
         .join("");
       bodyParts.push(`<div class="plan-waypoint-list">${rows}</div>`);
-    } else if (!plan.completed) {
+    } else if (!plan.feasible && !plan.completed) {
       bodyParts.push(`<div class="empty-hint">${escapeHtml(plan.summary)}</div>`);
     }
 

@@ -891,7 +891,6 @@ button {
   padding-bottom: 9px;
 }
 
-.plan-card.minimized .plan-summary-row,
 .plan-card.minimized .plan-metrics,
 .plan-card.minimized .plan-body,
 .plan-card.minimized #planToggleSteps {
@@ -1011,21 +1010,6 @@ button {
   border: 1px solid var(--border-iron);
   background: rgba(25, 22, 19, 0.88);
   color: var(--dd-neutral);
-}
-
-.plan-summary-row {
-  padding: 7px 12px 2px;
-}
-
-.plan-card-summary {
-  font-size: 11.5px;
-  line-height: 1.38;
-  color: #b5afa2;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  font-variant-numeric: tabular-nums;
 }
 
 .plan-metrics {
