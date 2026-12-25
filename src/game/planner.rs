@@ -15,7 +15,7 @@ pub enum PlanMode {
     FastestQuest,
     /// Strict minimum-battle route from current position to quest completion maximizing safe loot profit.
     SafeMaxProfit,
-    /// Risk-vs-reward route: refuses meaningless low-payout fights, breaks through optional battles for heavy bounties.
+    /// Each optional battle must unlock one room treasure or two corridor treasures.
     #[serde(alias = "bounty")]
     BountyRaid,
 }
@@ -33,7 +33,7 @@ impl PlanMode {
         match self {
             Self::FastestQuest => "直奔任务目标，绕开无谓缠斗，达成即回城",
             Self::SafeMaxProfit => "严控零额外战斗，折返净扫安全奇物与密室",
-            Self::BountyRaid => "拒打亏本恶仗，仅在重宝回报远超战损时破敌",
+            Self::BountyRaid => "每多打 1 场，至少多拿 1 个房间宝物或 2 个走廊宝物",
         }
     }
 }
@@ -946,6 +946,23 @@ struct CurioProfitProfile {
     alt_supply: Option<&'static str>,
     alt_value: i32,
     is_treasure: bool,
+}
+
+impl CurioProfitProfile {
+    fn best_interaction(&self, stock: impl Fn(&str) -> i32) -> (i32, Option<&'static str>) {
+        for (supply, value) in [
+            (self.rec_supply, self.rec_value),
+            (self.alt_supply, self.alt_value),
+        ] {
+            if let Some(id) = supply
+                && value > self.bare_value
+                && stock(id) > 0
+            {
+                return (value, Some(id));
+            }
+        }
+        (self.bare_value, None)
+    }
 }
 
 fn curio_profit_profile(node: &TileNode, include_quest_value: bool) -> CurioProfitProfile {
@@ -2017,22 +2034,8 @@ fn collect_profit_candidates(
         let node = &graph.nodes[rc.node];
         let p = rc.profile;
 
-        let mut chosen_val = p.bare_value;
-        let mut chosen_supply: Option<&'static str> = None;
-
-        if let Some(sup) = p.rec_supply
-            && p.rec_value > chosen_val
-            && remaining_supplies.get(sup).copied().unwrap_or(0) > 0
-        {
-            chosen_val = p.rec_value;
-            chosen_supply = Some(sup);
-        } else if let Some(sup) = p.alt_supply
-            && p.alt_value > chosen_val
-            && remaining_supplies.get(sup).copied().unwrap_or(0) > 0
-        {
-            chosen_val = p.alt_value;
-            chosen_supply = Some(sup);
-        }
+        let (chosen_val, chosen_supply) =
+            p.best_interaction(|s| remaining_supplies.get(s).copied().unwrap_or(0));
 
         if chosen_val <= 0 {
             skipped_no_supply += 1;
@@ -2193,6 +2196,7 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
         candidate_orders.extend(solve_exact_joint_quest_profit_dp(
             q,
             effective_required,
+            q,
             &all_idx,
             &all_targets,
             &pair_dist,
@@ -2211,6 +2215,7 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
             candidate_orders.extend(solve_exact_joint_quest_profit_dp(
                 q,
                 effective_required,
+                q,
                 &subset,
                 &all_targets,
                 &pair_dist,
@@ -2268,11 +2273,13 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
     best_plan
 }
 
-/// Exact joint bitmask DP over `subset_indices` (first `q` entries are quest targets, rest are profit spots,
-/// total len <= 14). Every returned order completes at least `effective_required` quest targets and ends at a quest target.
+/// Visit at least `effective_required` of the first `q` targets and finish at
+/// one of the first `last_limit` stops. Other pickups are optional.
+#[allow(clippy::too_many_arguments)]
 fn solve_exact_joint_quest_profit_dp(
     q: usize,
     effective_required: usize,
+    last_limit: usize,
     subset_indices: &[usize],
     all_targets: &[TargetSpec],
     pair_dist: &[Vec<i64>],
@@ -2280,7 +2287,7 @@ fn solve_exact_joint_quest_profit_dp(
     point_nodes: &[usize],
 ) -> Vec<Vec<usize>> {
     let k = subset_indices.len();
-    if k == 0 || q == 0 || q > k {
+    if k == 0 || q > k {
         return Vec::new();
     }
 
@@ -2373,8 +2380,7 @@ fn solve_exact_joint_quest_profit_dp(
             continue;
         }
         let val = mask_value[mask];
-        // Require ending at a quest target (`last < q`) so the route completes the quest at its final stop
-        for (last, &cost) in row.iter().enumerate().take(q) {
+        for (last, &cost) in row.iter().enumerate().take(last_limit) {
             if cost < inf {
                 ranked.push((val - cost, mask, last));
             }
@@ -2417,7 +2423,7 @@ fn solve_insertion_quest_profit(
     let q_dijks = &dijks[..=q];
     let (q_pair, q_cover) = build_pairwise_tables(q_points, q_dijks);
 
-    let mut seq = if q <= 15 {
+    let seq = if q <= 15 {
         solve_exact_subset_tsp(q, effective_required, &q_pair, &q_cover)
             .into_iter()
             .next()?
@@ -2428,6 +2434,26 @@ fn solve_insertion_quest_profit(
         return None;
     }
 
+    Some(insert_profit_stops(
+        seq,
+        q,
+        all_targets,
+        pair_dist,
+        dijks,
+        point_nodes,
+        true,
+    ))
+}
+
+fn insert_profit_stops(
+    mut seq: Vec<usize>,
+    q: usize,
+    all_targets: &[TargetSpec],
+    pair_dist: &[Vec<i64>],
+    dijks: &[DijkstraResult],
+    point_nodes: &[usize],
+    fixed_end: bool,
+) -> Vec<usize> {
     let m_all = all_targets.len();
     let mut picked = vec![false; m_all];
     for &idx in &seq {
@@ -2462,12 +2488,12 @@ fn solve_insertion_quest_profit(
                 continue;
             }
             let val = all_targets[cand].value_score as i64;
-            for pos in 0..seq.len() {
+            for pos in 0..seq.len() + usize::from(!fixed_end) {
                 let prev_pt = if pos == 0 { 0 } else { seq[pos - 1] + 1 };
-                let next_pt = seq[pos] + 1;
-                let old_c = pair_dist[prev_pt][next_pt];
                 let d1 = pair_dist[prev_pt][cand + 1];
-                let d2 = pair_dist[cand + 1][next_pt];
+                let (old_c, d2) = seq.get(pos).map_or((0, 0), |&next| {
+                    (pair_dist[prev_pt][next + 1], pair_dist[cand + 1][next + 1])
+                });
                 if old_c == i64::MAX || d1 == i64::MAX || d2 == i64::MAX {
                     continue;
                 }
@@ -2485,13 +2511,9 @@ fn solve_insertion_quest_profit(
         seq.insert(pos, cand);
     }
 
-    // 2-opt on prefix `0..seq.len() - 1` so final stop remains the quest completion target
-    if seq.len() >= 4 {
-        let last_idx = seq.len() - 1;
-        two_opt_improve(&mut seq[..last_idx], pair_dist);
-    }
-
-    Some(seq)
+    let prefix = seq.len() - usize::from(fixed_end);
+    two_opt_improve(&mut seq[..prefix], pair_dist);
+    seq
 }
 
 /// Exact bitmask DP over `subset_indices` (len <= 14) finding top `(mask, last)` states by `value(mask) - dp[mask][last]`.
@@ -2661,37 +2683,6 @@ fn solve_greedy_profit_order(
     order
 }
 
-// ============================================================================
-// Mode 3: Bounty Raid ("不打无意义的架，重赏之下必有勇夫")
-// ============================================================================
-
-/// Tactical combat attrition threshold per optional battle.
-/// Empty battles (+0) and low/mid-payout curios (< 225 + travel cost) are strictly skipped,
-/// while heavy bounties (keyed Treasure Rooms, Secret Rooms, or multi-curio pockets) justify breaking through.
-const BOUNTY_BATTLE_COST: i32 = 225;
-
-fn bounty_profit_profile(node: &TileNode, include_quest_value: bool) -> CurioProfitProfile {
-    let mut prof = curio_profit_profile(node, include_quest_value);
-    if node.content == TileContent::BattleAndTreasure {
-        if node.curio.is_some() {
-            if prof.rec_value > 0 {
-                prof.rec_value += 80;
-            }
-            if prof.alt_value > 0 {
-                prof.alt_value += 80;
-            }
-            if prof.bare_value > 0 {
-                prof.bare_value += 65;
-            }
-            prof.is_treasure = true;
-        } else {
-            prof.bare_value = prof.bare_value.max(260);
-            prof.is_treasure = true;
-        }
-    }
-    prof
-}
-
 fn compute_min_mandatory_battles(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
@@ -2778,6 +2769,134 @@ fn compute_min_mandatory_battles(
     (b_min, reachable, effective_required, warnings)
 }
 
+// ============================================================================
+// Mode 3: Bounty Raid
+// ============================================================================
+
+fn bounty_profit_profile(node: &TileNode, include_quest_value: bool) -> CurioProfitProfile {
+    let mut profile = curio_profit_profile(node, include_quest_value);
+    if let Some(curio) = &node.curio
+        && !curio.is_quest
+    {
+        // These Courtyard curios only give loot with the indicated supply.
+        match curio.id.as_deref() {
+            Some("cc_hammer_game") => {
+                profile.rec_supply = Some("shovel");
+                profile.rec_value = 175;
+            }
+            Some("cc_shrew_elder" | "cc_shrew_hooded") => {
+                profile.rec_supply = Some("the_blood");
+                profile.rec_value = 175;
+            }
+            _ => {}
+        }
+    }
+    if node.content == TileContent::BattleAndTreasure {
+        profile.is_treasure = true;
+        if node.curio.is_none() {
+            profile.bare_value = 260;
+        }
+    }
+    profile
+}
+
+// One room or two corridor pickups per encounter. Only count the outcome of the
+// chosen interaction, since a different supply can give a buff instead of loot.
+fn bounty_loot_units(node: &TileNode, supply: Option<&str>) -> usize {
+    let curio = node.curio.as_ref();
+    if node.content.is_quest_content() || curio.is_some_and(|c| c.is_quest) {
+        return 0;
+    }
+    let id = curio.and_then(|c| c.id.as_deref()).map(canonical_curio_id);
+    let material = match id {
+        Some("alchemy_table") => supply == Some("medicinal_herbs"),
+        Some("giant_oyster" | "cc_bloodflower") => supply == Some("shovel"),
+        Some(
+            "cc_hammer_game"
+            | "cc_shrew_elder"
+            | "cc_shrew_hooded"
+            | "ancestors_knapsack"
+            | "discarded_pack"
+            | "ancient_coffin"
+            | "decorative_urn"
+            | "old_tree"
+            | "cc_hive"
+            | "cc_egg_cluster"
+            | "iron_maiden"
+            | "mummified_remains"
+            | "knife_rack"
+            | "cc_bone_pile"
+            | "cosmic_spiderweb"
+            | "pile_of_bones"
+            | "dinner_cart"
+            | "cc_food_cart"
+            | "makeshift_dining_table"
+            | "beast_carcass"
+            | "crate"
+            | "sack",
+        ) => true,
+        _ => bounty_profit_profile(node, false).is_treasure,
+    };
+    if !material {
+        0
+    } else if node.is_room || node.is_secret || node.content == TileContent::SecretTreasure {
+        2
+    } else {
+        1
+    }
+}
+
+fn bounty_reachable(graph: &TileGraph, start: usize, blocked: &[bool]) -> Vec<bool> {
+    let mut reached = vec![false; graph.nodes.len()];
+    let mut queue = VecDeque::from([start]);
+    reached[start] = true;
+    while let Some(u) = queue.pop_front() {
+        for &v in &graph.adj[u] {
+            if !blocked[v] && !reached[v] {
+                reached[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+    reached
+}
+
+/// Close one optional encounter at a time, starting with the most distant.
+/// Only loot that becomes unreachable counts. In an undirected map the regions
+/// cut off by individual encounters are nested or disjoint. Reserve a quota for
+/// every deeper encounter in the same region before crediting its entrance.
+fn prune_bounty_battles(
+    graph: &TileGraph,
+    start: usize,
+    optional: &[usize],
+    blocked: &mut [bool],
+    loot: &[usize],
+) -> Vec<bool> {
+    let mut reached = bounty_reachable(graph, start, blocked);
+    loop {
+        let mut changed = false;
+        for &battle in optional {
+            if !reached[battle] {
+                continue;
+            }
+            blocked[battle] = true;
+            let without = bounty_reachable(graph, start, blocked);
+            let lost = |&i: &usize| reached[i] && !without[i];
+            let fights = optional.iter().copied().filter(lost).count();
+            let units: usize = (0..loot.len()).filter(lost).map(|i| loot[i]).sum();
+            if units < 2 * fights {
+                reached = without;
+                changed = true;
+            } else {
+                blocked[battle] = false;
+            }
+        }
+        if !changed {
+            return reached;
+        }
+    }
+}
+
 fn plan_bounty_raid(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
@@ -2785,111 +2904,69 @@ fn plan_bounty_raid(
     loc: &GameLocalization,
 ) -> AutoRoutePlan {
     let (quest_targets, required_count, quest_desc) = identify_quest_targets(snap, graph);
-    let (b_min, reachable_quests, effective_required, mut warnings) = compute_min_mandatory_battles(
-        snap,
-        graph,
-        start_node,
-        &quest_targets,
-        required_count,
-    );
+    let completed = required_count == 0;
+    let mut warnings = Vec::new();
 
-    if required_count > 0 && effective_required == 0 {
-        return empty_plan(
-            PlanMode::BountyRaid,
-            graph,
-            start_node,
-            false,
-            false,
-            "无法找到通往剩余任务目标的可行路径。".into(),
-            warnings,
-        );
-    }
-
-    let include_quest_value = required_count == 0;
-    let shovels = snap.supply_count("shovel");
-    let food = snap.supply_count("food");
-
-    let non_battle_step_cost = |v: usize| -> i64 {
-        let node = &graph.nodes[v];
-        let mut cost = 4_i64;
-        if v != start_node {
-            match node.content {
-                TileContent::Trap => cost += 12,
-                TileContent::HungerCheck => cost += if food >= 4 { 24 } else { 110 },
-                TileContent::Obstacle => cost += if shovels > 0 { 35 } else { 200 },
-                _ => {}
+    // Pin the quest objectives and minimum battle set to the same feasible route
+    // as SafeMaxProfit. This also handles interchangeable exploration targets.
+    let mut mandatory = BTreeSet::new();
+    let mut quest_map = HashMap::new();
+    if !completed {
+        let baseline = plan_safe_max_profit(snap, graph, start_node, loc);
+        if !baseline.feasible {
+            return empty_plan(
+                PlanMode::BountyRaid,
+                graph,
+                start_node,
+                false,
+                false,
+                baseline.summary,
+                baseline.warnings,
+            );
+        }
+        let path: Vec<_> = baseline
+            .steps
+            .iter()
+            .map(|s| graph.index_of[&(s.area_id.clone(), s.tile_index)])
+            .collect();
+        mandatory = collect_unique_battles(&path, start_node, graph);
+        let visited: HashSet<_> = path.into_iter().collect();
+        for t in quest_targets {
+            if visited.contains(&t.node) {
+                quest_map.insert(t.node, t);
             }
         }
-        cost
-    };
-
-    let bounty_edge_cost = |_u: usize, v: usize| -> Option<i64> {
-        let mut cost = non_battle_step_cost(v);
-        if v != start_node && graph.nodes[v].content.has_battle() {
-            cost += BOUNTY_BATTLE_COST as i64;
+        if quest_map.len() < required_count {
+            warnings.push("部分任务目标在当前地图拓扑中无法连通，已仅规划可达目标。".into());
         }
-        Some(cost)
-    };
-
-    let start_dijk = run_dijkstra(graph, start_node, bounty_edge_cost);
-
-    // Collect optimistic profit candidates (anything unlockable with current inventory > 0)
-    let mut skipped_no_supply = 0usize;
-    let mut optimistic_profits: Vec<TargetSpec> = Vec::new();
-    for (idx, n) in graph.nodes.iter().enumerate() {
-        if start_dijk.dist[idx] == i64::MAX {
-            continue;
-        }
-        let prof = bounty_profit_profile(n, include_quest_value);
-        if prof.bare_value <= 0 && prof.rec_value <= 0 && prof.alt_value <= 0 {
-            continue;
-        }
-        let mut val = prof.bare_value;
-        let mut sup_id: Option<&'static str> = None;
-        if let Some(s) = prof.rec_supply
-            && prof.rec_value > val
-            && snap.supply_count(s) > 0
-        {
-            val = prof.rec_value;
-            sup_id = Some(s);
-        } else if let Some(s) = prof.alt_supply
-            && prof.alt_value > val
-            && snap.supply_count(s) > 0
-        {
-            val = prof.alt_value;
-            sup_id = Some(s);
-        }
-
-        if val <= 0 {
-            skipped_no_supply += 1;
-            continue;
-        }
-
-        let kind = if n.content == TileContent::SecretTreasure || n.is_secret {
-            WaypointKind::SecretTreasure
-        } else if n.curio.as_ref().is_some_and(|c| c.is_quest) || n.content.is_quest_content() {
-            WaypointKind::Quest
-        } else if prof.is_treasure {
-            WaypointKind::Treasure
-        } else {
-            WaypointKind::Curio
-        };
-
-        optimistic_profits.push(TargetSpec {
-            node: idx,
-            kind,
-            title: n
-                .curio
-                .as_ref()
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| n.content.label_zh().into()),
-            detail: String::new(),
-            value_score: val,
-            recommended_supply: sup_id.map(str::to_string),
-            recommended_supply_name: sup_id.map(|s| loc.supply_name(s)),
-        });
     }
 
+    let is_optional = |i: usize| {
+        i != start_node && graph.nodes[i].content.has_battle() && !mandatory.contains(&i)
+    };
+    let depth = run_dijkstra(graph, start_node, |_, v| Some(i64::from(is_optional(v))));
+    let mut optional: Vec<_> = (0..graph.nodes.len())
+        .filter(|&i| is_optional(i) && depth.dist[i] < i64::MAX)
+        .collect();
+
+    let mut loot = vec![0; graph.nodes.len()];
+    let mut values = vec![0; graph.nodes.len()];
+    let mut skipped_no_supply = 0;
+    for (i, n) in graph.nodes.iter().enumerate() {
+        if depth.dist[i] == i64::MAX {
+            continue;
+        }
+        let p = bounty_profit_profile(n, completed);
+        let (value, supply) = p.best_interaction(|s| snap.supply_count(s));
+        if value > 0 {
+            values[i] = value;
+            if depth.dist[i] > 0 {
+                loot[i] = bounty_loot_units(n, supply);
+            }
+        } else if p.rec_value > 0 || p.alt_value > 0 {
+            skipped_no_supply += 1;
+        }
+    }
     if skipped_no_supply > 0 {
         warnings.push(format!(
             "已自动跳过 {} 处缺少对应安全补给的高风险奇物（避免徒手染病/流血/加压）。",
@@ -2897,286 +2974,231 @@ fn plan_bounty_raid(
         ));
     }
 
-    if required_count == 0 && optimistic_profits.is_empty() {
+    // For alternative entrances at equal depth, try closing the one
+    // without loot on the battle tile first.
+    optional.sort_by_key(|&i| (std::cmp::Reverse(depth.dist[i]), loot[i]));
+    let mut blocked = vec![false; graph.nodes.len()];
+    loop {
+        let reached = prune_bounty_battles(graph, start_node, &optional, &mut blocked, &loot);
+        let mut targets = Vec::new();
+        for (i, &value) in values.iter().enumerate() {
+            if !reached[i] {
+                continue;
+            }
+            if let Some(q) = quest_map.get(&i) {
+                targets.push(q.clone());
+            } else if value > 0 {
+                targets.push(TargetSpec {
+                    node: i,
+                    kind: WaypointKind::Curio,
+                    title: String::new(),
+                    detail: String::new(),
+                    value_score: value,
+                    recommended_supply: None,
+                    recommended_supply_name: None,
+                });
+            }
+        }
+        // Make actual gated loot a required stop. Travel and profit only decide
+        // the order and which incidental pickups to include.
+        let required = |t: &TargetSpec| quest_map.contains_key(&t.node) || loot[t.node] > 0;
+        targets.sort_by_key(|t| (t.kind != WaypointKind::Boss, !required(t)));
+        let q = targets.iter().take_while(|t| required(t)).count();
+        let paths = bounty_paths(snap, graph, start_node, &blocked, &targets, q);
+        let mut best: Option<AutoRoutePlan> = None;
+        let mut retry = None;
+        for path in paths {
+            let specs = allocate_bounty_targets_on_path(
+                snap, graph, &path, &quest_map, completed, &loot, loc,
+            );
+            // A single supply may have been promised to several interactions,
+            // or reserved for an obstacle. Recheck only distinct, collected loot.
+            let mut actual = vec![0; graph.nodes.len()];
+            for t in &specs {
+                if loot[t.node] > 0 && t.value_score > 0 {
+                    actual[t.node] =
+                        bounty_loot_units(&graph.nodes[t.node], t.recommended_supply.as_deref());
+                }
+            }
+            if actual
+                .iter()
+                .enumerate()
+                .any(|(i, &units)| reached[i] && units < loot[i])
+            {
+                let mut checked = blocked.clone();
+                let available =
+                    prune_bounty_battles(graph, start_node, &optional, &mut checked, &actual);
+                if checked != blocked {
+                    let retained: usize = (0..actual.len())
+                        .filter(|&i| available[i])
+                        .map(|i| actual[i])
+                        .sum();
+                    if retry.as_ref().is_none_or(|(score, _)| retained > *score) {
+                        retry = Some((retained, checked));
+                    }
+                    continue;
+                }
+            }
+            let mut plan = build_auto_plan_from_path(
+                snap,
+                graph,
+                PlanMode::BountyRaid,
+                &path,
+                &specs,
+                &[],
+                &quest_desc,
+                warnings.clone(),
+                loc,
+            );
+            plan.completed = completed;
+            plan.extra_battles = plan.battles.saturating_sub(mandatory.len());
+            plan.summary = format_bounty_summary(&quest_desc, &plan);
+            if best.as_ref().is_none_or(|prev| {
+                plan.net_score > prev.net_score
+                    || (plan.net_score == prev.net_score && plan.total_steps < prev.total_steps)
+            }) {
+                best = Some(plan);
+            }
+        }
+        if let Some(plan) = best {
+            if completed && plan.total_steps == 0 && plan.waypoints.is_empty() {
+                return empty_plan(
+                    PlanMode::BountyRaid,
+                    graph,
+                    start_node,
+                    true,
+                    true,
+                    format!("{quest_desc}：任务已完成，没有需要继续搜刮的目标，可直接返回城镇！"),
+                    warnings,
+                );
+            }
+            return plan;
+        }
+        if let Some((_, reduced)) = retry {
+            blocked = reduced;
+            continue;
+        }
         return empty_plan(
             PlanMode::BountyRaid,
             graph,
             start_node,
-            true,
-            true,
-            format!("{quest_desc}：任务目标已全部达成，周边无额外有效收益点，可直接返回城镇！"),
+            completed,
+            false,
+            "未能生成赏金攻坚路线。".into(),
             warnings,
         );
     }
+}
 
-    // Merge optimistic loot values onto quest targets that share the same tile
-    let mut quest_items = reachable_quests.clone();
-    let quest_node_idx: HashMap<usize, usize> = quest_items
+/// Route through every required pickup and quest objective, keeping a boss last.
+fn bounty_paths(
+    snap: &ExpeditionSnapshot,
+    graph: &TileGraph,
+    start_node: usize,
+    blocked: &[bool],
+    targets: &[TargetSpec],
+    q: usize,
+) -> Vec<Vec<usize>> {
+    let shovels = snap.supply_count("shovel");
+    let food = snap.supply_count("food");
+    let boss_last = targets
+        .first()
+        .is_some_and(|t| t.kind == WaypointKind::Boss);
+    let points: Vec<_> = std::iter::once(start_node)
+        .chain(targets.iter().map(|t| t.node))
+        .collect();
+    let dijks: Vec<_> = points
+        .iter()
+        .map(|&from| {
+            run_dijkstra(graph, from, |_, v| {
+                if blocked[v] {
+                    return None;
+                }
+                Some(
+                    4 + match graph.nodes[v].content {
+                        TileContent::Trap => 12,
+                        TileContent::HungerCheck => {
+                            if food >= 4 {
+                                24
+                            } else {
+                                110
+                            }
+                        }
+                        TileContent::Obstacle => {
+                            if shovels > 0 {
+                                35
+                            } else {
+                                200
+                            }
+                        }
+                        _ => 0,
+                    },
+                )
+            })
+        })
+        .collect();
+    let pair_dist: Vec<Vec<i64>> = dijks
+        .iter()
+        .map(|d| points.iter().map(|&v| d.dist[v]).collect())
+        .collect();
+    let m = targets.len();
+    let mut orders;
+    if q <= 14 {
+        let mut subset: Vec<_> = (0..m).collect();
+        if m > 14 {
+            subset[q..].sort_by_key(|&i| std::cmp::Reverse(targets[i].value_score));
+            subset.truncate(14);
+        }
+        orders = solve_exact_joint_quest_profit_dp(
+            q,
+            q,
+            if boss_last { 1 } else { subset.len() },
+            &subset,
+            targets,
+            &pair_dist,
+            &dijks,
+            &points,
+        );
+    } else {
+        // Keep every required stop explicit, even if a later insertion or 2-opt
+        // reversal changes which stops the shortest paths happen to pass through.
+        let mut order: Vec<_> = (usize::from(boss_last)..q).collect();
+        two_opt_improve(&mut order, &pair_dist);
+        if boss_last {
+            order.push(0);
+        }
+        orders = vec![order];
+    }
+    if q == 0 {
+        orders.push(Vec::new());
+    }
+    let indices: HashMap<_, _> = targets
         .iter()
         .enumerate()
         .map(|(i, t)| (t.node, i))
         .collect();
-    let mut extra_profits = Vec::new();
-    for p in optimistic_profits {
-        if let Some(&qi) = quest_node_idx.get(&p.node) {
-            quest_items[qi].value_score += p.value_score;
-        } else {
-            extra_profits.push(p);
-        }
-    }
-
-    let q = quest_items.len();
-    let mut all_targets = Vec::with_capacity(q + extra_profits.len());
-    all_targets.extend(quest_items);
-    all_targets.extend(extra_profits);
-
-    let m_all = all_targets.len();
-    let mut point_nodes = Vec::with_capacity(m_all + 1);
-    point_nodes.push(start_node);
-    for t in &all_targets {
-        point_nodes.push(t.node);
-    }
-
-    let mut dijks = Vec::with_capacity(m_all + 1);
-    dijks.push(start_dijk);
-    for t in &all_targets {
-        dijks.push(run_dijkstra(graph, t.node, bounty_edge_cost));
-    }
-
-    // Assign up to 64 unique battle node bits for single-charge cleared-battle DP accounting
-    let mut battle_bit_of: HashMap<usize, u64> = HashMap::new();
-    for (nid, n) in graph.nodes.iter().enumerate() {
-        if nid != start_node && n.content.has_battle() && battle_bit_of.len() < 64 {
-            let bit = 1_u64 << battle_bit_of.len();
-            battle_bit_of.insert(nid, bit);
-        }
-    }
-
-    let mut pair_travel = vec![vec![i64::MAX; m_all + 1]; m_all + 1];
-    let mut pair_bmask = vec![vec![0_u64; m_all + 1]; m_all + 1];
-    for i in 0..=m_all {
-        for j in 0..=m_all {
-            if i == j {
-                pair_travel[i][j] = 0;
-                continue;
-            }
-            if dijks[i].dist[point_nodes[j]] == i64::MAX {
-                continue;
-            }
-            if let Some(path) = dijks[i].reconstruct_path(point_nodes[i], point_nodes[j]) {
-                let mut t_cost = 0_i64;
-                let mut b_mask = 0_u64;
-                let mut seen_leg = HashSet::new();
-                for &nid in path.iter().skip(1) {
-                    if seen_leg.insert(nid) {
-                        t_cost += non_battle_step_cost(nid);
-                        if let Some(&bit) = battle_bit_of.get(&nid) {
-                            b_mask |= bit;
-                        }
-                    } else {
-                        t_cost += 4;
-                    }
-                }
-                pair_travel[i][j] = t_cost;
-                pair_bmask[i][j] = b_mask;
-            }
-        }
-    }
-
-    let end_on_quest_only = snap.quest_type == "kill_boss" && q > 0;
-    let mut candidate_orders: Vec<Vec<usize>> = Vec::new();
-
-    if m_all > 0 && m_all <= 14 {
-        let all_idx: Vec<usize> = (0..m_all).collect();
-        candidate_orders.extend(solve_exact_bounty_dp(
-            q,
-            effective_required,
-            end_on_quest_only,
-            &all_idx,
-            &all_targets,
-            &pair_travel,
-            &pair_bmask,
-            &dijks,
-            &point_nodes,
-        ));
-    } else if m_all > 14 {
-        if q <= 13 {
-            let mut p_indices: Vec<usize> = (q..m_all).collect();
-            p_indices.sort_by_key(|&idx| {
-                let val = all_targets[idx].value_score as i64;
-                let approx_d = dijks[0].dist[point_nodes[idx + 1]].min(10_000);
-                std::cmp::Reverse(val * 2 - approx_d)
-            });
-            p_indices.truncate(14 - q);
-            let mut subset: Vec<usize> = (0..q).collect();
-            subset.extend(p_indices);
-            let subset_set: HashSet<usize> = subset.iter().copied().collect();
-            let excluded: Vec<usize> = (q..m_all)
-                .filter(|idx| !subset_set.contains(idx))
-                .collect();
-            let dp_orders = solve_exact_bounty_dp(
-                q,
-                effective_required,
-                end_on_quest_only,
-                &subset,
-                &all_targets,
-                &pair_travel,
-                &pair_bmask,
-                &dijks,
-                &point_nodes,
-            );
-            for ord in dp_orders {
-                if !excluded.is_empty() {
-                    let polished = polish_bounty_order_with_extras(
-                        &ord,
-                        &excluded,
-                        end_on_quest_only,
-                        &all_targets,
-                        &pair_travel,
-                        &pair_bmask,
-                    );
-                    if polished != ord {
-                        candidate_orders.push(polished);
-                    }
-                }
-                candidate_orders.push(ord);
-            }
-        }
-
-        if let Some(ins_order) = solve_bounty_insertion_large(
-            q,
-            effective_required,
-            end_on_quest_only,
-            &all_targets,
-            &pair_travel,
-            &pair_bmask,
-            &dijks,
-            &point_nodes,
-        ) {
-            candidate_orders.push(ins_order);
-        }
-    }
-
-    // Assemble candidate tile paths: stateful cleared-tile stitched paths + SafeMaxProfit baseline
-    let mut candidate_paths: Vec<Vec<usize>> = Vec::new();
-    let mut seen_paths: HashSet<Vec<usize>> = HashSet::new();
-
-    for order in &candidate_orders {
-        if order.is_empty() && required_count > 0 {
-            continue;
-        }
-        let stateful_path =
-            stitch_bounty_node_path(start_node, order, &point_nodes, graph, shovels, food);
-        if seen_paths.insert(stateful_path.clone()) {
-            candidate_paths.push(stateful_path);
-        }
-        let static_path = stitch_node_path(start_node, order, &point_nodes, &dijks);
-        if seen_paths.insert(static_path.clone()) {
-            candidate_paths.push(static_path);
-        }
-    }
-
-    // Guarantee invariant: BountyRaid never scores worse than the optimal 0-extra-battle SafeMaxProfit route
-    let safe_baseline = plan_safe_max_profit(snap, graph, start_node, loc);
-    if safe_baseline.feasible && safe_baseline.steps.len() > 1 {
-        let safe_nodes: Vec<usize> = safe_baseline
-            .steps
-            .iter()
-            .filter_map(|s| graph.index_of.get(&(s.area_id.clone(), s.tile_index)).copied())
-            .collect();
-        if !safe_nodes.is_empty() && seen_paths.insert(safe_nodes.clone()) {
-            candidate_paths.push(safe_nodes);
-        }
-    }
-
-    let quest_map: HashMap<usize, TargetSpec> = reachable_quests
-        .iter()
-        .map(|t| (t.node, t.clone()))
-        .collect();
-
-    let mut best_plan: Option<AutoRoutePlan> = None;
-    for node_path in candidate_paths {
-        if node_path.len() <= 1 && required_count > 0 {
-            continue;
-        }
-        if required_count > 0 {
-            let covered_q = node_path
+    let mut paths = Vec::new();
+    for mut order in orders {
+        if m > 14 {
+            // Materialize required stops covered implicitly by the exact solver.
+            let mut seen = HashSet::new();
+            order = stitch_node_path(start_node, &order, &points, &dijks)
                 .iter()
-                .filter(|nid| quest_map.contains_key(nid))
-                .collect::<HashSet<_>>()
-                .len();
-            if covered_q < effective_required {
-                continue;
+                .filter_map(|nid| indices.get(nid).copied())
+                .filter(|i| seen.insert(*i))
+                .collect();
+            if boss_last {
+                order.retain(|&i| i != 0);
+                order.push(0);
             }
+            order = insert_profit_stops(order, q, targets, &pair_dist, &dijks, &points, boss_last);
         }
-
-        let allocated_specs = allocate_bounty_targets_on_path(
-            snap,
-            graph,
-            start_node,
-            &node_path,
-            &quest_map,
-            include_quest_value,
-            loc,
-        );
-        let mut plan = build_auto_plan_from_path(
-            snap,
-            graph,
-            PlanMode::BountyRaid,
-            &node_path,
-            &allocated_specs,
-            &[],
-            &quest_desc,
-            warnings.clone(),
-            loc,
-        );
-        plan.completed = required_count == 0;
-        plan.extra_battles = plan.battles.saturating_sub(b_min);
-        plan.net_score -= (plan.extra_battles as i32) * BOUNTY_BATTLE_COST;
-        plan.summary = format_bounty_summary(&quest_desc, &plan);
-
-        if required_count == 0 && plan.net_score <= 0 {
-            continue;
-        }
-
-        let is_better = match &best_plan {
-            None => true,
-            Some(best) => {
-                plan.net_score > best.net_score
-                    || (plan.net_score == best.net_score
-                        && (plan.battles < best.battles
-                            || (plan.battles == best.battles
-                                && plan.total_steps < best.total_steps)))
-            }
-        };
-        if is_better {
-            best_plan = Some(plan);
+        let path = stitch_node_path(start_node, &order, &points, &dijks);
+        if !paths.contains(&path) {
+            paths.push(path);
         }
     }
-
-    best_plan.unwrap_or_else(|| {
-        if required_count == 0 {
-            empty_plan(
-                PlanMode::BountyRaid,
-                graph,
-                start_node,
-                true,
-                true,
-                format!("{quest_desc}：任务目标已达成，周边无值得破敌或顺路搜刮的高收益点，可直接返回城镇！"),
-                warnings,
-            )
-        } else {
-            empty_plan(
-                PlanMode::BountyRaid,
-                graph,
-                start_node,
-                false,
-                false,
-                "未能生成赏金攻坚路线。".into(),
-                warnings,
-            )
-        }
-    })
+    paths
 }
 
 fn format_bounty_summary(quest_desc: &str, plan: &AutoRoutePlan) -> String {
@@ -3188,79 +3210,30 @@ fn format_bounty_summary(quest_desc: &str, plan: &AutoRoutePlan) -> String {
     let profit_stops = plan.waypoints.iter().filter(|w| w.value_score > 0).count();
     if plan.battles == 0 {
         format!(
-            "{quest_desc} · 全程零战(无值得破敌目标) / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
+            "{quest_desc} · 全程零战 / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
             plan.estimated_profit, plan.total_steps
         )
     } else if plan.extra_battles == 0 {
         format!(
-            "{quest_desc} · 仅 {} 场必经战(拒打低收益架) / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
+            "{quest_desc} · 仅 {} 场必经战 / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
             plan.battles, plan.estimated_profit, plan.total_steps
         )
     } else {
         format!(
-            "{quest_desc} · 共 {} 战(含 {} 场重赏攻坚) / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
+            "{quest_desc} · 共 {} 战(含 {} 场额外夺宝战) / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
             plan.battles, plan.extra_battles, plan.estimated_profit, plan.total_steps
         )
     }
-}
-
-/// Stitch waypoint sequence sequentially while treating already-traversed battles, obstacles, traps,
-/// and hunger checks as cleared (`0` hazard penalty on re-entry/backtrack).
-fn stitch_bounty_node_path(
-    start_node: usize,
-    order: &[usize],
-    point_nodes: &[usize],
-    graph: &TileGraph,
-    shovels: i32,
-    food: i32,
-) -> Vec<usize> {
-    let mut full = vec![start_node];
-    let mut cleared: HashSet<usize> = HashSet::new();
-    cleared.insert(start_node);
-    let mut cur_node = start_node;
-
-    for &target_idx in order {
-        let goal_node = point_nodes[target_idx + 1];
-        if goal_node == cur_node {
-            continue;
-        }
-        let step_cost = |_u: usize, v: usize| -> Option<i64> {
-            if cleared.contains(&v) {
-                return Some(4);
-            }
-            let node = &graph.nodes[v];
-            let mut c = 4_i64;
-            if node.content.has_battle() {
-                c += BOUNTY_BATTLE_COST as i64;
-            }
-            match node.content {
-                TileContent::Trap => c += 12,
-                TileContent::HungerCheck => c += if food >= 4 { 24 } else { 110 },
-                TileContent::Obstacle => c += if shovels > 0 { 35 } else { 200 },
-                _ => {}
-            }
-            Some(c)
-        };
-        let dijk = run_dijkstra(graph, cur_node, step_cost);
-        if let Some(leg) = dijk.reconstruct_path(cur_node, goal_node) {
-            for &nid in leg.iter().skip(1) {
-                cleared.insert(nid);
-                full.push(nid);
-            }
-            cur_node = goal_node;
-        }
-    }
-    full
 }
 
 /// Allocate actual inventory supplies strictly across obstacles and curios visited on `node_path`.
 fn allocate_bounty_targets_on_path(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
-    start_node: usize,
     node_path: &[usize],
     quest_map: &HashMap<usize, TargetSpec>,
     include_quest_value: bool,
+    gated_loot: &[usize],
     loc: &GameLocalization,
 ) -> Vec<TargetSpec> {
     let mut unique_visited: Vec<usize> = Vec::new();
@@ -3313,11 +3286,21 @@ fn allocate_bounty_targets_on_path(
         })
         .collect();
 
+    // A supply needed to obtain gated loot takes priority over an upgrade
+    // to a chest that already yields loot bare-handed, or a utility interaction.
+    let priority = |n: &VisitedLootNode| {
+        if n.prof.bare_value == 0 {
+            gated_loot[n.node]
+        } else {
+            0
+        }
+    };
     loot_nodes.sort_by(|a, b| {
         let gain_a = a.prof.rec_value.max(a.prof.alt_value) - a.prof.bare_value;
         let gain_b = b.prof.rec_value.max(b.prof.alt_value) - b.prof.bare_value;
-        gain_b
-            .cmp(&gain_a)
+        priority(b)
+            .cmp(&priority(a))
+            .then_with(|| gain_b.cmp(&gain_a))
             .then_with(|| b.prof.rec_value.cmp(&a.prof.rec_value))
             .then_with(|| a.order_pos.cmp(&b.order_pos))
     });
@@ -3326,22 +3309,8 @@ fn allocate_bounty_targets_on_path(
         HashMap::new();
     for ln in loot_nodes {
         let p = ln.prof;
-        let mut chosen_val = p.bare_value;
-        let mut chosen_supply: Option<&'static str> = None;
-
-        if let Some(sup) = p.rec_supply
-            && p.rec_value > chosen_val
-            && remaining_supplies.get(sup).copied().unwrap_or(0) > 0
-        {
-            chosen_val = p.rec_value;
-            chosen_supply = Some(sup);
-        } else if let Some(sup) = p.alt_supply
-            && p.alt_value > chosen_val
-            && remaining_supplies.get(sup).copied().unwrap_or(0) > 0
-        {
-            chosen_val = p.alt_value;
-            chosen_supply = Some(sup);
-        }
+        let (chosen_val, chosen_supply) =
+            p.best_interaction(|s| remaining_supplies.get(s).copied().unwrap_or(0));
 
         if chosen_val > 0 {
             if let Some(sup) = chosen_supply
@@ -3356,7 +3325,7 @@ fn allocate_bounty_targets_on_path(
     let mut specs = Vec::new();
     for &nid in &unique_visited {
         let node = &graph.nodes[nid];
-        let fought_here = nid != start_node && node.content.has_battle();
+        let fought_here = nid != node_path[0] && node.content.has_battle();
 
         if let Some(qt_base) = quest_map.get(&nid) {
             let mut qt = qt_base.clone();
@@ -3417,364 +3386,6 @@ fn allocate_bounty_targets_on_path(
     }
 
     specs
-}
-
-/// Exact Held-Karp bitmask DP for BountyRaid with cleared-battle bitmask tracking (`k <= 14`)
-/// and battle-count-tier stratification so scarce-supply trade-offs across 0, 1, 2... extra battles are all evaluated.
-#[allow(clippy::too_many_arguments)]
-fn solve_exact_bounty_dp(
-    q: usize,
-    effective_required: usize,
-    end_on_quest_only: bool,
-    subset_indices: &[usize],
-    all_targets: &[TargetSpec],
-    pair_travel: &[Vec<i64>],
-    pair_bmask: &[Vec<u64>],
-    dijks: &[DijkstraResult],
-    point_nodes: &[usize],
-) -> Vec<Vec<usize>> {
-    let k = subset_indices.len();
-    if k == 0 || q > k {
-        return Vec::new();
-    }
-
-    let mut node_to_bit: HashMap<usize, u32> = HashMap::new();
-    for (local_i, &orig_i) in subset_indices.iter().enumerate() {
-        node_to_bit.insert(all_targets[orig_i].node, 1_u32 << local_i);
-    }
-
-    let pt_idx = |local: usize| -> usize {
-        if local == 0 {
-            0
-        } else {
-            subset_indices[local - 1] + 1
-        }
-    };
-
-    let mut sub_cover = vec![vec![0_u32; k + 1]; k + 1];
-    for (i, cover_row) in sub_cover.iter_mut().enumerate() {
-        let pi = pt_idx(i);
-        for (j, cell) in cover_row.iter_mut().enumerate().skip(1) {
-            let pj = pt_idx(j);
-            if pair_travel[pi][pj] < i64::MAX
-                && let Some(path) = dijks[pi].reconstruct_path(point_nodes[pi], point_nodes[pj])
-            {
-                let mut mask = 0_u32;
-                for &nid in &path {
-                    if let Some(&bit) = node_to_bit.get(&nid) {
-                        mask |= bit;
-                    }
-                }
-                *cell = mask;
-            }
-        }
-    }
-
-    let num_masks = 1usize << k;
-    let inf = i64::MAX / 4;
-    let mut dp_cost = vec![vec![inf; k]; num_masks];
-    let mut dp_bmask = vec![vec![0_u64; k]; num_masks];
-    let mut parent: Vec<Vec<Option<(usize, usize)>>> = vec![vec![None; k]; num_masks];
-
-    let mut mask_value = vec![0_i64; num_masks];
-    for mask in 1..num_masks {
-        let lsb = mask.trailing_zeros() as usize;
-        mask_value[mask] =
-            mask_value[mask ^ (1 << lsb)] + all_targets[subset_indices[lsb]].value_score as i64;
-    }
-
-    for j in 0..k {
-        let pj = pt_idx(j + 1);
-        let t_cost = pair_travel[0][pj];
-        if t_cost < inf {
-            let bmask = pair_bmask[0][pj];
-            let total_c = t_cost + (bmask.count_ones() as i64) * (BOUNTY_BATTLE_COST as i64);
-            let mask = (sub_cover[0][j + 1] as usize) | (1 << j);
-            if total_c < dp_cost[mask][j] {
-                dp_cost[mask][j] = total_c;
-                dp_bmask[mask][j] = bmask;
-                parent[mask][j] = Some((0, usize::MAX));
-            }
-        }
-    }
-
-    for mask in 1..num_masks {
-        for last in 0..k {
-            let cur_cost = dp_cost[mask][last];
-            if cur_cost >= inf {
-                continue;
-            }
-            let cur_bmask = dp_bmask[mask][last];
-            let p_last = pt_idx(last + 1);
-            for next in 0..k {
-                if (mask & (1 << next)) != 0 {
-                    continue;
-                }
-                let p_next = pt_idx(next + 1);
-                let leg_travel = pair_travel[p_last][p_next];
-                if leg_travel >= inf {
-                    continue;
-                }
-                let leg_bmask = pair_bmask[p_last][p_next];
-                let new_battles = (leg_bmask & !cur_bmask).count_ones() as i64;
-                let cand_cost = cur_cost + leg_travel + new_battles * (BOUNTY_BATTLE_COST as i64);
-                let next_mask = mask | (sub_cover[last + 1][next + 1] as usize) | (1 << next);
-                if cand_cost < dp_cost[next_mask][next] {
-                    dp_cost[next_mask][next] = cand_cost;
-                    dp_bmask[next_mask][next] = cur_bmask | leg_bmask;
-                    parent[next_mask][next] = Some((mask, last));
-                }
-            }
-        }
-    }
-
-    let quest_mask = if q > 0 { (1usize << q) - 1 } else { 0 };
-    let last_limit = if end_on_quest_only { q } else { k };
-    const MAX_TIER: usize = 8;
-    let mut tier_buckets: Vec<Vec<(i64, usize, usize)>> = vec![Vec::new(); MAX_TIER + 1];
-
-    for (mask, row) in dp_cost.iter().enumerate().skip(1) {
-        if q > 0 && ((mask & quest_mask).count_ones() as usize) < effective_required {
-            continue;
-        }
-        let val = mask_value[mask];
-        for (last, &cost) in row.iter().enumerate().take(last_limit) {
-            if cost < inf {
-                let net = val - cost;
-                if q == 0 && net <= -80 {
-                    continue;
-                }
-                let tier = (dp_bmask[mask][last].count_ones() as usize).min(MAX_TIER);
-                tier_buckets[tier].push((net, mask, last));
-            }
-        }
-    }
-
-    let mut selected_states: Vec<(i64, usize, usize)> = Vec::new();
-    for bucket in &mut tier_buckets {
-        bucket.sort_by_key(|a| std::cmp::Reverse(a.0));
-        bucket.truncate(8);
-        selected_states.extend(bucket.iter().copied());
-    }
-    selected_states.sort_by_key(|a| std::cmp::Reverse(a.0));
-
-    let mut orders = Vec::new();
-    let mut seen = HashSet::new();
-    for (_, mut mask, mut last) in selected_states {
-        let mut seq = Vec::new();
-        while let Some((prev_mask, prev_last)) = parent[mask][last] {
-            seq.push(subset_indices[last]);
-            if prev_last == usize::MAX {
-                break;
-            }
-            mask = prev_mask;
-            last = prev_last;
-        }
-        seq.reverse();
-        if seen.insert(seq.clone()) {
-            orders.push(seq);
-        }
-    }
-    orders
-}
-
-/// Greedily insert any remaining positive-EV targets excluded from the 14-target exact DP subset.
-fn polish_bounty_order_with_extras(
-    base_order: &[usize],
-    excluded: &[usize],
-    end_on_quest_only: bool,
-    all_targets: &[TargetSpec],
-    pair_travel: &[Vec<i64>],
-    pair_bmask: &[Vec<u64>],
-) -> Vec<usize> {
-    let mut seq = base_order.to_vec();
-    let mut remaining: Vec<usize> = excluded.to_vec();
-
-    let eval_seq_net = |s: &[usize]| -> Option<i64> {
-        let mut cleared_b = 0_u64;
-        let mut cost = 0_i64;
-        let mut cur_pt = 0usize;
-        for &idx in s {
-            let next_pt = idx + 1;
-            let t = pair_travel[cur_pt][next_pt];
-            if t == i64::MAX {
-                return None;
-            }
-            let bm = pair_bmask[cur_pt][next_pt];
-            let new_b = (bm & !cleared_b).count_ones() as i64;
-            cost += t + new_b * (BOUNTY_BATTLE_COST as i64);
-            cleared_b |= bm;
-            cur_pt = next_pt;
-        }
-        let val: i64 = s.iter().map(|&idx| all_targets[idx].value_score as i64).sum();
-        Some(val - cost)
-    };
-
-    while !remaining.is_empty() {
-        let Some(base_net) = eval_seq_net(&seq) else {
-            break;
-        };
-        let max_pos = if end_on_quest_only && !seq.is_empty() {
-            seq.len() - 1
-        } else {
-            seq.len()
-        };
-        let mut best_ins: Option<(i64, usize, usize)> = None;
-        for (r_pos, &cand) in remaining.iter().enumerate() {
-            for pos in 0..=max_pos {
-                let mut trial = seq.clone();
-                trial.insert(pos, cand);
-                if let Some(trial_net) = eval_seq_net(&trial) {
-                    let gain = trial_net - base_net;
-                    if gain > 0 && best_ins.is_none_or(|(bg, _, _)| gain > bg) {
-                        best_ins = Some((gain, r_pos, pos));
-                    }
-                }
-            }
-        }
-        let Some((_, r_pos, pos)) = best_ins else {
-            break;
-        };
-        let cand = remaining.remove(r_pos);
-        seq.insert(pos, cand);
-    }
-
-    seq
-}
-
-/// Large-map solver (`m_all > 14`) for BountyRaid: builds quest backbone under bounty weights
-/// and iteratively inserts positive-EV bounty stops (accounting for already-cleared battles).
-#[allow(clippy::too_many_arguments)]
-fn solve_bounty_insertion_large(
-    q: usize,
-    effective_required: usize,
-    end_on_quest_only: bool,
-    all_targets: &[TargetSpec],
-    pair_travel: &[Vec<i64>],
-    pair_bmask: &[Vec<u64>],
-    dijks: &[DijkstraResult],
-    point_nodes: &[usize],
-) -> Option<Vec<usize>> {
-    let mut seq = if q == 0 {
-        Vec::new()
-    } else {
-        let q_points = &point_nodes[..=q];
-        let q_dijks = &dijks[..=q];
-        let (q_pair, q_cover) = build_pairwise_tables(q_points, q_dijks);
-        if q <= 15 {
-            solve_exact_subset_tsp(q, effective_required, &q_pair, &q_cover)
-                .into_iter()
-                .next()?
-        } else {
-            solve_heuristic_subset_tsp(q, effective_required, &q_pair, q_dijks, q_points)
-        }
-    };
-
-    let m_all = all_targets.len();
-    let mut picked = vec![false; m_all];
-    for &idx in &seq {
-        picked[idx] = true;
-    }
-
-    let eval_seq_net = |s: &[usize]| -> Option<i64> {
-        let mut cleared_b = 0_u64;
-        let mut cost = 0_i64;
-        let mut cur_pt = 0usize;
-        for &idx in s {
-            let next_pt = idx + 1;
-            let t = pair_travel[cur_pt][next_pt];
-            if t == i64::MAX {
-                return None;
-            }
-            let bm = pair_bmask[cur_pt][next_pt];
-            let new_b = (bm & !cleared_b).count_ones() as i64;
-            cost += t + new_b * (BOUNTY_BATTLE_COST as i64);
-            cleared_b |= bm;
-            cur_pt = next_pt;
-        }
-        let val: i64 = s.iter().map(|&idx| all_targets[idx].value_score as i64).sum();
-        Some(val - cost)
-    };
-
-    loop {
-        let base_net = if seq.is_empty() {
-            0
-        } else {
-            let Some(n) = eval_seq_net(&seq) else { break };
-            n
-        };
-        let max_pos = if end_on_quest_only && !seq.is_empty() {
-            seq.len() - 1
-        } else {
-            seq.len()
-        };
-
-        let mut best_ins: Option<(i64, Vec<usize>, usize)> = None;
-        for (cand, &is_picked) in picked.iter().enumerate().skip(q) {
-            if is_picked {
-                continue;
-            }
-            for pos in 0..=max_pos {
-                let mut trial = seq.clone();
-                trial.insert(pos, cand);
-                if let Some(trial_net) = eval_seq_net(&trial) {
-                    let gain = trial_net - base_net;
-                    if gain > 0 && best_ins.as_ref().is_none_or(|(bg, _, _)| gain > *bg) {
-                        best_ins = Some((gain, vec![cand], pos));
-                    }
-                }
-            }
-        }
-
-        // If no single target yields positive net gain, check multi-curio pockets sharing a blocking battle
-        if best_ins.is_none() {
-            let mut cur_cleared = 0_u64;
-            let mut cur_pt = 0usize;
-            for &idx in &seq {
-                cur_cleared |= pair_bmask[cur_pt][idx + 1];
-                cur_pt = idx + 1;
-            }
-            let mut pockets: HashMap<u64, Vec<usize>> = HashMap::new();
-            for (cand, &is_picked) in picked.iter().enumerate().skip(q) {
-                if is_picked {
-                    continue;
-                }
-                let needed_b = pair_bmask[0][cand + 1] & !cur_cleared;
-                if needed_b != 0 && needed_b.count_ones() <= 2 {
-                    pockets.entry(needed_b).or_default().push(cand);
-                }
-            }
-            for (_, mut group) in pockets {
-                if group.len() < 2 {
-                    continue;
-                }
-                group.sort_by_key(|&c| std::cmp::Reverse(all_targets[c].value_score));
-                group.truncate(4);
-                for pos in 0..=max_pos {
-                    let mut trial = seq.clone();
-                    for (offset, &c) in group.iter().enumerate() {
-                        trial.insert(pos + offset, c);
-                    }
-                    if let Some(trial_net) = eval_seq_net(&trial) {
-                        let gain = trial_net - base_net;
-                        if gain > 0 && best_ins.as_ref().is_none_or(|(bg, _, _)| gain > *bg) {
-                            best_ins = Some((gain, group.clone(), pos));
-                        }
-                    }
-                }
-            }
-        }
-
-        let Some((_, cands, pos)) = best_ins else {
-            break;
-        };
-        for (offset, cand) in cands.into_iter().enumerate() {
-            picked[cand] = true;
-            seq.insert(pos + offset, cand);
-        }
-    }
-
-    (!seq.is_empty()).then_some(seq)
 }
 
 // ============================================================================
@@ -3925,7 +3536,7 @@ fn build_auto_plan_from_path(
     let turnaround_count = steps.iter().filter(|s| s.is_turnaround).count();
     let rooms_entered = steps.iter().skip(1).filter(|s| s.is_room).count();
 
-    let mut seen_hazard_nodes = HashSet::new();
+    let mut seen_hazard_nodes = HashSet::from([node_path[0]]);
     let mut battles = 0usize;
     let mut obstacles = 0usize;
     let mut traps = 0usize;
@@ -3934,7 +3545,7 @@ fn build_auto_plan_from_path(
 
     for (step_idx, &nid) in node_path.iter().enumerate() {
         let n = &graph.nodes[nid];
-        // Skip hazards on starting tile unless it's the only tile and already there
+        // The starting tile stays cleared even if the route returns to it.
         if step_idx == 0 {
             if matches!(mode, PlanMode::SafeMaxProfit | PlanMode::BountyRaid)
                 && visited_targets.contains(&nid)
@@ -3991,7 +3602,7 @@ fn build_auto_plan_from_path(
         })
         .collect();
 
-    // Exact net profit score for Mode 2
+    // Net profit after travel and hazards
     let shovels_stock = snap.supply_count("shovel") as usize;
     let food_stock = snap.supply_count("food") as usize;
     let forward_steps = total_steps.saturating_sub(backtrack_steps);

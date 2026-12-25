@@ -9,7 +9,7 @@ use dd_map_peeker::game::assets::AssetResolver;
 use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_with_loc};
 use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::game::mash::MashCatalog;
-use dd_map_peeker::game::model::{AreaKind, Knowledge, TileContent};
+use dd_map_peeker::game::model::{AreaKind, ExpeditionSnapshot, Knowledge, TileContent};
 use dd_map_peeker::game::pathfinder::{compute_route, compute_route_from_tile};
 use dd_map_peeker::game::planner::{PlanMode, compute_auto_plan};
 use dd_map_peeker::web::build_router;
@@ -247,10 +247,9 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     let bounty_plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(bounty_plan["mode"], "bounty_raid");
     assert_eq!(bounty_plan["mode_name"], "赏金攻坚");
-    assert!(
-        bounty_plan["mode_tagline"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
+    assert_eq!(
+        bounty_plan["mode_tagline"],
+        PlanMode::BountyRaid.tagline_zh()
     );
     assert!(
         bounty_plan["estimated_profit"].as_i64().unwrap()
@@ -789,7 +788,7 @@ fn reversed_corridor_pathfinding_and_auto_plan_backtracking() {
 }
 
 #[test]
-fn planner_bounty_raid_fights_for_heavy_bounty_and_skips_meaningless_battles() {
+fn planner_bounty_raid_opens_guarded_chests_and_skips_unneeded_battles() {
     let snap = build_demo_expedition();
     let safe_plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).expect("safe plan");
     let bounty_plan = compute_auto_plan(&snap, PlanMode::BountyRaid).expect("bounty plan");
@@ -810,7 +809,7 @@ fn planner_bounty_raid_fights_for_heavy_bounty_and_skips_meaningless_battles() {
         bounty_plan.estimated_profit,
         safe_plan.estimated_profit
     );
-    assert!(bounty_plan.net_score >= safe_plan.net_score);
+    assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_j"));
     assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_d"));
     assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_g"));
     assert!(
@@ -824,7 +823,7 @@ fn planner_bounty_raid_fights_for_heavy_bounty_and_skips_meaningless_battles() {
         bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_e" && w.has_battle),
         "expected BountyRaid to raid BattleAndTreasure room rm_e with skeleton_key"
     );
-    // Must never step onto empty/unprofitable battles
+    // These fights block neither required objectives nor additional treasure.
     assert!(!bounty_plan.steps.iter().any(|s| s.area_id == "rm_h"));
     assert!(
         !bounty_plan
@@ -861,21 +860,22 @@ fn planner_bounty_raid_fights_for_heavy_bounty_and_skips_meaningless_battles() {
     );
     assert!(bounty_gated.extra_battles >= 1);
 
-    // 3. Supply-Aware Threshold ("赏不够重则不打"): remove skeleton_keys & antivenom & shovels,
-    //    and make sec0 empty so locked treasure chests only yield bare-hand value (< battle cost).
+    // 3. These two chests still yield loot without a key or alternate supply.
     let mut no_key_snap = build_demo_expedition();
     no_key_snap.supplies.remove("skeleton_key");
     no_key_snap.supplies.remove("antivenom");
     no_key_snap.supplies.remove("shovel");
     let bounty_no_key =
         compute_auto_plan(&no_key_snap, PlanMode::BountyRaid).expect("bounty without keys");
-    assert_eq!(
-        bounty_no_key.extra_battles, 0,
-        "without keys/shovels, locked treasure rooms do not justify extra battles: {:?}",
-        bounty_no_key
-    );
-    assert!(!bounty_no_key.steps.iter().any(|s| s.area_id == "rm_e"));
-    assert!(!bounty_no_key.steps.iter().any(|s| s.area_id == "rm_j"));
+    assert_eq!(bounty_no_key.extra_battles, 2);
+    for room in ["rm_e", "rm_j"] {
+        assert!(
+            bounty_no_key
+                .waypoints
+                .iter()
+                .any(|w| { w.area_id == room && w.has_battle && w.recommended_supply.is_none() })
+        );
+    }
     assert!(!bounty_no_key.steps.iter().any(|s| s.area_id == "rm_h"));
 
     // 4. Post-Quest Completion: when only empty battles remain, return immediately with 0 steps & 0 battles.
@@ -906,4 +906,232 @@ fn planner_bounty_raid_fights_for_heavy_bounty_and_skips_meaningless_battles() {
     assert!(post_empty_plan.completed);
     assert_eq!(post_empty_plan.total_steps, 0);
     assert_eq!(post_empty_plan.battles, 0);
+}
+
+// A single corridor from rm_a to rm_b, with no remaining quest objectives.
+fn bounty_corridor() -> ExpeditionSnapshot {
+    let mut snap = build_demo_expedition();
+    snap.in_area = "rm_a".into();
+    snap.map
+        .areas
+        .retain(|id, _| matches!(id.as_str(), "rm_a" | "rm_b" | "cr_a"));
+    let tiles = &mut snap.map.areas.get_mut("cr_a").unwrap().tiles;
+    tiles[2].curio = None;
+    tiles[2].content = TileContent::Empty;
+    snap
+}
+
+fn put_curio(snap: &mut ExpeditionSnapshot, area: &str, pos: usize, id: &str) {
+    let def = dd_map_peeker::game::catalog::curio_tactic_by_id(id).unwrap();
+    let curio = dd_map_peeker::game::model::CurioInfo {
+        id: Some(id.into()),
+        hash: dd_hash_i32(id),
+        name: def.fallback_name_zh.into(),
+        description: None,
+        tip: def.tip.into(),
+        recommended_supply: def.recommended_supply.map(str::to_owned),
+        recommended_supply_name: None,
+        alt_supply: def.alt_supply.map(str::to_owned),
+        alt_supply_name: None,
+        is_quest: false,
+        risk: def.risk,
+    };
+    let tile = &mut snap.map.areas.get_mut(area).unwrap().tiles[pos];
+    tile.content = TileContent::Curio;
+    tile.curio = Some(curio);
+}
+
+#[test]
+fn bounty_counts_only_new_material_loot_and_does_not_charge_for_combat() {
+    let mut snap = bounty_corridor();
+    put_curio(&mut snap, "cr_a", 1, "crate");
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::Battle;
+    put_curio(&mut snap, "cr_a", 3, "locked_strongbox");
+    put_curio(&mut snap, "cr_a", 4, "sconce");
+    put_curio(&mut snap, "rm_b", 0, "holy_fountain");
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!(plan.extra_battles, 0);
+    assert_eq!(plan.waypoints.len(), 1);
+    assert_eq!(plan.waypoints[0].tile_index, 1);
+
+    put_curio(&mut snap, "cr_a", 3, "crate");
+    put_curio(&mut snap, "cr_a", 4, "sack");
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!(plan.extra_battles, 1);
+    assert_eq!(plan.waypoints.len(), 4);
+    assert_eq!(
+        plan.net_score,
+        plan.estimated_profit - 4 * plan.total_steps as i32
+    );
+
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::Empty;
+    let free = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!(free.net_score, plan.net_score);
+    assert_eq!(free.extra_battles, 0);
+}
+
+#[test]
+fn bounty_requires_separate_loot_for_each_serial_battle() {
+    let mut snap = bounty_corridor();
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Battle;
+    snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::BattleAndTreasure;
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!((plan.battles, plan.total_steps), (0, 0));
+
+    put_curio(&mut snap, "cr_a", 2, "sack");
+    assert_eq!(
+        compute_auto_plan(&snap, PlanMode::BountyRaid)
+            .unwrap()
+            .battles,
+        0
+    );
+    put_curio(&mut snap, "cr_a", 3, "crate");
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!(plan.extra_battles, 2);
+    assert_eq!(plan.waypoints.len(), 3);
+
+    // Both quotas can also be met beyond the second battle.
+    snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::SecretTreasure;
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[0].content = TileContent::Battle;
+    assert_eq!(
+        compute_auto_plan(&snap, PlanMode::BountyRaid)
+            .unwrap()
+            .extra_battles,
+        2
+    );
+}
+
+#[test]
+fn bounty_respects_actual_interactions_and_limited_supplies() {
+    let mut snap = bounty_corridor();
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Battle;
+    put_curio(&mut snap, "cr_a", 2, "beast_carcass");
+    put_curio(&mut snap, "cr_a", 3, "alchemy_table");
+    put_curio(&mut snap, "cr_a", 4, "altar_of_light");
+    put_curio(&mut snap, "rm_b", 0, "suit_of_armor");
+    assert_eq!(
+        compute_auto_plan(&snap, PlanMode::BountyRaid)
+            .unwrap()
+            .extra_battles,
+        1
+    );
+    snap.supplies.get_mut("medicinal_herbs").unwrap().amount = 1;
+    assert_eq!(
+        compute_auto_plan(&snap, PlanMode::BountyRaid)
+            .unwrap()
+            .extra_battles,
+        0
+    );
+
+    put_curio(&mut snap, "cr_a", 2, "sack");
+    snap.supplies.remove("medicinal_herbs");
+    assert_eq!(
+        compute_auto_plan(&snap, PlanMode::BountyRaid)
+            .unwrap()
+            .extra_battles,
+        0
+    );
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Empty;
+    let free = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert!(
+        free.waypoints
+            .iter()
+            .any(|w| w.recommended_supply.as_deref() == Some("torch"))
+    );
+    assert!(free.waypoints.iter().any(|w| w.area_id == "rm_b"));
+}
+
+#[test]
+fn bounty_room_loot_qualifies_even_on_a_long_detour_but_never_needs_a_shortcut() {
+    let mut snap = bounty_corridor();
+    let tiles = &mut snap.map.areas.get_mut("cr_a").unwrap().tiles;
+    tiles[1].content = TileContent::Battle;
+    tiles[2].content = TileContent::Obstacle;
+    snap.supplies.remove("shovel");
+    put_curio(&mut snap, "rm_b", 0, "crate");
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!(plan.extra_battles, 1);
+    assert!(plan.net_score < 0);
+
+    let mut bypass = snap.map.areas["cr_a"].clone();
+    bypass.id = "bypass".into();
+    bypass.tiles[1].content = TileContent::Empty;
+    bypass.tiles[3].content = TileContent::Obstacle;
+    snap.map.areas.insert(bypass.id.clone(), bypass);
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!(plan.extra_battles, 0);
+}
+
+#[test]
+fn bounty_cannot_spend_surplus_loot_on_a_different_branch() {
+    let mut snap = bounty_corridor();
+    snap.in_area = "rm_b".into();
+    let demo = build_demo_expedition();
+    for id in ["cr_d", "rm_e"] {
+        snap.map.areas.insert(id.into(), demo.map.areas[id].clone());
+    }
+    // The branch towards rm_a provides three corridor pickups. The one towards
+    // rm_e provides just one and cannot borrow the spare pickup from rm_a.
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[4].content = TileContent::Battle;
+    for i in 1..=3 {
+        put_curio(&mut snap, "cr_a", i, "sack");
+    }
+    snap.map.areas.get_mut("cr_d").unwrap().tiles[1].content = TileContent::Battle;
+    put_curio(&mut snap, "cr_d", 2, "crate");
+    let end = &mut snap.map.areas.get_mut("rm_e").unwrap().tiles[0];
+    end.content = TileContent::EmptyRoom;
+    end.curio = None;
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!(plan.extra_battles, 1);
+    assert_eq!(plan.waypoints.len(), 3);
+    assert!(plan.steps.iter().all(|s| s.area_id != "cr_d"));
+}
+
+#[test]
+fn bounty_reserves_supplies_for_material_loot_and_obstacles() {
+    let mut snap = bounty_corridor();
+    snap.supplies.get_mut("medicinal_herbs").unwrap().amount = 1;
+    put_curio(&mut snap, "cr_a", 1, "giant_fish_carcass");
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::Battle;
+    put_curio(&mut snap, "rm_b", 0, "beast_carcass");
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert_eq!(plan.extra_battles, 1);
+    assert_eq!(plan.waypoints.len(), 1);
+    assert_eq!(plan.waypoints[0].area_id, "rm_b");
+
+    put_curio(&mut snap, "rm_b", 0, "shallow_grave");
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[3].content = TileContent::Obstacle;
+    snap.supplies.get_mut("shovel").unwrap().amount = 1;
+    assert_eq!(
+        compute_auto_plan(&snap, PlanMode::BountyRaid)
+            .unwrap()
+            .extra_battles,
+        0
+    );
+}
+
+#[test]
+fn bounty_large_map_keeps_all_guarded_loot_and_finishes_at_the_boss() {
+    let mut snap = bounty_corridor();
+    snap.quest_type = "kill_boss".into();
+    snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::BossBattle;
+    let demo = build_demo_expedition();
+    let mut branch = demo.map.areas["cr_d"].clone();
+    branch.endpoints = None;
+    let mut pickup = demo.map.areas["cr_m"].tiles[3].clone();
+    pickup.door_to = None;
+    branch.tiles = vec![pickup; 18];
+    for (i, tile) in branch.tiles.iter_mut().enumerate() {
+        tile.index = i;
+    }
+    branch.tiles[0].door_to = Some("rm_a".into());
+    branch.tiles[1].curio = None;
+    branch.tiles[1].content = TileContent::Battle;
+    snap.map.areas.insert(branch.id.clone(), branch);
+    let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+    assert!(plan.feasible);
+    assert_eq!((plan.battles, plan.extra_battles), (2, 1));
+    assert_eq!(plan.waypoints.len(), 18);
+    assert_eq!(plan.waypoints.last().unwrap().area_id, "rm_b");
+    assert_eq!(plan.steps.last().unwrap().area_id, "rm_b");
 }

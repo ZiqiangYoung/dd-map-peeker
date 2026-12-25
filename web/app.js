@@ -1579,7 +1579,7 @@
     bounty_raid: {
       icon: "⚔",
       name: "赏金攻坚",
-      tagline: "拒打无意义恶仗，仅在重宝或密室回报远超战损时破敌",
+      tagline: "每多打 1 场，至少多拿 1 个房间宝物或 2 个走廊宝物",
       forwardStroke: "rgba(255, 120, 74, 0.97)",
       backtrackStroke: "rgba(244, 170, 255, 0.95)",
       turnFill: "rgba(54, 20, 38, 0.96)",
@@ -1795,11 +1795,11 @@
           metrics.push(`<span class="route-pill ok">🛡 全程 0 战</span>`);
         } else if (plan.extra_battles > 0) {
           metrics.push(
-            `<span class="route-pill bounty">⚔ ${plan.battles} 战 (含 ${plan.extra_battles} 场重赏攻坚)</span>`
+            `<span class="route-pill bounty">⚔ ${plan.battles} 战 (含 ${plan.extra_battles} 场额外夺宝战)</span>`
           );
         } else {
           metrics.push(
-            `<span class="route-pill mandatory">🛡 仅 ${plan.battles} 必经战 (拒打亏本架)</span>`
+            `<span class="route-pill mandatory">🛡 仅 ${plan.battles} 场必经战</span>`
           );
         }
         if (plan.estimated_profit > 0) {
