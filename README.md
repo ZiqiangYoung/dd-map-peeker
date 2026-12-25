@@ -72,7 +72,7 @@ src/
 │   ├── model.rs       # 强类型远征快照与精确浮点地图拓扑结构
 │   ├── loader.rs      # 存档加载、奇物推断与背包预警分析
 │   ├── pathfinder.rs  # Dijkstra 最短路径与沿途威胁统计
-│   ├── planner.rs     # 最快完成任务 / 避战最大利益自动路径规划器
+│   ├── planner.rs     # 自动寻路引擎（速通撤离 / 潜行搜刮 / 赏金攻坚）
 │   └── demo.rs        # 内置演示远征生成器
 └── web/               # Axum Web 服务层
     ├── mod.rs         # HTTP 路由、原版素材接口、WebSocket 实时推送与静态资源嵌入

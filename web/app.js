@@ -132,10 +132,11 @@
     activeRoute: null,
 
     // Optimal auto-planning route
-    autoPlanMode: null, // "fastest_quest" | "safe_max_profit" | null
+    autoPlanMode: null, // "fastest_quest" | "safe_max_profit" | "bounty_raid" | null
     autoPlan: null,
     planExpanded: false,
     planMinimized: false,
+    planMenuOpen: false,
     planFetchSeq: 0,
 
     // Active drawer panel on mobile / desktop
@@ -187,9 +188,14 @@
     btnZoomOut: document.getElementById("btnZoomOut"),
     btnLegend: document.getElementById("btnLegend"),
 
-    planBar: document.getElementById("planBar"),
-    btnPlanFastest: document.getElementById("btnPlanFastest"),
-    btnPlanProfit: document.getElementById("btnPlanProfit"),
+    planWidget: document.getElementById("planWidget"),
+    planLauncherBtn: document.getElementById("planLauncherBtn"),
+    planLauncherLabel: document.getElementById("planLauncherLabel"),
+    planMenuBackdrop: document.getElementById("planMenuBackdrop"),
+    planMenu: document.getElementById("planMenu"),
+    planMenuClose: document.getElementById("planMenuClose"),
+    planMenuFooter: document.getElementById("planMenuFooter"),
+    planMenuDisable: document.getElementById("planMenuDisable"),
 
     standbyOverlay: document.getElementById("standbyOverlay"),
     standbyTitle: document.getElementById("standbyTitle"),
@@ -213,11 +219,11 @@
     planCard: document.getElementById("planCard"),
     planDragHandle: document.getElementById("planDragHandle"),
     planHeader: document.getElementById("planHeader"),
-    planSwitchFastest: document.getElementById("planSwitchFastest"),
-    planSwitchProfit: document.getElementById("planSwitchProfit"),
+    planStrategyTrigger: document.getElementById("planStrategyTrigger"),
+    planStrategyIcon: document.getElementById("planStrategyIcon"),
+    planStrategyName: document.getElementById("planStrategyName"),
     planMinSummary: document.getElementById("planMinSummary"),
     planSummaryRow: document.getElementById("planSummaryRow"),
-    planTitle: document.getElementById("planTitle"),
     planSummary: document.getElementById("planSummary"),
     planMetrics: document.getElementById("planMetrics"),
     planBody: document.getElementById("planBody"),
@@ -508,11 +514,16 @@
     const hasSnap = Boolean(state.snapshot);
     const showInspect = Boolean(hasSnap && state.selectedAreaId);
     const showPlanCard = Boolean(hasSnap && state.autoPlan && !showInspect);
+    const showMenu = Boolean(hasSnap && state.planMenuOpen && !showInspect);
 
     el.inspectCard.classList.toggle("hidden", !showInspect);
     el.planCard.classList.toggle("hidden", !showPlanCard);
-    el.planBar.classList.toggle("hidden", !hasSnap);
-    el.planBar.classList.toggle("suppressed", showInspect || showPlanCard);
+    el.planWidget.classList.toggle("hidden", !hasSnap);
+    el.planWidget.classList.toggle("suppressed", showInspect || showPlanCard || showMenu);
+    el.planMenu.classList.toggle("hidden", !showMenu);
+    el.planMenuBackdrop.classList.toggle("hidden", !showMenu);
+    el.planLauncherBtn.setAttribute("aria-expanded", String(showMenu));
+    el.planStrategyTrigger.setAttribute("aria-expanded", String(showMenu));
     el.inspectBackToPlan.classList.toggle("hidden", !(showInspect && state.autoPlan));
 
     syncFloatingControlsAndInsets();
@@ -529,13 +540,20 @@
     const candidates = [el.bottomDock];
     if (!el.inspectCard.classList.contains("hidden")) {
       candidates.push(el.inspectCard);
+    } else if (!el.planMenu.classList.contains("hidden")) {
+      candidates.push(el.planMenu);
     } else if (!el.planCard.classList.contains("hidden")) {
       candidates.push(el.planCard);
     } else if (
-      !el.planBar.classList.contains("hidden") &&
-      !el.planBar.classList.contains("suppressed")
+      !el.planWidget.classList.contains("hidden") &&
+      !el.planWidget.classList.contains("suppressed")
     ) {
-      candidates.push(el.planBar);
+      // Only count the compact left-aligned launcher pill if the screen is ultra-narrow
+      // enough for it to horizontally collide with the right-edge map control rail.
+      const wr = el.planWidget.getBoundingClientRect();
+      if (wr.right + 8 > stageRect.right - 56) {
+        candidates.push(el.planWidget);
+      }
     }
 
     for (const node of candidates) {
@@ -1155,9 +1173,9 @@
     const steps = plan.steps;
     if (!steps || steps.length < 2) return;
 
-    const isProfit = plan.mode === "safe_max_profit";
-    const forwardColor = isProfit ? "rgba(86, 224, 170, 0.96)" : "rgba(248, 206, 86, 0.96)";
-    const backtrackColor = isProfit ? "rgba(116, 208, 255, 0.95)" : "rgba(255, 162, 74, 0.95)";
+    const meta = getPlanModeMeta(plan.mode);
+    const forwardColor = meta.forwardStroke;
+    const backtrackColor = meta.backtrackStroke;
     const strokeScale = Math.max(0.95, Math.min(1.55, 0.85 / Math.max(0.32, camScale)));
 
     const runs = [];
@@ -1229,7 +1247,7 @@
   }
 
   function drawAutoPlanMarkers(snap, plan, nowMs, camScale) {
-    const isProfit = plan.mode === "safe_max_profit";
+    const meta = getPlanModeMeta(plan.mode);
     const steps = plan.steps || [];
     const pulse = 0.72 + 0.28 * Math.sin(nowMs * 0.005);
     const ms = Math.max(0.95, Math.min(1.75, 0.86 / Math.max(0.32, camScale)));
@@ -1246,15 +1264,13 @@
       ctx.save();
       ctx.beginPath();
       ctx.arc(bx, by, r, 0, Math.PI * 2);
-      ctx.fillStyle = isProfit ? "rgba(18, 46, 58, 0.96)" : "rgba(56, 30, 10, 0.96)";
+      ctx.fillStyle = meta.turnFill;
       ctx.fill();
       ctx.lineWidth = 1.8 * ms;
-      ctx.strokeStyle = isProfit
-        ? `rgba(116, 208, 255, ${pulse.toFixed(3)})`
-        : `rgba(255, 168, 82, ${pulse.toFixed(3)})`;
+      ctx.strokeStyle = `rgba(${meta.turnStrokeRgb}, ${pulse.toFixed(3)})`;
       ctx.stroke();
 
-      ctx.fillStyle = isProfit ? "#c8eeff" : "#ffe0b2";
+      ctx.fillStyle = meta.turnGlyph;
       ctx.font = `700 ${(11 * ms).toFixed(1)}px system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -1270,6 +1286,11 @@
       const bx = isRoom ? p.x - ROOM_SIZE / 2 + 7 : p.x + 10;
       const by = isRoom ? p.y - ROOM_SIZE / 2 + 7 : p.y - 10;
       const radius = (isRoom ? 11 : 9.6) * ms;
+      const isQuestStop =
+        wp.kind === "quest" ||
+        wp.kind === "boss" ||
+        wp.kind === "explore_room" ||
+        wp.kind === "cleanse_battle";
 
       ctx.save();
       ctx.beginPath();
@@ -1279,7 +1300,7 @@
 
       ctx.beginPath();
       ctx.arc(bx, by, radius, 0, Math.PI * 2);
-      ctx.fillStyle = isProfit ? "#56d9a8" : "#f5cc58";
+      ctx.fillStyle = isQuestStop ? "#f5cc58" : meta.badgeFill;
       ctx.fill();
 
       ctx.fillStyle = "#080706";
@@ -1470,6 +1491,7 @@
 
     const area = snap.map.areas[areaId];
     const clampedIdx = Math.max(0, Math.min(area.tiles.length - 1, tileIndex));
+    state.planMenuOpen = false;
     state.selectedAreaId = areaId;
     state.selectedTileIndex = clampedIdx;
     state.activeRoute = null;
@@ -1528,20 +1550,97 @@
   }
 
   // =========================================================================
-  // Optimal Auto-Route Planner (Fastest Quest & Safe Max Profit)
+  // Auto-Route Strategy Metadata & Controller (速通撤离 / 潜行搜刮 / 赏金攻坚)
   // =========================================================================
+
+  const PLAN_MODE_META = {
+    fastest_quest: {
+      icon: "⚡",
+      name: "速通撤离",
+      tagline: "绕开无谓缠斗直取任务点，达成目标即刻回城",
+      forwardStroke: "rgba(248, 206, 86, 0.96)",
+      backtrackStroke: "rgba(255, 162, 74, 0.95)",
+      turnFill: "rgba(56, 30, 10, 0.96)",
+      turnStrokeRgb: "255, 168, 82",
+      turnGlyph: "#ffe0b2",
+      badgeFill: "#f5cc58",
+    },
+    safe_max_profit: {
+      icon: "🛡",
+      name: "潜行搜刮",
+      tagline: "严控必经战斗下限，利用走廊折返净扫安全奇物与密室",
+      forwardStroke: "rgba(86, 224, 170, 0.96)",
+      backtrackStroke: "rgba(116, 208, 255, 0.95)",
+      turnFill: "rgba(18, 46, 58, 0.96)",
+      turnStrokeRgb: "116, 208, 255",
+      turnGlyph: "#c8eeff",
+      badgeFill: "#56d9a8",
+    },
+    bounty_raid: {
+      icon: "⚔",
+      name: "赏金攻坚",
+      tagline: "拒打无意义恶仗，仅在重宝或密室回报远超战损时破敌",
+      forwardStroke: "rgba(255, 120, 74, 0.97)",
+      backtrackStroke: "rgba(244, 170, 255, 0.95)",
+      turnFill: "rgba(54, 20, 38, 0.96)",
+      turnStrokeRgb: "244, 170, 255",
+      turnGlyph: "#f8dcff",
+      badgeFill: "#ff7d52",
+    },
+  };
+
+  function getPlanModeMeta(mode) {
+    return PLAN_MODE_META[mode] || PLAN_MODE_META.fastest_quest;
+  }
+
+  function drawerPlanCaptionText(mode) {
+    if (!mode || !PLAN_MODE_META[mode]) {
+      return "未启用 · 点击任一代号由系统按当前位置自动规划最优路线（支持中途折返）";
+    }
+    const meta = PLAN_MODE_META[mode];
+    return `已启用「${meta.name}」：${meta.tagline}（再次点击可关闭）`;
+  }
+
+  function togglePlanMenu() {
+    if (!state.snapshot) return;
+    state.planMenuOpen = !state.planMenuOpen;
+    syncPlanModeButtons();
+    syncBottomSheetVisibility();
+  }
+
+  function closePlanMenu() {
+    if (!state.planMenuOpen) return;
+    state.planMenuOpen = false;
+    syncBottomSheetVisibility();
+  }
 
   function syncPlanModeButtons() {
     const mode = state.autoPlanMode;
     document.querySelectorAll("[data-plan-mode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.planMode === mode);
     });
-    document.querySelectorAll("[data-plan-switch]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.planSwitch === mode);
+    document.querySelectorAll("[data-plan-option]").forEach((btn) => {
+      const isAct = btn.dataset.planOption === mode;
+      btn.classList.toggle("active", isAct);
+      btn.setAttribute("aria-checked", String(isAct));
     });
+    if (el.planMenuFooter) {
+      el.planMenuFooter.classList.toggle("hidden", !mode);
+    }
+    if (el.planLauncherLabel) {
+      el.planLauncherLabel.textContent =
+        mode && PLAN_MODE_META[mode]
+          ? `${PLAN_MODE_META[mode].icon} ${PLAN_MODE_META[mode].name}`
+          : "选择策略";
+    }
+    const drawerCap = document.getElementById("drawerPlanCaption");
+    if (drawerCap) {
+      drawerCap.textContent = drawerPlanCaptionText(mode);
+    }
   }
 
   async function toggleAutoPlan(mode) {
+    closePlanMenu();
     if (state.autoPlanMode === mode && !state.selectedAreaId) {
       clearAutoPlan();
       return;
@@ -1551,6 +1650,7 @@
 
   async function loadAutoPlan(mode, shouldFrame = false) {
     if (!state.snapshot) return;
+    closePlanMenu();
     state.autoPlanMode = mode;
     syncPlanModeButtons();
 
@@ -1591,6 +1691,7 @@
     state.autoPlan = null;
     state.planExpanded = false;
     state.planMinimized = false;
+    state.planMenuOpen = false;
     syncPlanModeButtons();
     syncBottomSheetVisibility();
     wakeRenderer();
@@ -1647,18 +1748,23 @@
     }
 
     const isProfit = plan.mode === "safe_max_profit";
+    const isBounty = plan.mode === "bounty_raid";
+    const meta = getPlanModeMeta(plan.mode);
+
     el.planCard.classList.toggle("mode-profit", isProfit);
+    el.planCard.classList.toggle("mode-bounty", isBounty);
     el.planCard.classList.toggle("minimized", state.planMinimized);
     syncPlanModeButtons();
 
-    el.planTitle.textContent = plan.mode_name;
+    el.planStrategyIcon.textContent = meta.icon;
+    el.planStrategyName.textContent = plan.mode_name || meta.name;
     el.planSummary.textContent = plan.summary;
 
     // Concise 1-line summary when minimized into a slim floating bar
     const minParts = [`${plan.total_steps}步`];
     if (plan.battles > 0) minParts.push(`${plan.battles}战`);
     else minParts.push("0战");
-    if (isProfit && plan.estimated_profit > 0) {
+    if ((isProfit || isBounty) && plan.estimated_profit > 0) {
       minParts.push(`+${plan.estimated_profit}`);
     }
     el.planMinSummary.textContent = minParts.join(" · ");
@@ -1680,6 +1786,21 @@
           metrics.push(`<span class="route-pill ok">🛡 全程 0 战</span>`);
         } else {
           metrics.push(`<span class="route-pill mandatory">🛡 ${plan.battles} 必经战 · 0 额外战</span>`);
+        }
+        if (plan.estimated_profit > 0) {
+          metrics.push(`<span class="route-pill profit">✦ 预估收益 +${plan.estimated_profit}</span>`);
+        }
+      } else if (isBounty) {
+        if (plan.battles === 0) {
+          metrics.push(`<span class="route-pill ok">🛡 全程 0 战</span>`);
+        } else if (plan.extra_battles > 0) {
+          metrics.push(
+            `<span class="route-pill bounty">⚔ ${plan.battles} 战 (含 ${plan.extra_battles} 场重赏攻坚)</span>`
+          );
+        } else {
+          metrics.push(
+            `<span class="route-pill mandatory">🛡 仅 ${plan.battles} 必经战 (拒打亏本架)</span>`
+          );
         }
         if (plan.estimated_profit > 0) {
           metrics.push(`<span class="route-pill profit">✦ 预估收益 +${plan.estimated_profit}</span>`);
@@ -1746,7 +1867,9 @@
           const roleBadge = isQuestStop
             ? `<span class="plan-role-tag quest">★ 任务</span>`
             : wp.value_score > 0
-              ? `<span class="plan-role-tag loot">✦ +${wp.value_score}</span>`
+              ? wp.has_battle
+                ? `<span class="plan-role-tag bounty">⚔ 破敌 +${wp.value_score}</span>`
+                : `<span class="plan-role-tag loot">✦ +${wp.value_score}</span>`
               : "";
           const backTag = wp.will_backtrack_after
             ? `<span class="plan-backtrack-tag">↩ 拿完原路后退${
@@ -2637,18 +2760,22 @@
       `
         <div>
           <div class="section-heading">
-            <span>✦ 最优路径自动规划</span>
-            <span class="section-count">支持走廊中途折返</span>
+            <span>✦ 自动寻路策略</span>
+            <span class="section-count">按实时位置自动规划</span>
           </div>
-          <div class="drawer-plan-box">
-            <button class="plan-mode-btn fastest ${state.autoPlanMode === "fastest_quest" ? "active" : ""}" type="button" data-plan-mode="fastest_quest">
-              <span class="plan-mode-ico">⚡</span>
-              <span>最快任务返回</span>
-            </button>
-            <button class="plan-mode-btn profit ${state.autoPlanMode === "safe_max_profit" ? "active" : ""}" type="button" data-plan-mode="safe_max_profit">
-              <span class="plan-mode-ico">🛡</span>
-              <span>避战最大利益</span>
-            </button>
+          <div class="drawer-plan-card">
+            <div class="drawer-plan-seg" role="group" aria-label="自动选择寻路逻辑">
+              <button class="drawer-seg-btn fastest ${state.autoPlanMode === "fastest_quest" ? "active" : ""}" type="button" data-plan-mode="fastest_quest">
+                <span>⚡</span><span>速通撤离</span>
+              </button>
+              <button class="drawer-seg-btn profit ${state.autoPlanMode === "safe_max_profit" ? "active" : ""}" type="button" data-plan-mode="safe_max_profit">
+                <span>🛡</span><span>潜行搜刮</span>
+              </button>
+              <button class="drawer-seg-btn bounty ${state.autoPlanMode === "bounty_raid" ? "active" : ""}" type="button" data-plan-mode="bounty_raid">
+                <span>⚔</span><span>赏金攻坚</span>
+              </button>
+            </div>
+            <div id="drawerPlanCaption" class="drawer-plan-caption">${escapeHtml(drawerPlanCaptionText(state.autoPlanMode))}</div>
           </div>
         </div>
       `,
@@ -3027,6 +3154,7 @@
   // =========================================================================
 
   function openDrawer(panelName) {
+    closePlanMenu();
     state.activePanel = panelName;
     state.drawerOpen = true;
     syncDrawerPanels();
@@ -3078,16 +3206,21 @@
     el.inspectClose.addEventListener("click", clearSelection);
     el.inspectBackToPlan.addEventListener("click", clearSelection);
 
-    el.btnPlanFastest.addEventListener("click", () => toggleAutoPlan("fastest_quest"));
-    el.btnPlanProfit.addEventListener("click", () => toggleAutoPlan("safe_max_profit"));
-    el.planSwitchFastest.addEventListener("click", () => {
-      if (state.autoPlanMode !== "fastest_quest") {
-        loadAutoPlan("fastest_quest", true);
-      }
+    el.planLauncherBtn.addEventListener("click", togglePlanMenu);
+    el.planStrategyTrigger.addEventListener("click", togglePlanMenu);
+    el.planMenuClose.addEventListener("click", closePlanMenu);
+    el.planMenuBackdrop.addEventListener("click", closePlanMenu);
+    el.planMenuDisable.addEventListener("click", clearAutoPlan);
+    el.planMenu.querySelectorAll("[data-plan-option]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.planOption;
+        closePlanMenu();
+        loadAutoPlan(mode, true);
+      });
     });
-    el.planSwitchProfit.addEventListener("click", () => {
-      if (state.autoPlanMode !== "safe_max_profit") {
-        loadAutoPlan("safe_max_profit", true);
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && state.planMenuOpen) {
+        closePlanMenu();
       }
     });
     el.planClose.addEventListener("click", clearAutoPlan);
@@ -3198,7 +3331,8 @@
       if (el.topHud) ro.observe(el.topHud);
       if (el.inspectCard) ro.observe(el.inspectCard);
       if (el.planCard) ro.observe(el.planCard);
-      if (el.planBar) ro.observe(el.planBar);
+      if (el.planWidget) ro.observe(el.planWidget);
+      if (el.planMenu) ro.observe(el.planMenu);
     }
   }
 

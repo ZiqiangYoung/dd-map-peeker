@@ -86,16 +86,63 @@
           </button>
         </div>
 
-        <!-- Thumb-Zone One-Tap Optimal Route Auto-Planning Bar -->
-        <div id="planBar" class="plan-bar hidden" role="toolbar" aria-label="最优路径自动规划">
-          <button id="btnPlanFastest" class="plan-mode-btn fastest" type="button" data-plan-mode="fastest_quest">
-            <span class="plan-mode-ico">⚡</span>
-            <span>最快任务返回</span>
+        <!-- Compact Auto-Route Strategy Launcher (Minimal Map Footprint) -->
+        <div id="planWidget" class="plan-widget hidden">
+          <button id="planLauncherBtn" class="plan-launcher-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="基于队伍实时位置与背包补给自动规划最优路线">
+            <span class="plan-launcher-tag">自动寻路</span>
+            <span id="planLauncherLabel" class="plan-launcher-label">选择策略</span>
+            <span class="plan-launcher-caret" aria-hidden="true">▴</span>
           </button>
-          <button id="btnPlanProfit" class="plan-mode-btn profit" type="button" data-plan-mode="safe_max_profit">
-            <span class="plan-mode-ico">🛡</span>
-            <span>避战最大利益</span>
-          </button>
+        </div>
+
+        <!-- Floating Auto-Route Strategy Picker Popover -->
+        <div id="planMenuBackdrop" class="plan-menu-backdrop hidden"></div>
+        <div id="planMenu" class="plan-menu hidden" role="dialog" aria-label="自动寻路策略选择">
+          <div class="plan-menu-head">
+            <div class="plan-menu-heading">
+              <div class="plan-menu-title">自动寻路策略</div>
+              <div class="plan-menu-hint">随队伍当前位置与背包补给自动选择最优路径</div>
+            </div>
+            <button id="planMenuClose" class="icon-close-btn sm" type="button" aria-label="关闭策略菜单">✕</button>
+          </div>
+          <div class="plan-menu-list" role="radiogroup" aria-label="自动寻路逻辑">
+            <button class="plan-option fastest" type="button" data-plan-option="fastest_quest">
+              <span class="plan-opt-ico">⚡</span>
+              <span class="plan-opt-body">
+                <span class="plan-opt-title-row">
+                  <span class="plan-opt-name">速通撤离</span>
+                  <span class="plan-opt-badge">直奔目标</span>
+                </span>
+                <span class="plan-opt-desc">绕开无谓缠斗直取任务点，达成目标即刻回城</span>
+              </span>
+              <span class="plan-opt-check" aria-hidden="true">✓</span>
+            </button>
+            <button class="plan-option profit" type="button" data-plan-option="safe_max_profit">
+              <span class="plan-opt-ico">🛡</span>
+              <span class="plan-opt-body">
+                <span class="plan-opt-title-row">
+                  <span class="plan-opt-name">潜行搜刮</span>
+                  <span class="plan-opt-badge">零额外战</span>
+                </span>
+                <span class="plan-opt-desc">严控必经战斗下限，利用走廊折返净扫安全奇物与密室</span>
+              </span>
+              <span class="plan-opt-check" aria-hidden="true">✓</span>
+            </button>
+            <button class="plan-option bounty" type="button" data-plan-option="bounty_raid">
+              <span class="plan-opt-ico">⚔</span>
+              <span class="plan-opt-body">
+                <span class="plan-opt-title-row">
+                  <span class="plan-opt-name">赏金攻坚</span>
+                  <span class="plan-opt-badge">重赏亮剑</span>
+                </span>
+                <span class="plan-opt-desc">拒打无意义恶仗，仅在重宝或密室回报远超战损时破敌</span>
+              </span>
+              <span class="plan-opt-check" aria-hidden="true">✓</span>
+            </button>
+          </div>
+          <div id="planMenuFooter" class="plan-menu-footer hidden">
+            <button id="planMenuDisable" class="plan-disable-btn" type="button">关闭自动寻路（清除路线预览）</button>
+          </div>
         </div>
 
         <!-- Standby / Empty State Overlay (In Town / No Save / Sync Error) -->
@@ -138,23 +185,24 @@
           <div id="inspectBody" class="inspect-body"></div>
         </aside>
 
-        <!-- Auto-Planned Optimal Route Card (Supports Minimize-to-Pill & Mode Switching) -->
-        <aside id="planCard" class="plan-card hidden" aria-label="最优路径规划详情">
+        <!-- Auto-Planned Optimal Route Card (Supports Minimize-to-Pill & Strategy Popover) -->
+        <aside id="planCard" class="plan-card hidden" aria-label="自动寻路规划详情">
           <div id="planDragHandle" class="sheet-grip" aria-hidden="true"><span></span></div>
           <div id="planHeader" class="plan-card-header">
-            <div class="plan-mode-switch" role="group" aria-label="切换规划策略">
-              <button id="planSwitchFastest" class="plan-switch-pill fastest" type="button" data-plan-switch="fastest_quest">⚡ 最快</button>
-              <button id="planSwitchProfit" class="plan-switch-pill profit" type="button" data-plan-switch="safe_max_profit">🛡 避战</button>
-            </div>
+            <button id="planStrategyTrigger" class="plan-strategy-trigger" type="button" title="点击切换自动寻路策略" aria-haspopup="dialog" aria-expanded="false">
+              <span class="plan-auto-badge">自动寻路</span>
+              <span id="planStrategyIcon" class="plan-strat-ico">⚡</span>
+              <span id="planStrategyName" class="plan-strat-name">速通撤离</span>
+              <span class="plan-strat-caret" aria-hidden="true">▾</span>
+            </button>
             <div id="planMinSummary" class="plan-min-summary hidden"></div>
             <div class="plan-card-actions">
               <button id="planToggleSteps" class="plan-action-btn" type="button" aria-expanded="false">步骤 ▾</button>
-              <button id="planMinimize" class="plan-min-btn" type="button" title="收起卡片仅看地图路线" aria-label="收起或展开路线卡片">收起</button>
-              <button id="planClose" class="icon-close-btn" type="button" title="清除规划路线" aria-label="关闭并清除路径规划">✕</button>
+              <button id="planMinimize" class="plan-min-btn" type="button" title="收起卡片仅看地图路线" aria-label="收起或展开路线卡片">仅看图</button>
+              <button id="planClose" class="icon-close-btn" type="button" title="关闭自动寻路" aria-label="关闭并清除自动寻路">✕</button>
             </div>
           </div>
           <div id="planSummaryRow" class="plan-summary-row">
-            <div id="planTitle" class="plan-card-title">最优路径规划</div>
             <div id="planSummary" class="plan-card-summary"></div>
           </div>
           <div id="planMetrics" class="plan-metrics"></div>
@@ -277,7 +325,7 @@
           </div>
         </div>
         <p class="legend-footnote">
-          轻点任意房间或走廊格可透视敌方阵容与补给匹配；双击空白区域可快速放大/复原；点击右侧旋转按钮可将横向地牢旋转 90° 铺满竖屏（所有图标与房间编号 A/B/C 保持正向可读）；底部可一键规划「最快任务返回 / 避战最大利益」并支持「收起」卡片仅看路线。
+          轻点任意房间或走廊格可透视敌方阵容与补给匹配；双击空白区域可快速放大/复原；点击右侧旋转按钮可将横向地牢旋转 90° 铺满竖屏（所有图标与房间编号 A/B/C 保持正向可读）；左下角「自动寻路」可按当前位置实时规划「速通撤离 / 潜行搜刮 / 赏金攻坚」三种战术路线，并支持「仅看图」极简悬浮。
         </p>
       </div>
     </div>

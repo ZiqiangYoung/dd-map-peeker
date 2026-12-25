@@ -195,6 +195,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(plan["mode"], "fastest_quest");
+    assert_eq!(plan["mode_name"], "速通撤离");
     assert_eq!(plan["waypoints"].as_array().unwrap().len(), 3);
 
     let resp = app
@@ -213,6 +214,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(plan["mode"], "safe_max_profit");
+    assert_eq!(plan["mode_name"], "潜行搜刮");
     assert_eq!(plan["battles"], 4);
     assert_eq!(plan["extra_battles"], 0);
     assert!(plan["estimated_profit"].as_i64().unwrap() >= 1500);
@@ -227,6 +229,33 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(wp_areas.contains(&"rm_d"));
     assert!(wp_areas.contains(&"rm_g"));
     assert!(wp_areas.contains(&"cr_e"));
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/plan?mode=bounty_raid")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let bounty_plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(bounty_plan["mode"], "bounty_raid");
+    assert_eq!(bounty_plan["mode_name"], "赏金攻坚");
+    assert!(
+        bounty_plan["mode_tagline"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        bounty_plan["estimated_profit"].as_i64().unwrap()
+            > plan["estimated_profit"].as_i64().unwrap()
+    );
 
     // 5. Map sprite & atmospheric background endpoints
     let resp = app
@@ -757,4 +786,124 @@ fn reversed_corridor_pathfinding_and_auto_plan_backtracking() {
     assert!(retreat_plan.steps[0].is_turnaround);
     assert_eq!(retreat_plan.steps[1].area_id, "rm_f");
     assert!(retreat_plan.steps[1].is_backtrack);
+}
+
+#[test]
+fn planner_bounty_raid_fights_for_heavy_bounty_and_skips_meaningless_battles() {
+    let snap = build_demo_expedition();
+    let safe_plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).expect("safe plan");
+    let bounty_plan = compute_auto_plan(&snap, PlanMode::BountyRaid).expect("bounty plan");
+
+    assert_eq!(PlanMode::FastestQuest.name_zh(), "速通撤离");
+    assert_eq!(PlanMode::SafeMaxProfit.name_zh(), "潜行搜刮");
+    assert_eq!(PlanMode::BountyRaid.name_zh(), "赏金攻坚");
+
+    // 1. Default Demo Map: BountyRaid completes all 3 quest targets, breaks through keyed Treasure Room
+    //    (e.g. rm_e heirloom_chest) for higher profit than SafeMaxProfit, while still NEVER fighting
+    //    meaningless empty battles (rm_h, cr_h[4], cr_l[2])!
+    assert!(bounty_plan.feasible);
+    assert!(!bounty_plan.completed);
+    assert!(bounty_plan.extra_battles >= 1);
+    assert!(
+        bounty_plan.estimated_profit > safe_plan.estimated_profit,
+        "bounty_raid profit ({}) should exceed safe_max_profit ({})",
+        bounty_plan.estimated_profit,
+        safe_plan.estimated_profit
+    );
+    assert!(bounty_plan.net_score >= safe_plan.net_score);
+    assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_d"));
+    assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_g"));
+    assert!(
+        bounty_plan
+            .waypoints
+            .iter()
+            .any(|w| w.area_id == "cr_e" && w.tile_index == 4)
+    );
+    assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "sec0"));
+    assert!(
+        bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_e" && w.has_battle),
+        "expected BountyRaid to raid BattleAndTreasure room rm_e with skeleton_key"
+    );
+    // Must never step onto empty/unprofitable battles
+    assert!(!bounty_plan.steps.iter().any(|s| s.area_id == "rm_h"));
+    assert!(
+        !bounty_plan
+            .steps
+            .iter()
+            .any(|s| s.area_id == "cr_h" && s.tile_index == 4)
+    );
+    assert!(
+        !bounty_plan
+            .steps
+            .iter()
+            .any(|s| s.area_id == "cr_l" && s.tile_index == 2)
+    );
+
+    // 2. Battle-Gated Secret Room (+1000): put optional corridor battles guarding both ends of cr_i
+    //    so sec0 cannot be reached without fighting an extra battle.
+    let mut gated_snap = build_demo_expedition();
+    gated_snap.map.areas.get_mut("cr_i").unwrap().tiles[2].content = TileContent::Battle;
+    gated_snap.map.areas.get_mut("cr_i").unwrap().tiles[4].content = TileContent::Battle;
+
+    let safe_gated =
+        compute_auto_plan(&gated_snap, PlanMode::SafeMaxProfit).expect("safe on gated sec0");
+    assert_eq!(safe_gated.extra_battles, 0);
+    assert!(
+        !safe_gated.waypoints.iter().any(|w| w.area_id == "sec0"),
+        "SafeMaxProfit must skip battle-gated secret room"
+    );
+
+    let bounty_gated =
+        compute_auto_plan(&gated_snap, PlanMode::BountyRaid).expect("bounty on gated sec0");
+    assert!(
+        bounty_gated.waypoints.iter().any(|w| w.area_id == "sec0"),
+        "BountyRaid must break through optional battle for +1000 secret room"
+    );
+    assert!(bounty_gated.extra_battles >= 1);
+
+    // 3. Supply-Aware Threshold ("赏不够重则不打"): remove skeleton_keys & antivenom & shovels,
+    //    and make sec0 empty so locked treasure chests only yield bare-hand value (< battle cost).
+    let mut no_key_snap = build_demo_expedition();
+    no_key_snap.supplies.remove("skeleton_key");
+    no_key_snap.supplies.remove("antivenom");
+    no_key_snap.supplies.remove("shovel");
+    let bounty_no_key =
+        compute_auto_plan(&no_key_snap, PlanMode::BountyRaid).expect("bounty without keys");
+    assert_eq!(
+        bounty_no_key.extra_battles, 0,
+        "without keys/shovels, locked treasure rooms do not justify extra battles: {:?}",
+        bounty_no_key
+    );
+    assert!(!bounty_no_key.steps.iter().any(|s| s.area_id == "rm_e"));
+    assert!(!bounty_no_key.steps.iter().any(|s| s.area_id == "rm_j"));
+    assert!(!bounty_no_key.steps.iter().any(|s| s.area_id == "rm_h"));
+
+    // 4. Post-Quest Completion: when only empty battles remain, return immediately with 0 steps & 0 battles.
+    let mut empty_post = build_demo_expedition();
+    for area in empty_post.map.areas.values_mut() {
+        for tile in &mut area.tiles {
+            tile.curio = None;
+            if matches!(
+                tile.content,
+                TileContent::Curio
+                    | TileContent::SecretTreasure
+                    | TileContent::QuestRoom
+                    | TileContent::SecretEntrance
+            ) {
+                tile.content = TileContent::Empty;
+            } else if matches!(
+                tile.content,
+                TileContent::BattleAndCurio
+                    | TileContent::BattleAndTreasure
+                    | TileContent::BattleAndQuestCurio
+            ) {
+                tile.content = TileContent::Battle;
+            }
+        }
+    }
+    let post_empty_plan =
+        compute_auto_plan(&empty_post, PlanMode::BountyRaid).expect("post-quest only battles");
+    assert!(post_empty_plan.completed);
+    assert_eq!(post_empty_plan.total_steps, 0);
+    assert_eq!(post_empty_plan.battles, 0);
 }
