@@ -252,7 +252,15 @@ impl AssetResolver {
             _ => &["loading_screen/loading_screen.town_0.png"],
         };
 
-        self.read_first_png(rel_candidates)
+        if let Some(asset) = self.read_first_png(rel_candidates) {
+            return Some(asset);
+        }
+
+        Some(ResolvedAsset {
+            bytes: fallback_dungeon_bg_svg(dungeon_id).into_bytes(),
+            content_type: "image/svg+xml; charset=utf-8",
+            is_original: false,
+        })
     }
 
     fn read_first_png(&self, rel_paths: &[&str]) -> Option<ResolvedAsset> {
@@ -432,5 +440,21 @@ fn fallback_hero_svg(class_id: &str) -> String {
         .unwrap_or('H');
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="85" height="85" viewBox="0 0 85 85"><rect width="85" height="85" fill="#11100f"/><rect x="3" y="3" width="79" height="79" fill="#1b1916" stroke="#635c4e" stroke-width="3"/><text x="42.5" y="55" text-anchor="middle" font-family="serif" font-size="36" font-weight="bold" fill="#c8b46e">{initial}</text></svg>"##
+    )
+}
+
+fn fallback_dungeon_bg_svg(dungeon_id: &str) -> String {
+    let (top, mid, glow) = match dungeon_id {
+        "crypts" => ("#141923", "#0b0d12", "#3e4b63"),
+        "weald" => ("#111f18", "#090e0b", "#355c42"),
+        "warrens" => ("#221512", "#100a08", "#61382c"),
+        "cove" => ("#0f2026", "#070e12", "#2b6370"),
+        "darkestdungeon" => ("#261012", "#0e0607", "#732328"),
+        "courtyard" => ("#241114", "#0c0607", "#6b252e"),
+        "farm" | "farmstead" => ("#112221", "#080f10", "#326e67"),
+        _ => ("#1b1814", "#0a0908", "#574a35"),
+    };
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1600" viewBox="0 0 720 1600" preserveAspectRatio="xMidYMid slice"><defs><radialGradient id="g1" cx="50%" cy="22%" r="65%"><stop offset="0%" stop-color="{glow}" stop-opacity="0.42"/><stop offset="60%" stop-color="{top}" stop-opacity="0.22"/><stop offset="100%" stop-color="{mid}" stop-opacity="0.96"/></radialGradient><radialGradient id="g2" cx="50%" cy="82%" r="58%"><stop offset="0%" stop-color="{glow}" stop-opacity="0.28"/><stop offset="100%" stop-color="#050506" stop-opacity="0.95"/></radialGradient></defs><rect width="720" height="1600" fill="{mid}"/><rect width="720" height="1600" fill="url(#g1)"/><rect width="720" height="1600" fill="url(#g2)"/><g stroke="{glow}" stroke-opacity="0.16" fill="none" stroke-width="2"><path d="M90 1560V420C90 210 220 90 360 90s270 120 270 330v1140"/><path d="M150 1560V450c0-165 95-260 210-260s210 95 210 260v1110"/><line x1="360" y1="90" x2="360" y2="290"/><circle cx="360" cy="240" r="54"/></g></svg>"##
     )
 }

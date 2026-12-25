@@ -1,6 +1,5 @@
 /* ==========================================================================
-   Darkest Dungeon Authentic Map Peeker — AMOLED Mobile-First Theme
-   Tuned for vivo X100 Ultra (20:9 OLED, high-DPI touch) + Desktop Companion
+   Darkest Dungeon Authentic Map Peeker — 20:9 WQHD+ (3200x1440) Mobile-First
    Palette derived directly from Darkest Dungeon colours/base.colours.darkest
    ========================================================================== */
 
@@ -10,14 +9,14 @@
   --bg-card: #151311;
   --bg-card-elev: #1d1a16;
   --ink-black: #030303;
-  --border-iron: #342f28;
-  --border-gold: rgba(200, 180, 110, 0.42);
-  --border-gold-strong: rgba(215, 190, 112, 0.78);
+  --border-iron: #363029;
+  --border-gold: rgba(200, 180, 110, 0.44);
+  --border-gold-strong: rgba(220, 194, 114, 0.82);
 
   --dd-gold: #c8b46e;       /* notable */
   --dd-gold-bright: #ebd284;
-  --dd-neutral: #b5b2a6;    /* neutral */
-  --dd-muted: #78746a;
+  --dd-neutral: #bdb9ad;    /* neutral */
+  --dd-muted: #827d72;
   --dd-crimson: #c2220e;    /* harmful */
   --dd-crimson-bright: #ef3f2a;
   --dd-teal: #55998b;       /* scouting */
@@ -60,6 +59,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+button {
+  font-family: inherit;
+}
+
 .hidden {
   display: none !important;
 }
@@ -82,23 +85,32 @@ body {
   inset: 0;
   background-size: cover;
   background-position: center;
-  opacity: 0.14;
-  filter: saturate(0.75) contrast(1.1);
+  opacity: 0.34;
+  filter: saturate(0.82) contrast(1.06);
   pointer-events: none;
   z-index: 0;
-  transition: opacity 0.6s ease;
+  transition: opacity 0.5s ease;
 }
 
 .bg-backdrop::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: radial-gradient(
-    ellipse at 50% 42%,
-    rgba(5, 5, 6, 0.42) 0%,
-    rgba(5, 5, 6, 0.88) 72%,
-    #050506 100%
-  );
+  background:
+    linear-gradient(
+      to bottom,
+      rgba(5, 5, 6, 0.92) 0%,
+      rgba(5, 5, 6, 0.42) 22%,
+      rgba(5, 5, 6, 0.55) 50%,
+      rgba(5, 5, 6, 0.42) 78%,
+      rgba(5, 5, 6, 0.95) 100%
+    ),
+    radial-gradient(
+      ellipse at 50% 48%,
+      rgba(5, 5, 6, 0.25) 0%,
+      rgba(5, 5, 6, 0.78) 88%,
+      #050506 100%
+    );
 }
 
 .workspace {
@@ -116,6 +128,7 @@ body {
    ========================================================================== */
 
 .map-stage {
+  --controls-bottom: 124px;
   position: relative;
   flex: 1;
   min-width: 0;
@@ -137,7 +150,7 @@ body {
 }
 
 /* ==========================================================================
-   Top HUD — Compact Gothic Header
+   Top HUD — Ultra-Compact Jitter-Free Header
    ========================================================================== */
 
 .top-hud {
@@ -146,11 +159,11 @@ body {
   left: 0;
   right: 0;
   z-index: 20;
-  padding: calc(var(--safe-top) + 8px) calc(var(--safe-right) + 12px) 10px calc(var(--safe-left) + 12px);
+  padding: calc(var(--safe-top) + 6px) calc(var(--safe-right) + 12px) 10px calc(var(--safe-left) + 12px);
   background: linear-gradient(
     to bottom,
     rgba(5, 5, 6, 0.96) 0%,
-    rgba(8, 7, 7, 0.88) 76%,
+    rgba(8, 7, 7, 0.85) 74%,
     rgba(5, 5, 6, 0) 100%
   );
   pointer-events: none;
@@ -162,7 +175,7 @@ body {
 
 .hud-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
@@ -175,8 +188,9 @@ body {
 .dungeon-name-line {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .dungeon-name {
@@ -184,38 +198,58 @@ body {
   font-family: var(--font-display);
   font-size: 17px;
   font-weight: 700;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: var(--dd-gold);
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .meta-pill {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
   font-size: 11px;
   font-weight: 600;
   color: var(--dd-gold-bright);
-  background: rgba(20, 17, 13, 0.9);
+  background: rgba(20, 17, 13, 0.92);
   border: 1px solid var(--border-gold);
-  border-radius: 3px;
+  border-radius: 4px;
   white-space: nowrap;
 }
 
 .battle-pill {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 1px 6px;
   font-size: 11px;
   font-weight: 700;
   color: #fff2eb;
   background: rgba(168, 22, 8, 0.92);
   border: 1px solid #ff563a;
-  border-radius: 3px;
+  border-radius: 4px;
+  white-space: nowrap;
   animation: pulseCrimson 1.6s ease-in-out infinite;
+}
+
+.rotate-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffe594;
+  background: rgba(52, 40, 14, 0.92);
+  border: 1px solid rgba(242, 198, 76, 0.7);
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 .quest-subline {
@@ -246,17 +280,17 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 10px;
-  font-size: 11.5px;
+  height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--dd-neutral);
   background: rgba(16, 14, 12, 0.92);
   border: 1px solid var(--border-iron);
   border-radius: 999px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.72);
   cursor: pointer;
-  max-width: 132px;
+  max-width: 124px;
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 
@@ -297,65 +331,24 @@ body {
   background: var(--dd-crimson-bright);
 }
 
-/* One-Tap Optimal Route Auto-Planning Bar */
-.plan-bar {
-  margin-top: 7px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.plan-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 31px;
-  padding: 0 11px;
-  border-radius: 6px;
-  border: 1px solid var(--border-iron);
-  background: rgba(16, 14, 12, 0.9);
-  color: var(--dd-neutral);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(8px);
-  transition: transform 0.12s ease, border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
-  white-space: nowrap;
-}
-
-.plan-mode-btn:active {
-  transform: scale(0.96);
-}
-
-.plan-mode-ico {
-  font-size: 13px;
-  line-height: 1;
-}
-
-.plan-mode-btn.fastest.active {
-  border-color: rgba(248, 206, 86, 0.88);
-  background: linear-gradient(to bottom, rgba(70, 52, 18, 0.95), rgba(34, 25, 10, 0.96));
-  color: #ffe590;
-  box-shadow: 0 0 14px rgba(245, 198, 72, 0.28), inset 0 1px 0 rgba(255, 232, 148, 0.25);
-}
-
-.plan-mode-btn.profit.active {
-  border-color: rgba(86, 217, 168, 0.85);
-  background: linear-gradient(to bottom, rgba(16, 62, 48, 0.95), rgba(9, 34, 27, 0.96));
-  color: #9df5d2;
-  box-shadow: 0 0 14px rgba(82, 224, 168, 0.25), inset 0 1px 0 rgba(157, 245, 210, 0.22);
-}
-
-/* Actionable Alert Strip */
-.alert-strip {
+/* Edge-Masked Concise Alert Strip */
+.alert-strip-wrap {
   margin-top: 6px;
+  position: relative;
+}
+
+.alert-strip-wrap.has-overflow-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), transparent 100%);
+}
+
+.alert-strip {
   display: flex;
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
   padding-bottom: 2px;
+  padding-right: 16px;
 }
 
 .alert-strip::-webkit-scrollbar {
@@ -367,74 +360,159 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  min-height: 29px;
+  padding: 4px 10px;
   font-size: 11.5px;
+  font-weight: 600;
   line-height: 1.2;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid var(--border-iron);
-  background: rgba(18, 14, 12, 0.92);
+  background: rgba(18, 14, 12, 0.93);
   color: var(--dd-gold-bright);
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.68);
+}
+
+.alert-chip:active {
+  transform: scale(0.97);
 }
 
 .alert-chip.critical {
-  border-color: rgba(239, 63, 42, 0.72);
-  background: rgba(58, 10, 6, 0.92);
-  color: #ffcfc7;
+  border-color: rgba(239, 63, 42, 0.78);
+  background: rgba(62, 11, 7, 0.94);
+  color: #ffd4cd;
 }
 
 .alert-chip.warning {
-  border-color: rgba(235, 165, 52, 0.68);
-  background: rgba(44, 28, 8, 0.92);
-  color: #ffe2a8;
+  border-color: rgba(235, 165, 52, 0.72);
+  background: rgba(46, 29, 8, 0.94);
+  color: #ffe4ae;
 }
 
 .alert-chip.info {
-  border-color: rgba(200, 180, 110, 0.5);
-  background: rgba(24, 21, 14, 0.92);
+  border-color: rgba(200, 180, 110, 0.52);
+  background: rgba(24, 21, 14, 0.93);
   color: var(--dd-gold-bright);
 }
 
 /* ==========================================================================
-   Right-Edge Map Controls (Thumb Zone)
+   Thumb-Zone One-Tap Optimal Route Auto-Planning Bar
+   ========================================================================== */
+
+.plan-bar {
+  position: absolute;
+  left: calc(var(--safe-left) + 12px);
+  right: calc(var(--safe-right) + 12px);
+  bottom: calc(var(--safe-bottom) + 74px);
+  z-index: 21;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.plan-bar.suppressed {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(8px);
+}
+
+.plan-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(200, 180, 110, 0.28);
+  background: rgba(14, 12, 10, 0.92);
+  color: #e4dfd3;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(10px);
+  transition: transform 0.12s ease, border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+  white-space: nowrap;
+}
+
+.plan-mode-btn:active {
+  transform: scale(0.97);
+}
+
+.plan-mode-ico {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.plan-mode-btn.fastest.active {
+  border-color: rgba(248, 206, 86, 0.9);
+  background: linear-gradient(to bottom, rgba(70, 52, 18, 0.96), rgba(34, 25, 10, 0.96));
+  color: #ffe590;
+  box-shadow: 0 0 14px rgba(245, 198, 72, 0.28), inset 0 1px 0 rgba(255, 232, 148, 0.25);
+}
+
+.plan-mode-btn.profit.active {
+  border-color: rgba(86, 217, 168, 0.88);
+  background: linear-gradient(to bottom, rgba(16, 62, 48, 0.96), rgba(9, 34, 27, 0.96));
+  color: #9df5d2;
+  box-shadow: 0 0 14px rgba(82, 224, 168, 0.25), inset 0 1px 0 rgba(157, 245, 210, 0.22);
+}
+
+/* ==========================================================================
+   Right-Edge Vertical Map Controls (Never Occluded by Cards)
    ========================================================================== */
 
 .map-controls {
   position: absolute;
-  right: calc(var(--safe-right) + 12px);
-  bottom: calc(var(--safe-bottom) + 74px);
-  z-index: 18;
+  right: calc(var(--safe-right) + 10px);
+  bottom: calc(var(--safe-bottom) + var(--controls-bottom, 124px));
+  z-index: 26;
   display: flex;
-  flex-direction: row;
-  gap: 6px;
+  flex-direction: column;
+  gap: 7px;
+  transition: bottom 0.2s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+@media (pointer: coarse) and (max-width: 919px) {
+  .desktop-only-ctrl {
+    display: none !important;
+  }
 }
 
 .ctrl-btn {
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
   border: 1px solid var(--border-iron);
-  background: rgba(14, 13, 12, 0.9);
+  background: rgba(13, 12, 11, 0.9);
   color: var(--dd-gold);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(200, 180, 110, 0.14);
-  backdrop-filter: blur(8px);
-  transition: transform 0.12s ease, border-color 0.2s ease, background 0.2s ease;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.82), inset 0 1px 0 rgba(200, 180, 110, 0.16);
+  backdrop-filter: blur(10px);
+  transition: transform 0.12s ease, border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
 }
 
 .ctrl-btn:active {
   transform: scale(0.92);
   border-color: var(--border-gold-strong);
-  background: rgba(28, 24, 18, 0.96);
+  background: rgba(30, 25, 18, 0.96);
+}
+
+.ctrl-btn.active {
+  border-color: rgba(245, 200, 76, 0.88);
+  background: linear-gradient(to bottom, rgba(64, 48, 16, 0.95), rgba(32, 24, 10, 0.95));
+  color: #ffe694;
+  box-shadow: 0 0 14px rgba(245, 198, 72, 0.28);
 }
 
 .ctrl-glyph {
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 700;
 }
 
@@ -452,10 +530,10 @@ body {
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   padding: 6px;
-  background: rgba(11, 10, 9, 0.92);
+  background: rgba(11, 10, 9, 0.94);
   border: 1px solid var(--border-iron);
-  border-radius: 12px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(200, 180, 110, 0.14);
+  border-radius: 13px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.88), inset 0 1px 0 rgba(200, 180, 110, 0.14);
   backdrop-filter: blur(12px);
 }
 
@@ -468,7 +546,7 @@ body {
   height: 44px;
   padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 9px;
   background: rgba(24, 21, 18, 0.65);
   color: var(--dd-neutral);
   font-size: 13px;
@@ -479,7 +557,7 @@ body {
 
 .dock-btn:active,
 .dock-btn.active {
-  background: rgba(42, 35, 24, 0.9);
+  background: rgba(42, 35, 24, 0.92);
   border-color: var(--border-gold);
   color: var(--dd-gold-bright);
 }
@@ -501,13 +579,11 @@ body {
 .dock-badge {
   position: absolute;
   top: 4px;
-  right: 6px;
-  min-width: 17px;
+  right: 5px;
+  min-width: 18px;
   height: 17px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: 999px;
-  background: var(--dd-crimson);
-  color: #fff6e8;
   font-size: 10px;
   font-weight: 700;
   display: inline-flex;
@@ -516,8 +592,42 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.dock-badge.accent {
+  background: rgba(200, 160, 62, 0.26);
+  border: 1px solid rgba(235, 198, 96, 0.68);
+  color: #ffe699;
+}
+
+.dock-badge.accent.critical {
+  background: var(--dd-crimson);
+  border: 1px solid #ff6b52;
+  color: #fff6e8;
+}
+
+.dock-badge.subtle {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #9e988b;
+}
+
+/* Shared Bottom Sheet Drag Grip */
+.sheet-grip {
+  display: flex;
+  justify-content: center;
+  padding: 7px 0 2px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.sheet-grip span {
+  width: 34px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(200, 180, 110, 0.28);
+}
+
 /* ==========================================================================
-   Auto-Planned Optimal Route Card
+   Auto-Planned Optimal Route Card (Collapsible + Mode Switcher)
    ========================================================================== */
 
 .plan-card {
@@ -531,7 +641,7 @@ body {
   flex-direction: column;
   background: rgba(14, 13, 12, 0.96);
   border: 1px solid var(--border-gold);
-  border-radius: 12px;
+  border-radius: 13px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.92), 0 0 0 2px rgba(4, 4, 4, 0.9);
   backdrop-filter: blur(14px);
   overflow: hidden;
@@ -539,7 +649,7 @@ body {
 }
 
 .plan-card.mode-profit {
-  border-color: rgba(86, 217, 168, 0.65);
+  border-color: rgba(86, 217, 168, 0.68);
 }
 
 .plan-card-header {
@@ -547,59 +657,129 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 11px 8px;
+  padding: 4px 10px 8px;
   border-bottom: 1px solid rgba(200, 180, 110, 0.16);
-  background: linear-gradient(to right, rgba(32, 26, 18, 0.6), rgba(14, 13, 12, 0.2));
+  background: linear-gradient(to right, rgba(32, 26, 18, 0.55), rgba(14, 13, 12, 0.2));
+  touch-action: none;
 }
 
 .plan-card.mode-profit .plan-card-header {
   border-bottom-color: rgba(86, 217, 168, 0.2);
-  background: linear-gradient(to right, rgba(14, 42, 34, 0.65), rgba(14, 13, 12, 0.2));
+  background: linear-gradient(to right, rgba(14, 42, 34, 0.6), rgba(14, 13, 12, 0.2));
 }
 
-.plan-card-title-wrap {
-  display: flex;
+.plan-card.minimized .plan-card-header {
+  border-bottom: none;
+  padding-bottom: 9px;
+}
+
+.plan-card.minimized .plan-summary-row,
+.plan-card.minimized .plan-metrics,
+.plan-card.minimized .plan-body,
+.plan-card.minimized #planToggleSteps {
+  display: none !important;
+}
+
+.plan-mode-switch {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.plan-mode-pill {
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(6, 6, 6, 0.72);
+  border: 1px solid var(--border-iron);
   flex-shrink: 0;
-  padding: 2px 7px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-  white-space: nowrap;
 }
 
-.plan-mode-pill.fastest {
-  background: rgba(245, 200, 76, 0.2);
-  border: 1px solid rgba(245, 200, 76, 0.62);
+.plan-switch-pill {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dd-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.plan-switch-pill.fastest.active {
+  background: rgba(245, 200, 76, 0.22);
+  border-color: rgba(245, 200, 76, 0.65);
   color: #ffe389;
 }
 
-.plan-mode-pill.profit {
-  background: rgba(82, 224, 168, 0.18);
-  border: 1px solid rgba(82, 224, 168, 0.6);
+.plan-switch-pill.profit.active {
+  background: rgba(82, 224, 168, 0.2);
+  border-color: rgba(82, 224, 168, 0.62);
   color: #9bf5d0;
 }
 
-.plan-card-titles {
-  min-width: 0;
+.plan-min-summary {
   flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #eae3d3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.plan-action-btn,
+.plan-min-btn {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.plan-action-btn {
+  border: 1px solid var(--border-gold);
+  background: rgba(36, 29, 18, 0.9);
+  color: var(--dd-gold-bright);
+}
+
+.plan-card.mode-profit .plan-action-btn {
+  border-color: rgba(86, 217, 168, 0.58);
+  background: rgba(14, 42, 34, 0.9);
+  color: #9bf5d0;
+}
+
+.plan-min-btn {
+  border: 1px solid var(--border-iron);
+  background: rgba(25, 22, 19, 0.88);
+  color: var(--dd-neutral);
+}
+
+.plan-summary-row {
+  padding: 7px 12px 2px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .plan-card-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
   color: #f2ead8;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .plan-card-summary {
@@ -611,38 +791,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.plan-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.plan-expand-btn {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--border-gold);
-  background: rgba(34, 28, 18, 0.85);
-  color: var(--dd-gold-bright);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.plan-card.mode-profit .plan-expand-btn {
-  border-color: rgba(86, 217, 168, 0.55);
-  background: rgba(14, 42, 34, 0.85);
-  color: #9bf5d0;
-}
-
 .plan-metrics {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  padding: 7px 11px;
-  background: rgba(20, 17, 13, 0.8);
+  padding: 6px 12px 9px;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
@@ -693,7 +847,7 @@ body {
 
 .plan-body {
   padding: 8px 11px 11px;
-  border-top: 1px solid rgba(200, 180, 110, 0.12);
+  border-top: 1px solid rgba(200, 180, 110, 0.14);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -718,7 +872,7 @@ body {
 .plan-waypoint-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .plan-waypoint-row {
@@ -727,7 +881,7 @@ body {
   gap: 9px;
   width: 100%;
   text-align: left;
-  padding: 7px 9px;
+  padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--border-iron);
   background: var(--bg-card);
@@ -742,8 +896,8 @@ body {
 }
 
 .plan-wp-num {
-  width: 22px;
-  height: 22px;
+  width: 23px;
+  height: 23px;
   border-radius: 999px;
   background: #f2c852;
   color: #0b0907;
@@ -808,16 +962,16 @@ body {
 .drawer-plan-box {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 7px;
+  gap: 8px;
 }
 
 .drawer-plan-box .plan-mode-btn {
-  height: 36px;
+  height: 38px;
   width: 100%;
 }
 
 /* ==========================================================================
-   Tap-to-Inspect Floating Card (Sleek Contextual Sheet)
+   Tap-to-Inspect Floating Card (Swipeable Contextual Sheet)
    ========================================================================== */
 
 .inspect-card {
@@ -831,7 +985,7 @@ body {
   flex-direction: column;
   background: rgba(14, 13, 12, 0.96);
   border: 1px solid var(--border-gold);
-  border-radius: 12px;
+  border-radius: 13px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.92), 0 0 0 2px rgba(4, 4, 4, 0.9);
   backdrop-filter: blur(14px);
   overflow: hidden;
@@ -843,9 +997,10 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px 8px;
+  padding: 4px 12px 8px;
   border-bottom: 1px solid rgba(200, 180, 110, 0.16);
   background: linear-gradient(to right, rgba(32, 26, 18, 0.55), rgba(14, 13, 12, 0.2));
+  touch-action: none;
 }
 
 .inspect-title-wrap {
@@ -853,12 +1008,18 @@ body {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1;
+}
+
+.inspect-headings {
+  min-width: 0;
+  flex: 1;
 }
 
 .inspect-icon {
   width: 38px;
   height: 38px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: 1px solid var(--border-iron);
   background: #080808;
   display: flex;
@@ -886,6 +1047,9 @@ body {
   font-size: 15px;
   font-weight: 700;
   color: var(--dd-gold-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .inspect-sub {
@@ -896,7 +1060,28 @@ body {
   text-overflow: ellipsis;
 }
 
+.inspect-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.sheet-chip-btn {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-gold);
+  background: rgba(36, 29, 18, 0.88);
+  color: var(--dd-gold-bright);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 .status-tag {
+  flex-shrink: 0;
   font-size: 10.5px;
   font-weight: 600;
   padding: 1px 6px;
@@ -931,18 +1116,23 @@ body {
 }
 
 .icon-close-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
   border: 1px solid var(--border-iron);
-  background: rgba(25, 22, 19, 0.8);
+  background: rgba(26, 23, 20, 0.88);
   color: var(--dd-neutral);
-  font-size: 14px;
+  font-size: 15px;
   cursor: pointer;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.icon-close-btn:active {
+  transform: scale(0.93);
+  border-color: var(--border-gold-strong);
 }
 
 .inspect-route {
@@ -1054,8 +1244,9 @@ body {
 }
 
 .curio-supply-thumb {
-  width: 34px;
-  height: 64px;
+  width: 36px;
+  height: 66px;
+  padding: 2px;
   border-radius: 4px;
   border: 1px solid var(--border-iron);
   background: #080808;
@@ -1069,7 +1260,7 @@ body {
 .curio-supply-thumb img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .curio-supply-thumb.hand-only {
@@ -1165,13 +1356,27 @@ body {
   color: #ffada3;
 }
 
-/* Corridor Tile Strip inside Inspect */
+/* Corridor Tile Strip inside Inspect (screen-aligned & auto-centered) */
 .corridor-strip {
   display: flex;
   align-items: center;
   gap: 6px;
   overflow-x: auto;
   padding: 4px 2px;
+  scroll-behavior: smooth;
+}
+
+.corridor-end-tag {
+  flex-shrink: 0;
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px dashed rgba(200, 180, 110, 0.35);
+  background: rgba(20, 17, 13, 0.72);
+  color: var(--dd-gold);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 .tile-chip {
@@ -1179,13 +1384,13 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  padding: 5px 6px;
-  min-width: 48px;
-  border-radius: 6px;
+  padding: 6px 7px;
+  min-width: 50px;
+  border-radius: 7px;
   border: 1px solid var(--border-iron);
   background: var(--bg-card);
   color: var(--dd-muted);
-  font-size: 10px;
+  font-size: 10.5px;
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -1198,7 +1403,7 @@ body {
 
 .tile-chip.selected {
   border-color: var(--border-gold-strong);
-  background: rgba(45, 36, 20, 0.85);
+  background: rgba(45, 36, 20, 0.88);
   color: var(--dd-gold-bright);
 }
 
@@ -1214,7 +1419,7 @@ body {
 }
 
 /* ==========================================================================
-   Slide-Up Drawer (Mobile) / Docked Sidebar (Desktop)
+   Slide-Up Drawer (Swipeable Mobile Sheet) / Docked Sidebar (Desktop)
    ========================================================================== */
 
 .drawer-backdrop {
@@ -1247,32 +1452,37 @@ body {
   transform: translateY(0);
 }
 
+.drawer-drag-zone {
+  touch-action: none;
+}
+
 .drawer-handle {
   display: flex;
   justify-content: center;
-  padding: 8px 0 4px;
+  padding: 9px 0 4px;
+  cursor: grab;
 }
 
 .drawer-handle span {
-  width: 38px;
+  width: 40px;
   height: 4px;
   border-radius: 999px;
-  background: #3d3830;
+  background: #494238;
 }
 
 .drawer-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 12px 8px;
+  gap: 5px;
+  padding: 4px 12px 9px;
   border-bottom: 1px solid var(--border-iron);
 }
 
 .drawer-tab {
   flex: 1;
-  height: 36px;
+  height: 38px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--dd-muted);
   font-size: 13px;
@@ -1281,18 +1491,19 @@ body {
 }
 
 .drawer-tab.active {
-  background: rgba(34, 28, 19, 0.9);
+  background: rgba(36, 29, 19, 0.92);
   border-color: var(--border-gold);
   color: var(--dd-gold-bright);
 }
 
 .drawer-close-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 6px;
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
   border: 1px solid var(--border-iron);
   background: var(--bg-card);
   color: var(--dd-neutral);
+  font-size: 15px;
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -1362,10 +1573,31 @@ body {
   background: var(--bg-card-elev);
 }
 
-.target-row img {
-  width: 24px;
-  height: 24px;
+.target-row-icon {
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
+  object-fit: contain;
+}
+
+/* Proper 1:2 vertical framing for 72x144 supply icons inside target rows */
+.target-supply-thumb {
+  width: 26px;
+  height: 42px;
+  padding: 1px;
+  border-radius: 4px;
+  border: 1px solid var(--border-iron);
+  background: #080808;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.target-supply-thumb img {
+  width: 100%;
+  height: 100%;
   object-fit: contain;
 }
 
@@ -1401,7 +1633,7 @@ body {
 
 .target-row-arrow {
   color: var(--dd-gold);
-  font-size: 13px;
+  font-size: 12.5px;
   flex-shrink: 0;
 }
 
@@ -1575,7 +1807,7 @@ body {
 }
 
 .stat-bar-val {
-  width: 44px;
+  width: 48px;
   text-align: right;
   color: var(--dd-neutral);
   font-weight: 600;
@@ -1593,7 +1825,7 @@ body {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(5, 5, 6, 0.68);
+  background: rgba(5, 5, 6, 0.62);
   backdrop-filter: blur(4px);
 }
 
@@ -1845,13 +2077,22 @@ body {
   .bottom-dock,
   .drawer-backdrop,
   .drawer-handle,
-  .drawer-close-btn {
+  .drawer-close-btn,
+  .sheet-grip {
     display: none !important;
+  }
+
+  .plan-bar {
+    left: 16px;
+    right: auto;
+    bottom: 16px;
+    display: flex;
+    gap: 8px;
   }
 
   .map-controls {
     flex-direction: column;
-    bottom: 20px;
+    bottom: 20px !important;
     right: 16px;
     gap: 8px;
   }
@@ -1866,8 +2107,13 @@ body {
     left: 16px;
     right: auto;
     bottom: 16px;
-    width: 405px;
-    max-height: 48vh;
+    width: 410px;
+    max-height: 50vh;
+  }
+
+  .inspect-header,
+  .plan-card-header {
+    padding-top: 9px;
   }
 
   .side-drawer {

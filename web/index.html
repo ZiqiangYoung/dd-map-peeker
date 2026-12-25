@@ -11,23 +11,24 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Subtle atmospheric dungeon backdrop (original loading screen art) -->
+    <!-- Atmospheric dungeon backdrop (original regional loading screen art or gothic SVG fallback) -->
     <div id="bgBackdrop" class="bg-backdrop" aria-hidden="true"></div>
 
     <!-- Main workspace: Map Stage + Desktop Side Panel -->
     <main class="workspace">
-      <section class="map-stage" aria-label="地牢全图">
-        <!-- High-DPI Interactive Darkest Dungeon Map Canvas -->
+      <section id="mapStage" class="map-stage" aria-label="地牢全图">
+        <!-- High-DPI Interactive Darkest Dungeon Map Canvas (alpha-enabled to reveal subtle backdrop) -->
         <canvas id="mapCanvas" class="map-canvas"></canvas>
 
-        <!-- Compact Top HUD Overlay -->
+        <!-- Compact Top HUD Overlay (jitter-free 2-row header + concise tactical alert chips) -->
         <header id="topHud" class="top-hud">
           <div class="hud-row">
             <div class="dungeon-title-group">
               <div class="dungeon-name-line">
                 <h1 id="dungeonName" class="dungeon-name">暗黑地牢</h1>
                 <span id="difficultyBadge" class="meta-pill">连接中</span>
-                <span id="battleBadge" class="battle-pill hidden">⚔ 战斗中</span>
+                <span id="battleBadge" class="battle-pill hidden">⚔ 战斗</span>
+                <button id="rotateBadge" class="rotate-pill hidden" type="button" title="点击切回原版横向方位">↻ 竖向 · ↓东</button>
               </div>
               <div class="quest-subline">
                 <span id="questType">等待存档同步…</span>
@@ -44,28 +45,18 @@
             </div>
           </div>
 
-          <!-- One-Tap Optimal Route Auto-Planning Bar -->
-          <div id="planBar" class="plan-bar hidden" role="toolbar" aria-label="最优路径自动规划">
-            <button id="btnPlanFastest" class="plan-mode-btn fastest" type="button" data-plan-mode="fastest_quest">
-              <span class="plan-mode-ico">⚡</span>
-              <span>最快任务返回</span>
-            </button>
-            <button id="btnPlanProfit" class="plan-mode-btn profit" type="button" data-plan-mode="safe_max_profit">
-              <span class="plan-mode-ico">🛡</span>
-              <span>避战最大利益</span>
-            </button>
+          <!-- Actionable Concise Tactical Alerts (edge-masked horizontal strip) -->
+          <div id="alertStripWrap" class="alert-strip-wrap hidden">
+            <div id="alertStrip" class="alert-strip" role="status"></div>
           </div>
-
-          <!-- Actionable Tactical Alerts (only shown when relevant) -->
-          <div id="alertStrip" class="alert-strip hidden" role="status"></div>
         </header>
 
-        <!-- Right-Edge Thumb-Reachable Map Controls -->
+        <!-- Right-Edge Vertical Map Controls (dynamically positioned above bottom cards) -->
         <div id="mapControls" class="map-controls" aria-label="地图控制">
           <button id="btnCenterParty" class="ctrl-btn" type="button" title="定位队伍" aria-label="定位队伍">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="7" />
-              <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+              <circle cx="12" cy="12" r="2.3" fill="currentColor" />
               <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
             </svg>
           </button>
@@ -74,18 +65,36 @@
               <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
             </svg>
           </button>
-          <button id="btnZoomIn" class="ctrl-btn" type="button" title="放大" aria-label="放大">
+          <button id="btnRotateMap" class="ctrl-btn" type="button" title="竖屏 90° 旋转视图（图标文字保持正向）" aria-label="竖屏90度旋转地图" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="6" y="4" width="12" height="16" rx="2" />
+              <path d="M9 9h6l-2-2M15 15H9l2 2" />
+            </svg>
+          </button>
+          <button id="btnZoomIn" class="ctrl-btn desktop-only-ctrl" type="button" title="放大" aria-label="放大">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M12 5v14M5 12h14" />
             </svg>
           </button>
-          <button id="btnZoomOut" class="ctrl-btn" type="button" title="缩小" aria-label="缩小">
+          <button id="btnZoomOut" class="ctrl-btn desktop-only-ctrl" type="button" title="缩小" aria-label="缩小">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M5 12h14" />
             </svg>
           </button>
           <button id="btnLegend" class="ctrl-btn" type="button" title="图例说明" aria-label="图例说明">
             <span class="ctrl-glyph">?</span>
+          </button>
+        </div>
+
+        <!-- Thumb-Zone One-Tap Optimal Route Auto-Planning Bar -->
+        <div id="planBar" class="plan-bar hidden" role="toolbar" aria-label="最优路径自动规划">
+          <button id="btnPlanFastest" class="plan-mode-btn fastest" type="button" data-plan-mode="fastest_quest">
+            <span class="plan-mode-ico">⚡</span>
+            <span>最快任务返回</span>
+          </button>
+          <button id="btnPlanProfit" class="plan-mode-btn profit" type="button" data-plan-mode="safe_max_profit">
+            <span class="plan-mode-ico">🛡</span>
+            <span>避战最大利益</span>
           </button>
         </div>
 
@@ -105,12 +114,13 @@
           </div>
         </div>
 
-        <!-- Tap-to-Inspect Floating Card (Mobile Bottom Sheet over Map) -->
+        <!-- Tap-to-Inspect Floating Card (Swipeable Mobile Bottom Sheet over Map) -->
         <aside id="inspectCard" class="inspect-card hidden" aria-label="地点详情">
-          <div class="inspect-header">
+          <div id="inspectDragHandle" class="sheet-grip" aria-hidden="true"><span></span></div>
+          <div id="inspectHeader" class="inspect-header">
             <div class="inspect-title-wrap">
               <div id="inspectIcon" class="inspect-icon"></div>
-              <div>
+              <div class="inspect-headings">
                 <div class="inspect-title-row">
                   <h2 id="inspectTitle" class="inspect-title">房间</h2>
                   <span id="inspectStatus" class="status-tag">未探</span>
@@ -118,27 +128,34 @@
                 <div id="inspectSub" class="inspect-sub"></div>
               </div>
             </div>
-            <button id="inspectClose" class="icon-close-btn" type="button" aria-label="关闭详情">✕</button>
+            <div class="inspect-header-actions">
+              <button id="inspectBackToPlan" class="sheet-chip-btn hidden" type="button" title="返回路线规划卡片">↩ 路线</button>
+              <button id="inspectClose" class="icon-close-btn" type="button" aria-label="关闭详情">✕</button>
+            </div>
           </div>
 
           <div id="inspectRoute" class="inspect-route hidden"></div>
           <div id="inspectBody" class="inspect-body"></div>
         </aside>
 
-        <!-- Auto-Planned Optimal Route Card -->
+        <!-- Auto-Planned Optimal Route Card (Supports Minimize-to-Pill & Mode Switching) -->
         <aside id="planCard" class="plan-card hidden" aria-label="最优路径规划详情">
-          <div class="plan-card-header">
-            <div class="plan-card-title-wrap">
-              <span id="planModePill" class="plan-mode-pill fastest">⚡ 最快任务</span>
-              <div class="plan-card-titles">
-                <h2 id="planTitle" class="plan-card-title">最优路径规划</h2>
-                <div id="planSummary" class="plan-card-summary"></div>
-              </div>
+          <div id="planDragHandle" class="sheet-grip" aria-hidden="true"><span></span></div>
+          <div id="planHeader" class="plan-card-header">
+            <div class="plan-mode-switch" role="group" aria-label="切换规划策略">
+              <button id="planSwitchFastest" class="plan-switch-pill fastest" type="button" data-plan-switch="fastest_quest">⚡ 最快</button>
+              <button id="planSwitchProfit" class="plan-switch-pill profit" type="button" data-plan-switch="safe_max_profit">🛡 避战</button>
             </div>
+            <div id="planMinSummary" class="plan-min-summary hidden"></div>
             <div class="plan-card-actions">
-              <button id="planToggleSteps" class="plan-expand-btn" type="button" aria-expanded="false">步骤 ▾</button>
-              <button id="planClose" class="icon-close-btn" type="button" aria-label="关闭路径规划">✕</button>
+              <button id="planToggleSteps" class="plan-action-btn" type="button" aria-expanded="false">步骤 ▾</button>
+              <button id="planMinimize" class="plan-min-btn" type="button" title="收起卡片仅看地图路线" aria-label="收起或展开路线卡片">收起</button>
+              <button id="planClose" class="icon-close-btn" type="button" title="清除规划路线" aria-label="关闭并清除路径规划">✕</button>
             </div>
+          </div>
+          <div id="planSummaryRow" class="plan-summary-row">
+            <div id="planTitle" class="plan-card-title">最优路径规划</div>
+            <div id="planSummary" class="plan-card-summary"></div>
           </div>
           <div id="planMetrics" class="plan-metrics"></div>
           <div id="planBody" class="plan-body hidden"></div>
@@ -151,34 +168,36 @@
               <img src="/assets/map/marker_secret" alt="" width="20" height="20" />
             </span>
             <span class="dock-label">关键点</span>
-            <span id="badgeTargets" class="dock-badge hidden">0</span>
+            <span id="badgeTargets" class="dock-badge accent hidden">0</span>
           </button>
           <button class="dock-btn" data-panel="supplies" type="button">
             <span class="dock-icon">
               <img src="/assets/map/marker_curio" alt="" width="20" height="20" />
             </span>
             <span class="dock-label">补给奇物</span>
-            <span id="badgeSupplies" class="dock-badge hidden">0</span>
+            <span id="badgeSupplies" class="dock-badge subtle hidden">0</span>
           </button>
           <button class="dock-btn" data-panel="party" type="button">
             <span class="dock-icon">
               <img src="/assets/map/indicator" alt="" width="20" height="20" />
             </span>
             <span class="dock-label">队伍存档</span>
-            <span id="badgeParty" class="dock-badge hidden">4</span>
+            <span id="badgeParty" class="dock-badge subtle hidden">4</span>
           </button>
         </nav>
       </section>
 
-      <!-- Responsive Drawer (Slide-Up Sheet on Mobile, Docked Sidebar on Desktop) -->
+      <!-- Responsive Drawer (Swipeable Slide-Up Sheet on Mobile, Docked Sidebar on Desktop) -->
       <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
       <aside id="sideDrawer" class="side-drawer" aria-label="远征情报面板">
-        <div class="drawer-handle" aria-hidden="true"><span></span></div>
-        <div class="drawer-tabs">
-          <button class="drawer-tab active" data-panel="targets" type="button">关键点</button>
-          <button class="drawer-tab" data-panel="supplies" type="button">补给与奇物</button>
-          <button class="drawer-tab" data-panel="party" type="button">队伍与存档</button>
-          <button id="drawerClose" class="drawer-close-btn" type="button" aria-label="收起面板">✕</button>
+        <div id="drawerDragZone" class="drawer-drag-zone">
+          <div class="drawer-handle" aria-hidden="true"><span></span></div>
+          <div class="drawer-tabs">
+            <button class="drawer-tab active" data-panel="targets" type="button">关键点</button>
+            <button class="drawer-tab" data-panel="supplies" type="button">补给与奇物</button>
+            <button class="drawer-tab" data-panel="party" type="button">队伍与存档</button>
+            <button id="drawerClose" class="drawer-close-btn" type="button" aria-label="收起面板">✕</button>
+          </div>
         </div>
 
         <div id="drawerContent" class="drawer-content">
@@ -258,7 +277,7 @@
           </div>
         </div>
         <p class="legend-footnote">
-          轻点地图上任意房间或走廊格点，即可透视预计敌方阵容、奇物交互建议与背包补给匹配，或在「关键点」中一览全图剩余战斗组成；点击顶部「最快任务返回 / 避战最大利益」可自动规划全局最优路线，支持走廊中途后退折返（地图上以并行折返虚线与 ↩ 徽标标注）。
+          轻点任意房间或走廊格可透视敌方阵容与补给匹配；双击空白区域可快速放大/复原；点击右侧旋转按钮可将横向地牢旋转 90° 铺满竖屏（所有图标与房间编号 A/B/C 保持正向可读）；底部可一键规划「最快任务返回 / 避战最大利益」并支持「收起」卡片仅看路线。
         </p>
       </div>
     </div>

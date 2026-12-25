@@ -68,6 +68,8 @@ pub struct HeroInfo {
     /// Skin colour palette index (`0..=3` -> `A..=D`).
     pub colour_variation: u8,
     pub hp: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hp: Option<f32>,
     pub stress: Option<f32>,
 }
 
@@ -453,5 +455,9 @@ pub enum AlertSeverity {
 pub struct TacticalAlert {
     pub severity: AlertSeverity,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_message: Option<String>,
     pub target_area: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tile_key: Option<String>,
 }

@@ -423,6 +423,13 @@ fn load_party_info(
         let hp = actor
             .and_then(|a| a.get("current_hp"))
             .and_then(DsonValue::as_f32);
+        let armour_rank = hd
+            .get("armour_rank")
+            .or_else(|| hd.get("armor_rank"))
+            .and_then(DsonValue::as_i32)
+            .unwrap_or(0)
+            .clamp(0, 4) as usize;
+        let max_hp = estimate_hero_max_hp(&class_id, armour_rank, hp);
         let colour_variation = actor
             .and_then(|a| a.get("colour_variation"))
             .and_then(DsonValue::as_i32)
@@ -437,10 +444,45 @@ fn load_party_info(
             class_id,
             colour_variation,
             hp,
+            max_hp,
             stress,
         });
     }
     party
+}
+
+fn estimate_hero_max_hp(
+    class_id: &str,
+    armour_rank: usize,
+    current_hp: Option<f32>,
+) -> Option<f32> {
+    let table: Option<[f32; 5]> = match class_id {
+        "abomination" => Some([26.0, 31.0, 36.0, 41.0, 46.0]),
+        "antiquarian" => Some([17.0, 20.0, 23.0, 26.0, 29.0]),
+        "arbalest" | "musketeer" => Some([27.0, 32.0, 37.0, 42.0, 47.0]),
+        "bounty_hunter" => Some([25.0, 30.0, 35.0, 40.0, 45.0]),
+        "crusader" => Some([33.0, 40.0, 47.0, 54.0, 61.0]),
+        "flagellant" => Some([22.0, 26.0, 30.0, 34.0, 38.0]),
+        "grave_robber" => Some([20.0, 24.0, 28.0, 32.0, 36.0]),
+        "hellion" => Some([26.0, 31.0, 36.0, 41.0, 46.0]),
+        "highwayman" => Some([23.0, 28.0, 33.0, 38.0, 43.0]),
+        "houndmaster" => Some([21.0, 25.0, 29.0, 33.0, 37.0]),
+        "jester" => Some([19.0, 23.0, 27.0, 31.0, 35.0]),
+        "leper" => Some([35.0, 42.0, 49.0, 56.0, 63.0]),
+        "man_at_arms" => Some([31.0, 37.0, 43.0, 49.0, 55.0]),
+        "occultist" => Some([19.0, 23.0, 27.0, 31.0, 35.0]),
+        "plague_doctor" => Some([22.0, 26.0, 30.0, 34.0, 38.0]),
+        "shieldbreaker" => Some([20.0, 24.0, 28.0, 32.0, 36.0]),
+        "vestal" => Some([24.0, 29.0, 34.0, 39.0, 44.0]),
+        _ => None,
+    };
+    let rank = armour_rank.min(4);
+    match (table, current_hp) {
+        (Some(t), Some(cur)) => Some(t[rank].max(cur.ceil())),
+        (Some(t), None) => Some(t[rank]),
+        (None, Some(cur)) => Some(cur.ceil().max(30.0)),
+        (None, None) => None,
+    }
 }
 
 fn extract_inventory(
@@ -932,25 +974,38 @@ pub fn recompute_stats_and_alerts_with_loc(
 
     let shovels = snap.supply_count("shovel");
     if stats.obstacles > 0 && (shovels as usize) < stats.obstacles {
+        let first_obs = stats.obstacles_list.first();
         alerts.push(TacticalAlert {
             severity: AlertSeverity::Critical,
             message: format!(
                 "{shovel_label}短缺！图上还有 {} 处障碍物，背包仅剩 {} 把{shovel_label}",
                 stats.obstacles, shovels
             ),
-            target_area: stats.obstacles_list.first().map(|o| o.area_id.clone()),
+            short_message: Some(format!(
+                "{shovel_label}短缺 ({shovels}/{})",
+                stats.obstacles
+            )),
+            target_area: first_obs.map(|o| o.area_id.clone()),
+            target_tile_key: first_obs.and_then(|o| o.tile_key.clone()),
         });
     }
 
     let keys = snap.supply_count("skeleton_key");
     if !stats.secret_locations.is_empty() {
+        let secret_ref = stats
+            .secret_locations
+            .iter()
+            .find(|o| !o.area_id.starts_with("sec"))
+            .or_else(|| stats.secret_locations.first());
         if keys <= 0 {
             alerts.push(TacticalAlert {
                 severity: AlertSeverity::Warning,
                 message: format!(
                     "本图存在隐藏房间，但背包缺少{key_label}（开箱将错失珍稀宝石）"
                 ),
-                target_area: stats.secret_locations.first().map(|o| o.area_id.clone()),
+                short_message: Some(format!("有隐藏房 · 缺{key_label}")),
+                target_area: secret_ref.map(|o| o.area_id.clone()),
+                target_tile_key: secret_ref.and_then(|o| o.tile_key.clone()),
             });
         } else {
             alerts.push(TacticalAlert {
@@ -959,7 +1014,9 @@ pub fn recompute_stats_and_alerts_with_loc(
                     "已定位隐藏房间，背包备有 {} 把{key_label}，请预留 1 把！",
                     keys
                 ),
-                target_area: stats.secret_locations.first().map(|o| o.area_id.clone()),
+                short_message: Some(format!("隐藏房 ({key_label}×{keys})")),
+                target_area: secret_ref.map(|o| o.area_id.clone()),
+                target_tile_key: secret_ref.and_then(|o| o.tile_key.clone()),
             });
         }
     }
@@ -967,25 +1024,36 @@ pub fn recompute_stats_and_alerts_with_loc(
     let food = snap.supply_count("food");
     let needed_food = stats.hunger_checks * 4;
     if stats.hunger_checks > 0 && (food as usize) < needed_food {
+        let first_hunger = stats.hunger_list.first();
         alerts.push(TacticalAlert {
             severity: AlertSeverity::Warning,
             message: format!(
                 "{food_label}预警！图上仍有 {} 处饥饿检定(约需 {} 份{food_label})，当前剩余 {} 份",
                 stats.hunger_checks, needed_food, food
             ),
-            target_area: stats.hunger_list.first().map(|o| o.area_id.clone()),
+            short_message: Some(format!(
+                "{food_label}偏少 (剩{food}/需{needed_food})"
+            )),
+            target_area: first_hunger.map(|o| o.area_id.clone()),
+            target_tile_key: first_hunger.and_then(|o| o.tile_key.clone()),
         });
     }
 
     if !stats.danger_curios.is_empty() {
         let example = loc.curio_name("shamblers_altar");
+        let first_danger = stats.danger_curios.first();
         alerts.push(TacticalAlert {
             severity: AlertSeverity::Warning,
             message: format!(
                 "发现 {} 处高危奇物（如{example}），互动前请核对！",
                 stats.danger_curios.len()
             ),
-            target_area: stats.danger_curios.first().map(|o| o.area_id.clone()),
+            short_message: Some(format!(
+                "高危奇物 ×{} ({example})",
+                stats.danger_curios.len()
+            )),
+            target_area: first_danger.map(|o| o.area_id.clone()),
+            target_tile_key: first_danger.and_then(|o| o.tile_key.clone()),
         });
     }
 

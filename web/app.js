@@ -6,6 +6,7 @@
   const ROOM_SIZE = 64;
   const INDICATOR_W = 51;
   const INDICATOR_H = 48;
+  const ROTATE_STORAGE_KEY = "dd_map_peeker_rotated_v1";
 
   const MAP_SPRITE_NAMES = [
     "hall_clear",
@@ -78,6 +79,19 @@
     secret_entrance: "隐藏房间入口",
   };
 
+  function detectInitialRotationPreference() {
+    try {
+      const saved = localStorage.getItem(ROTATE_STORAGE_KEY);
+      if (saved === "1") return true;
+      if (saved === "0") return false;
+    } catch {
+      // Ignore storage restrictions
+    }
+    // On tall portrait smartphones (e.g. 20:9 3200x1440), default to 90° portrait map rotation
+    // so horizontal dungeons fill the tall viewport cleanly while keeping all icons upright.
+    return window.innerWidth < 720 && window.innerHeight > window.innerWidth * 1.25;
+  }
+
   // =========================================================================
   // Application State
   // =========================================================================
@@ -89,7 +103,10 @@
     sprites: new Map(),
     spritesLoaded: 0,
 
-    // Camera (world pixel coordinates -> screen CSS pixels)
+    // Portrait 90° CW grid rotation (keeps all sprites, badges, and text upright)
+    mapRotated: detectInitialRotationPreference(),
+
+    // Camera (projected world pixel coordinates -> screen CSS pixels)
     cam: {
       x: 0,
       y: 0,
@@ -109,7 +126,7 @@
       initialized: false,
     },
 
-    // Selection & route
+    // Selection & point-to-point route
     selectedAreaId: null,
     selectedTileIndex: 0,
     activeRoute: null,
@@ -118,6 +135,7 @@
     autoPlanMode: null, // "fastest_quest" | "safe_max_profit" | null
     autoPlan: null,
     planExpanded: false,
+    planMinimized: false,
     planFetchSeq: 0,
 
     // Active drawer panel on mobile / desktop
@@ -128,10 +146,16 @@
     pointers: new Map(),
     dragStart: null,
     dragMoved: false,
-    pinchStartDist: 0,
+    pinchStartDist: 1,
     pinchStartScale: 1,
-    pinchCenter: null,
+    pinchAnchorWorld: { x: 0, y: 0 },
     lastTapTime: 0,
+    lastTapX: 0,
+    lastTapY: 0,
+
+    // Power-aware frame scheduler
+    needsImmediateDraw: true,
+    lastDrawMs: 0,
   };
 
   // =========================================================================
@@ -140,26 +164,32 @@
 
   const el = {
     bgBackdrop: document.getElementById("bgBackdrop"),
+    mapStage: document.getElementById("mapStage"),
     canvas: document.getElementById("mapCanvas"),
     topHud: document.getElementById("topHud"),
     dungeonName: document.getElementById("dungeonName"),
     difficultyBadge: document.getElementById("difficultyBadge"),
     battleBadge: document.getElementById("battleBadge"),
+    rotateBadge: document.getElementById("rotateBadge"),
     questType: document.getElementById("questType"),
     roomProgress: document.getElementById("roomProgress"),
     sourceBtn: document.getElementById("sourceBtn"),
     syncDot: document.getElementById("syncDot"),
     sourceLabel: document.getElementById("sourceLabel"),
-    planBar: document.getElementById("planBar"),
-    btnPlanFastest: document.getElementById("btnPlanFastest"),
-    btnPlanProfit: document.getElementById("btnPlanProfit"),
+    alertStripWrap: document.getElementById("alertStripWrap"),
     alertStrip: document.getElementById("alertStrip"),
 
+    mapControls: document.getElementById("mapControls"),
     btnCenterParty: document.getElementById("btnCenterParty"),
     btnFitMap: document.getElementById("btnFitMap"),
+    btnRotateMap: document.getElementById("btnRotateMap"),
     btnZoomIn: document.getElementById("btnZoomIn"),
     btnZoomOut: document.getElementById("btnZoomOut"),
     btnLegend: document.getElementById("btnLegend"),
+
+    planBar: document.getElementById("planBar"),
+    btnPlanFastest: document.getElementById("btnPlanFastest"),
+    btnPlanProfit: document.getElementById("btnPlanProfit"),
 
     standbyOverlay: document.getElementById("standbyOverlay"),
     standbyTitle: document.getElementById("standbyTitle"),
@@ -169,21 +199,30 @@
     standbyRefreshBtn: document.getElementById("standbyRefreshBtn"),
 
     inspectCard: document.getElementById("inspectCard"),
+    inspectDragHandle: document.getElementById("inspectDragHandle"),
+    inspectHeader: document.getElementById("inspectHeader"),
     inspectIcon: document.getElementById("inspectIcon"),
     inspectTitle: document.getElementById("inspectTitle"),
     inspectStatus: document.getElementById("inspectStatus"),
     inspectSub: document.getElementById("inspectSub"),
+    inspectBackToPlan: document.getElementById("inspectBackToPlan"),
     inspectRoute: document.getElementById("inspectRoute"),
     inspectBody: document.getElementById("inspectBody"),
     inspectClose: document.getElementById("inspectClose"),
 
     planCard: document.getElementById("planCard"),
-    planModePill: document.getElementById("planModePill"),
+    planDragHandle: document.getElementById("planDragHandle"),
+    planHeader: document.getElementById("planHeader"),
+    planSwitchFastest: document.getElementById("planSwitchFastest"),
+    planSwitchProfit: document.getElementById("planSwitchProfit"),
+    planMinSummary: document.getElementById("planMinSummary"),
+    planSummaryRow: document.getElementById("planSummaryRow"),
     planTitle: document.getElementById("planTitle"),
     planSummary: document.getElementById("planSummary"),
     planMetrics: document.getElementById("planMetrics"),
     planBody: document.getElementById("planBody"),
     planToggleSteps: document.getElementById("planToggleSteps"),
+    planMinimize: document.getElementById("planMinimize"),
     planClose: document.getElementById("planClose"),
 
     bottomDock: document.getElementById("bottomDock"),
@@ -193,6 +232,7 @@
 
     drawerBackdrop: document.getElementById("drawerBackdrop"),
     sideDrawer: document.getElementById("sideDrawer"),
+    drawerDragZone: document.getElementById("drawerDragZone"),
     drawerClose: document.getElementById("drawerClose"),
     panelTargets: document.getElementById("panelTargets"),
     panelSupplies: document.getElementById("panelSupplies"),
@@ -205,7 +245,12 @@
     sourceList: document.getElementById("sourceList"),
   };
 
-  const ctx = el.canvas.getContext("2d", { alpha: false });
+  // Alpha-enabled 2D context so the atmospheric dungeon artwork in #bgBackdrop shines through
+  const ctx = el.canvas.getContext("2d", { alpha: true });
+
+  function wakeRenderer() {
+    state.needsImmediateDraw = true;
+  }
 
   // =========================================================================
   // Preload Original Game Sprites
@@ -218,13 +263,14 @@
       img.onload = () => {
         state.sprites.set(name, img);
         state.spritesLoaded += 1;
+        wakeRenderer();
       };
       img.src = `/assets/map/${name}`;
     }
   }
 
   // =========================================================================
-  // Helpers
+  // Helpers & Projected Grid Coordinates
   // =========================================================================
 
   function escapeHtml(str) {
@@ -235,10 +281,38 @@
       .replace(/"/g, "&quot;");
   }
 
-  function tileWorldCenter(tile) {
+  /**
+   * Project normalized dungeon grid coordinates (mx, my) into world pixel space.
+   * When `state.mapRotated` is true, applies an exact rigid 90° clockwise rotation:
+   *   East (+mx) -> Down (+y), North (-my) -> Right (+x), South (+my) -> Left (-x),
+   * preserving turn chirality while keeping all room/corridor icons & labels upright.
+   */
+  function gridToWorld(mx, my) {
+    if (state.mapRotated) {
+      const maxMy =
+        state.snapshot && state.snapshot.map && Number.isFinite(state.snapshot.map.bounds_h)
+          ? state.snapshot.map.bounds_h
+          : 14;
+      return {
+        x: (maxMy - my) * TILE_SIZE,
+        y: mx * TILE_SIZE,
+      };
+    }
     return {
-      x: tile.mx * TILE_SIZE,
-      y: tile.my * TILE_SIZE,
+      x: mx * TILE_SIZE,
+      y: my * TILE_SIZE,
+    };
+  }
+
+  function tileWorldCenter(tile) {
+    return gridToWorld(tile.mx, tile.my);
+  }
+
+  function worldToScreen(wx, wy) {
+    const rect = el.canvas.getBoundingClientRect();
+    return {
+      x: (wx - state.cam.x) * state.cam.scale + rect.width / 2,
+      y: (wy - state.cam.y) * state.cam.scale + rect.height / 2,
     };
   }
 
@@ -246,7 +320,7 @@
     if (!area) return "";
     if (area.is_secret) return "隐藏房间";
     if (area.kind === "room") {
-      const badge = area.id.length >= 4 ? area.id[3].toUpperCase() : area.id;
+      const badge = shortRoomId(area.id);
       return area.is_entrance ? `入口房间 ${badge}` : `房间 ${badge}`;
     }
     if (area.endpoints && area.endpoints.length === 2) {
@@ -259,8 +333,8 @@
 
   function shortRoomId(id) {
     if (!id) return "?";
-    if (id.startsWith("sec")) return "隐藏房";
-    return id.length >= 4 ? id[3].toUpperCase() : id;
+    if (id.startsWith("sec")) return "★";
+    return id.length >= 4 ? id[3].toUpperCase() : id.toUpperCase();
   }
 
   function isQuestRoom(area) {
@@ -390,6 +464,28 @@
     }
   }
 
+  function resolveCorridorSemanticStroke(tile) {
+    if (tile.curio && tile.curio.is_quest) return "rgba(255, 222, 102, 0.92)";
+    if (tile.curio && tile.curio.risk === "danger") return "rgba(255, 62, 44, 0.94)";
+    switch (tile.content) {
+      case "battle":
+      case "boss_battle":
+        return "rgba(238, 66, 48, 0.84)";
+      case "secret_entrance":
+        return "rgba(248, 206, 84, 0.94)";
+      case "obstacle":
+        return "rgba(102, 186, 248, 0.88)";
+      case "trap":
+        return "rgba(186, 132, 248, 0.84)";
+      case "hunger_check":
+        return "rgba(176, 216, 82, 0.84)";
+      case "curio":
+        return "rgba(92, 214, 198, 0.72)";
+      default:
+        return tile.curio ? "rgba(92, 214, 198, 0.72)" : null;
+    }
+  }
+
   function supplyStock(supplyId) {
     const snap = state.snapshot;
     if (!snap || !snap.supplies || !supplyId) return 0;
@@ -405,20 +501,116 @@
   }
 
   // =========================================================================
-  // Camera & Coordinate Transforms
+  // Dynamic Layout Occlusion & Camera Insets (Zero Overlap Guarantee)
   // =========================================================================
+
+  function syncBottomSheetVisibility() {
+    const hasSnap = Boolean(state.snapshot);
+    const showInspect = Boolean(hasSnap && state.selectedAreaId);
+    const showPlanCard = Boolean(hasSnap && state.autoPlan && !showInspect);
+
+    el.inspectCard.classList.toggle("hidden", !showInspect);
+    el.planCard.classList.toggle("hidden", !showPlanCard);
+    el.planBar.classList.toggle("hidden", !hasSnap);
+    el.planBar.classList.toggle("suppressed", showInspect || showPlanCard);
+    el.inspectBackToPlan.classList.toggle("hidden", !(showInspect && state.autoPlan));
+
+    syncFloatingControlsAndInsets();
+  }
+
+  function measureBottomOcclusionPx() {
+    const stageRect = el.mapStage.getBoundingClientRect();
+    if (stageRect.height <= 0) return 124;
+
+    const isDesktop = window.innerWidth >= 920;
+    if (isDesktop) return 28;
+
+    let minTop = stageRect.bottom;
+    const candidates = [el.bottomDock];
+    if (!el.inspectCard.classList.contains("hidden")) {
+      candidates.push(el.inspectCard);
+    } else if (!el.planCard.classList.contains("hidden")) {
+      candidates.push(el.planCard);
+    } else if (
+      !el.planBar.classList.contains("hidden") &&
+      !el.planBar.classList.contains("suppressed")
+    ) {
+      candidates.push(el.planBar);
+    }
+
+    for (const node of candidates) {
+      if (!node) continue;
+      const r = node.getBoundingClientRect();
+      if (r.height > 0 && r.top < minTop) {
+        minTop = r.top;
+      }
+    }
+
+    return Math.max(72, Math.round(stageRect.bottom - minTop));
+  }
+
+  function syncFloatingControlsAndInsets() {
+    if (!el.mapStage || !el.mapControls) return;
+    const isDesktop = window.innerWidth >= 920;
+    if (isDesktop) {
+      el.mapControls.style.bottom = "";
+      return;
+    }
+
+    const stageRect = el.mapStage.getBoundingClientRect();
+    const topHudH = el.topHud ? el.topHud.offsetHeight : 82;
+    const controlsH = el.mapControls.offsetHeight || 190;
+    const bottomUsed = measureBottomOcclusionPx();
+
+    const desiredBottom = bottomUsed + 10;
+    const maxBottom = Math.max(82, stageRect.height - topHudH - controlsH - 8);
+    const finalBottom = Math.min(desiredBottom, maxBottom);
+    el.mapControls.style.bottom = `${Math.round(finalBottom)}px`;
+  }
+
+  function syncRotationUi() {
+    if (el.btnRotateMap) {
+      el.btnRotateMap.classList.toggle("active", state.mapRotated);
+      el.btnRotateMap.setAttribute("aria-pressed", String(state.mapRotated));
+    }
+    if (el.rotateBadge) {
+      el.rotateBadge.classList.toggle(
+        "hidden",
+        !(state.mapRotated && state.snapshot)
+      );
+    }
+  }
+
+  function toggleMapRotation() {
+    state.mapRotated = !state.mapRotated;
+    try {
+      localStorage.setItem(ROTATE_STORAGE_KEY, state.mapRotated ? "1" : "0");
+    } catch {
+      // Ignore storage restrictions
+    }
+    state.partyPos.initialized = false;
+    syncRotationUi();
+    fitMapToView(false);
+    if (!el.inspectCard.classList.contains("hidden")) {
+      renderInspectCard();
+    }
+    wakeRenderer();
+  }
 
   function getCanvasViewportInsets() {
     const rect = el.canvas.getBoundingClientRect();
     const isDesktop = window.innerWidth >= 920;
-    const topPad = (el.topHud ? el.topHud.offsetHeight : 96) + 14;
-    const bottomPad = isDesktop ? 24 : 122;
+    const topPad = (el.topHud ? el.topHud.offsetHeight : 82) + 10;
+    const rawBottom = isDesktop ? 28 : measureBottomOcclusionPx() + 10;
+    const bottomPad = isDesktop
+      ? 28
+      : Math.min(Math.round(rect.height * 0.62), rawBottom);
     return {
       width: rect.width,
       height: rect.height,
       topPad,
       bottomPad,
-      sidePad: isDesktop ? 28 : 16,
+      sidePad: isDesktop ? 28 : 10,
     };
   }
 
@@ -428,7 +620,7 @@
     let minY = Infinity;
     let maxY = -Infinity;
     for (const area of Object.values(snap.map.areas)) {
-      const half = area.kind === "room" ? ROOM_SIZE / 2 + 6 : TILE_SIZE / 2 + 4;
+      const half = area.kind === "room" ? ROOM_SIZE / 2 + 8 : TILE_SIZE / 2 + 6;
       for (const tile of area.tiles) {
         const p = tileWorldCenter(tile);
         if (p.x - half < minX) minX = p.x - half;
@@ -443,10 +635,11 @@
     return { minX, maxX, minY, maxY };
   }
 
-  function fitMapToView(immediate = false) {
+  function fitMapToView(immediate = false, smartInitialFocus = false) {
     const snap = state.snapshot;
     if (!snap || !snap.map) return;
 
+    syncFloatingControlsAndInsets();
     const { width, height, topPad, bottomPad, sidePad } = getCanvasViewportInsets();
     if (width <= 0 || height <= 0) return;
 
@@ -456,17 +649,32 @@
     const centerX = (bounds.minX + bounds.maxX) / 2;
     const centerY = (bounds.minY + bounds.maxY) / 2;
 
-    const availW = Math.max(120, width - sidePad * 2);
-    const availH = Math.max(160, height - topPad - bottomPad);
+    // Leave gentle breathing room on the right for the vertical control rail on mobile
+    const isMobile = window.innerWidth < 920;
+    const rightExtra = isMobile ? 44 : 0;
+    const availW = Math.max(120, width - sidePad * 2 - rightExtra);
+    const availH = Math.max(150, height - topPad - bottomPad);
     const fitScale = Math.min(availW / worldW, availH / worldH);
-    const clampedScale = Math.max(0.28, Math.min(2.2, fitScale));
+    let targetScale = Math.max(0.28, Math.min(2.2, fitScale));
+    let targetWorldX = centerX + (rightExtra / 2) / targetScale;
+    let targetWorldY = centerY;
 
-    // Shift camera target slightly so map centers inside the usable area between HUD & dock
+    // If unrotated on a narrow portrait screen and the dungeon is ultra-wide (fitScale < 0.52),
+    // start at a comfortable readable zoom around the party so corridor tiles aren't microscopic.
+    if (smartInitialFocus && isMobile && !state.mapRotated && targetScale < 0.52) {
+      const party = getPartyWorldPos(snap);
+      if (party) {
+        targetScale = 0.72;
+        targetWorldX = party.x;
+        targetWorldY = party.y;
+      }
+    }
+
     const centerOffsetY = (topPad - bottomPad) / 2;
 
-    state.cam.targetScale = clampedScale;
-    state.cam.targetX = centerX;
-    state.cam.targetY = centerY - centerOffsetY / clampedScale;
+    state.cam.targetScale = targetScale;
+    state.cam.targetX = targetWorldX;
+    state.cam.targetY = targetWorldY - centerOffsetY / targetScale;
     state.cam.userMoved = false;
 
     if (immediate || !state.cam.initialized) {
@@ -475,18 +683,21 @@
       state.cam.scale = state.cam.targetScale;
       state.cam.initialized = true;
     }
+    wakeRenderer();
   }
 
   function focusWorldPoint(wx, wy, desiredScale = null) {
+    syncFloatingControlsAndInsets();
     const { topPad, bottomPad } = getCanvasViewportInsets();
     const scale = desiredScale
       ? Math.max(0.4, Math.min(2.8, desiredScale))
-      : Math.max(state.cam.targetScale, 1.05);
+      : Math.max(state.cam.targetScale, 1.08);
     const centerOffsetY = (topPad - bottomPad) / 2;
     state.cam.userMoved = true;
     state.cam.targetScale = scale;
     state.cam.targetX = wx;
     state.cam.targetY = wy - centerOffsetY / scale;
+    wakeRenderer();
   }
 
   function screenToWorld(sx, sy) {
@@ -501,38 +712,82 @@
 
   function resizeCanvas() {
     const rect = el.canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 3.5);
+    // Support full native 1:1 physical pixels on 3200x1440 WQHD+ displays (DPR 3.5 / 3.75 / 4.0)
+    const dpr = Math.min(window.devicePixelRatio || 1, 4.5);
     const targetW = Math.max(1, Math.round(rect.width * dpr));
     const targetH = Math.max(1, Math.round(rect.height * dpr));
     if (el.canvas.width !== targetW || el.canvas.height !== targetH) {
       el.canvas.width = targetW;
       el.canvas.height = targetH;
+      state.needsImmediateDraw = true;
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
   }
 
   // =========================================================================
-  // Authentic Darkest Dungeon Canvas Renderer
+  // Authentic High-DPI Darkest Dungeon Canvas Renderer (Power-Aware)
   // =========================================================================
 
   function renderFrame(nowMs) {
+    if (document.hidden) {
+      requestAnimationFrame(renderFrame);
+      return;
+    }
+
     resizeCanvas();
+
+    const camDx = state.cam.targetX - state.cam.x;
+    const camDy = state.cam.targetY - state.cam.y;
+    const camDs = state.cam.targetScale - state.cam.scale;
+    const camMoving =
+      Math.abs(camDx) > 0.06 ||
+      Math.abs(camDy) > 0.06 ||
+      Math.abs(camDs) > 0.0006;
+
+    const snap = state.snapshot;
+    const partyTarget = snap ? getPartyWorldPos(snap) : null;
+    const partyMoving =
+      partyTarget &&
+      state.partyPos.initialized &&
+      (Math.abs(partyTarget.x - state.partyPos.x) > 0.1 ||
+        Math.abs(partyTarget.y - state.partyPos.y) > 0.1);
+
+    const activeInteraction =
+      state.needsImmediateDraw ||
+      state.pointers.size > 0 ||
+      camMoving ||
+      partyMoving;
+
+    // Throttle passive ambient pulse animations to ~24fps when completely idle to save battery/thermals
+    if (!activeInteraction && nowMs - state.lastDrawMs < 40) {
+      requestAnimationFrame(renderFrame);
+      return;
+    }
+
+    state.needsImmediateDraw = false;
+    state.lastDrawMs = nowMs;
 
     const rect = el.canvas.getBoundingClientRect();
     const viewW = rect.width;
     const viewH = rect.height;
 
     // Smooth camera interpolation
-    const ease = 0.18;
-    state.cam.x += (state.cam.targetX - state.cam.x) * ease;
-    state.cam.y += (state.cam.targetY - state.cam.y) * ease;
-    state.cam.scale += (state.cam.targetScale - state.cam.scale) * ease;
+    const ease = 0.2;
+    if (camMoving) {
+      state.cam.x += camDx * ease;
+      state.cam.y += camDy * ease;
+      state.cam.scale += camDs * ease;
+    } else {
+      state.cam.x = state.cam.targetX;
+      state.cam.y = state.cam.targetY;
+      state.cam.scale = state.cam.targetScale;
+    }
 
-    // Clear with obsidian dungeon background
-    ctx.fillStyle = "#060607";
-    ctx.fillRect(0, 0, viewW, viewH);
+    // Clear transparently so #bgBackdrop regional artwork lends atmospheric depth in outer 20:9 bands
+    ctx.clearRect(0, 0, viewW, viewH);
 
-    const snap = state.snapshot;
     if (!snap || !snap.map) {
       requestAnimationFrame(renderFrame);
       return;
@@ -544,8 +799,9 @@
     ctx.scale(cam.scale, cam.scale);
     ctx.translate(-cam.x, -cam.y);
 
-    // 1. Authentic Darkest Dungeon 24x24 Stone Grid (mirrors panels/panel_map.png)
-    drawDungeonGrid(viewW, viewH, cam);
+    // 0. High-contrast obsidian dungeon stage backing behind the map bounds
+    const bounds = computeExactMapBounds(snap);
+    drawDungeonStagePlate(bounds, cam);
 
     const areas = Object.values(snap.map.areas);
     const corridors = [];
@@ -555,95 +811,115 @@
       else corridors.push(a);
     }
 
-    // 2. Secret passage dashed golden connector beneath tiles
+    // 1. Secret passage dashed golden connector beneath tiles
     drawSecretLinks(corridors, snap.map.areas, nowMs);
 
-    // 3. Corridor tiles (24x24) — drawn BEFORE rooms so doorway tiles tuck seamlessly under 64x64 rooms
+    // 2. Corridor tiles (24x24) — drawn BEFORE rooms so doorway tiles tuck seamlessly under 64x64 rooms
     for (const corr of corridors) {
       for (const tile of corr.tiles) {
-        drawCorridorTile(corr, tile, nowMs);
+        drawCorridorTile(corr, tile, nowMs, cam.scale);
       }
     }
 
-    // 4. Tactical route overlay (Auto-Planned optimal route takes priority over point-to-point)
+    // 3. Tactical route overlay (Auto-Planned optimal route takes priority over point-to-point)
     if (state.autoPlan && state.autoPlan.steps && state.autoPlan.steps.length > 1) {
-      drawAutoPlanOverlay(state.autoPlan, nowMs);
+      drawAutoPlanOverlay(state.autoPlan, nowMs, cam.scale);
     } else if (
       state.activeRoute &&
       ((Array.isArray(state.activeRoute.tiles) && state.activeRoute.tiles.length > 1) ||
         state.activeRoute.areas.length > 1)
     ) {
-      drawRouteOverlay(snap, state.activeRoute, nowMs);
+      drawRouteOverlay(snap, state.activeRoute, nowMs, cam.scale);
     }
 
-    // 5. Room tiles (64x64) — drawn ABOVE corridor doorway tiles just like Darkest Dungeon
+    // 4. Room tiles (64x64) — drawn ABOVE corridor doorway tiles with clear room ID badges (A, B, C...)
     for (const room of rooms) {
-      drawRoomTile(room, snap.dungeon_id, nowMs);
+      drawRoomTile(room, snap.dungeon_id, nowMs, cam.scale);
     }
 
-    // 6. Selected Corridor Tile Bracket (drawn above rooms if a corridor tile is selected)
+    // 5. Selected Corridor Tile Bracket (drawn above rooms if a corridor tile is selected)
     if (state.selectedAreaId) {
       const selArea = snap.map.areas[state.selectedAreaId];
       if (selArea && selArea.kind === "corridor") {
         const selTile = selArea.tiles[state.selectedTileIndex];
         if (selTile) {
           const p = tileWorldCenter(selTile);
-          drawSelectionBrackets(p.x - TILE_SIZE / 2 - 2, p.y - TILE_SIZE / 2 - 2, TILE_SIZE + 4, TILE_SIZE + 4, 6);
+          drawSelectionBrackets(
+            p.x - TILE_SIZE / 2 - 3,
+            p.y - TILE_SIZE / 2 - 3,
+            TILE_SIZE + 6,
+            TILE_SIZE + 6,
+            7,
+            cam.scale
+          );
         }
       }
     }
 
-    // 6.5 Auto-Plan Turnaround & Numbered Waypoint Badges (drawn crisp above rooms)
+    // 6. Auto-Plan Turnaround & Numbered Waypoint Badges (scale-compensated so always readable)
     if (state.autoPlan) {
-      drawAutoPlanMarkers(snap, state.autoPlan, nowMs);
+      drawAutoPlanMarkers(snap, state.autoPlan, nowMs, cam.scale);
     }
 
     // 7. Party Location Indicator (original indicator.png, 51x48, exact panel.map.darkest bounce)
-    const partyTarget = getPartyWorldPos(snap);
     if (partyTarget) {
       if (!state.partyPos.initialized) {
         state.partyPos.x = partyTarget.x;
         state.partyPos.y = partyTarget.y;
         state.partyPos.initialized = true;
       } else {
-        state.partyPos.x += (partyTarget.x - state.partyPos.x) * 0.2;
-        state.partyPos.y += (partyTarget.y - state.partyPos.y) * 0.2;
+        state.partyPos.x += (partyTarget.x - state.partyPos.x) * 0.24;
+        state.partyPos.y += (partyTarget.y - state.partyPos.y) * 0.24;
       }
       drawPartyIndicator(state.partyPos.x, state.partyPos.y, nowMs);
     }
 
     ctx.restore();
 
-    // Subtle dark vignette framing the viewport edges
-    drawViewportVignette(viewW, viewH);
-
     requestAnimationFrame(renderFrame);
   }
 
-  function drawDungeonGrid(viewW, viewH, cam) {
-    const halfW = viewW / (2 * cam.scale);
-    const halfH = viewH / (2 * cam.scale);
-    const minX = Math.floor((cam.x - halfW) / TILE_SIZE) * TILE_SIZE - TILE_SIZE;
-    const maxX = Math.ceil((cam.x + halfW) / TILE_SIZE) * TILE_SIZE + TILE_SIZE;
-    const minY = Math.floor((cam.y - halfH) / TILE_SIZE) * TILE_SIZE - TILE_SIZE;
-    const maxY = Math.ceil((cam.y + halfH) / TILE_SIZE) * TILE_SIZE + TILE_SIZE;
+  function drawDungeonStagePlate(bounds, cam) {
+    const pad = 34;
+    const x = Math.floor((bounds.minX - pad) / TILE_SIZE) * TILE_SIZE;
+    const y = Math.floor((bounds.minY - pad) / TILE_SIZE) * TILE_SIZE;
+    const maxX = Math.ceil((bounds.maxX + pad) / TILE_SIZE) * TILE_SIZE;
+    const maxY = Math.ceil((bounds.maxY + pad) / TILE_SIZE) * TILE_SIZE;
+    const w = maxX - x;
+    const h = maxY - y;
 
+    // Deep obsidian stage plate guaranteeing high contrast for dark corridor tiles over #bgBackdrop
+    ctx.save();
     ctx.beginPath();
-    ctx.strokeStyle = "rgba(180, 172, 152, 0.055)";
-    ctx.lineWidth = Math.max(0.75, 1 / cam.scale);
-    for (let x = minX; x <= maxX; x += TILE_SIZE) {
-      ctx.moveTo(x - TILE_SIZE / 2, minY);
-      ctx.lineTo(x - TILE_SIZE / 2, maxY);
+    if (typeof ctx.roundRect === "function") {
+      ctx.roundRect(x, y, w, h, 18);
+    } else {
+      ctx.rect(x, y, w, h);
     }
-    for (let y = minY; y <= maxY; y += TILE_SIZE) {
-      ctx.moveTo(minX, y - TILE_SIZE / 2);
-      ctx.lineTo(maxX, y - TILE_SIZE / 2);
+    ctx.fillStyle = "rgba(6, 6, 7, 0.82)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(200, 180, 110, 0.12)";
+    ctx.lineWidth = Math.max(1, 1.2 / cam.scale);
+    ctx.stroke();
+
+    // Subtle 24x24 stone grid strictly inside the dungeon stage plate
+    ctx.beginPath();
+    ctx.strokeStyle = "rgba(186, 178, 158, 0.055)";
+    ctx.lineWidth = Math.max(0.6, 0.9 / cam.scale);
+    for (let gx = x + TILE_SIZE; gx < maxX; gx += TILE_SIZE) {
+      ctx.moveTo(gx - TILE_SIZE / 2, y);
+      ctx.lineTo(gx - TILE_SIZE / 2, maxY);
+    }
+    for (let gy = y + TILE_SIZE; gy < maxY; gy += TILE_SIZE) {
+      ctx.moveTo(x, gy - TILE_SIZE / 2);
+      ctx.lineTo(maxX, gy - TILE_SIZE / 2);
     }
     ctx.stroke();
+    ctx.restore();
   }
 
   function drawSecretLinks(corridors, areasMap, nowMs) {
-    const pulse = 0.55 + 0.35 * Math.sin(nowMs * 0.003);
+    const pulse = 0.58 + 0.34 * Math.sin(nowMs * 0.003);
     for (const corr of corridors) {
       for (const tile of corr.tiles) {
         if (tile.content === "secret_entrance" && tile.door_to && areasMap[tile.door_to]) {
@@ -656,8 +932,8 @@
           ctx.beginPath();
           ctx.setLineDash([5, 5]);
           ctx.lineDashOffset = -(nowMs * 0.015);
-          ctx.strokeStyle = `rgba(245, 200, 75, ${pulse.toFixed(3)})`;
-          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = `rgba(248, 204, 80, ${pulse.toFixed(3)})`;
+          ctx.lineWidth = 2.4;
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
           ctx.stroke();
@@ -667,13 +943,11 @@
     }
   }
 
-  function drawCorridorTile(corr, tile, nowMs) {
+  function drawCorridorTile(corr, tile, nowMs, camScale) {
     const p = tileWorldCenter(tile);
     const x = p.x - TILE_SIZE / 2;
     const y = p.y - TILE_SIZE / 2;
 
-    // Base hallway tile: exact in-game full-reveal look
-    // Visited -> hall_clear; Unvisited/Scouted -> hall_dim (strictly per-tile so entering 1 tile doesn't light the whole corridor)
     const isVisited = tile.knowledge === "visited";
     const baseName = isVisited ? "hall_clear" : "hall_dim";
     const baseImg = state.sprites.get(baseName);
@@ -684,7 +958,6 @@
       ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
     }
 
-    // Event marker (24x24 original sprite)
     const markerName = resolveCorridorMarker(tile);
     if (markerName) {
       const markerImg = state.sprites.get(markerName);
@@ -693,26 +966,36 @@
       }
     }
 
-    // Highlight quest curio inside corridor with golden pulse & star pip
+    // Highlight quest / danger curios with animated aura, and give notable corridor events
+    // a crisp semantic color rim when zoomed out so small tiles remain distinguishable at a glance.
     if (tile.curio && tile.curio.is_quest) {
       const glow = 0.65 + 0.35 * Math.sin(nowMs * 0.0045);
       ctx.save();
       ctx.strokeStyle = `rgba(255, 224, 112, ${glow.toFixed(3)})`;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x + 1, y + 1, TILE_SIZE - 2, TILE_SIZE - 2);
-      drawQuestStar(x + TILE_SIZE - 4, y + 4, 5.5);
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(x + 0.8, y + 0.8, TILE_SIZE - 1.6, TILE_SIZE - 1.6);
+      drawQuestStar(x + TILE_SIZE - 4, y + 4, 5.8);
       ctx.restore();
     } else if (tile.curio && tile.curio.risk === "danger") {
       const glow = 0.6 + 0.4 * Math.sin(nowMs * 0.006);
       ctx.save();
       ctx.strokeStyle = `rgba(255, 58, 42, ${glow.toFixed(3)})`;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x + 1, y + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(x + 0.8, y + 0.8, TILE_SIZE - 1.6, TILE_SIZE - 1.6);
       ctx.restore();
+    } else if (camScale < 0.9) {
+      const rim = resolveCorridorSemanticStroke(tile);
+      if (rim) {
+        ctx.save();
+        ctx.strokeStyle = rim;
+        ctx.lineWidth = Math.min(2.2, 1.35 / Math.max(0.45, camScale));
+        ctx.strokeRect(x + 0.8, y + 0.8, TILE_SIZE - 1.6, TILE_SIZE - 1.6);
+        ctx.restore();
+      }
     }
   }
 
-  function drawRoomTile(room, dungeonId, nowMs) {
+  function drawRoomTile(room, dungeonId, nowMs, camScale) {
     const tile = room.tiles[0];
     if (!tile) return;
     const p = tileWorldCenter(tile);
@@ -722,11 +1005,9 @@
     const spec = resolveRoomSprites(room, dungeonId);
     const visited = room.knowledge === "visited";
 
-    // Crisp drop shadow separating room from underlying corridor doorways
-    ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.88)";
-    ctx.shadowBlur = 10;
-    ctx.shadowOffsetY = 2;
+    // Fast crisp dark separation plate (replaces expensive per-room Gaussian shadowBlur)
+    ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
+    ctx.fillRect(x - 2, y - 1, ROOM_SIZE + 4, ROOM_SIZE + 5);
 
     const baseImg = state.sprites.get(spec.base);
     if (baseImg) {
@@ -735,27 +1016,8 @@
       ctx.fillStyle = "#2b2a27";
       ctx.fillRect(x, y, ROOM_SIZE, ROOM_SIZE);
     }
-    ctx.restore();
 
-    // Combined rooms (Battle + Treasure / Battle + Curio): draw crisp uncropped inset icon in bottom-right
-    if (spec.inset) {
-      const insetImg = state.sprites.get(spec.inset);
-      if (insetImg) {
-        const size = 28;
-        const ix = x + ROOM_SIZE - size - 4;
-        const iy = y + ROOM_SIZE - size - 4;
-        ctx.save();
-        ctx.fillStyle = "#050505";
-        ctx.fillRect(ix - 2, iy - 2, size + 4, size + 4);
-        ctx.drawImage(insetImg, ix, iy, size, size);
-        ctx.strokeStyle = spec.questBadge ? "#f5cf64" : "#8b8473";
-        ctx.lineWidth = 1.4;
-        ctx.strokeRect(ix - 1, iy - 1, size + 2, size + 2);
-        ctx.restore();
-      }
-    }
-
-    // Authentic Darkest Dungeon visited room overlay (marker_room_visited.png: golden border + checkmark)
+    // Authentic visited room overlay (marker_room_visited.png: golden border + checkmark)
     if (visited) {
       const visitedImg = state.sprites.get("marker_room_visited");
       if (visitedImg) {
@@ -763,28 +1025,46 @@
       }
     }
 
-    // Secret room golden frame + original secret star emblem
+    // Dedicated Bottom-Right Corner: compact 22x22 secondary inset icon for combined rooms
+    if (spec.inset) {
+      const insetImg = state.sprites.get(spec.inset);
+      if (insetImg) {
+        const size = 22;
+        const ix = x + ROOM_SIZE - size - 3;
+        const iy = y + ROOM_SIZE - size - 3;
+        ctx.save();
+        ctx.fillStyle = "rgba(5, 5, 6, 0.94)";
+        ctx.fillRect(ix - 2, iy - 2, size + 4, size + 4);
+        ctx.drawImage(insetImg, ix, iy, size, size);
+        ctx.strokeStyle = spec.questBadge ? "#f5cf64" : "#9c937e";
+        ctx.lineWidth = 1.3;
+        ctx.strokeRect(ix - 1, iy - 1, size + 2, size + 2);
+        ctx.restore();
+      }
+    }
+
+    // Dedicated Top-Right Corner: Secret emblem or Quest Star
     if (spec.secretBadge) {
       const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.0035);
       ctx.save();
       ctx.strokeStyle = `rgba(248, 206, 84, ${pulse.toFixed(3)})`;
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.4;
       ctx.strokeRect(x - 1, y - 1, ROOM_SIZE + 2, ROOM_SIZE + 2);
       const starImg = state.sprites.get("marker_secret");
       if (starImg) {
-        ctx.drawImage(starImg, x + ROOM_SIZE - 20, y - 6, 24, 24);
+        ctx.drawImage(starImg, x + ROOM_SIZE - 19, y - 5, 22, 22);
       }
       ctx.restore();
     }
 
-    // Quest objective room golden halo + crisp star crest
-    if (spec.questBadge || isQuestRoom(room)) {
+    const questRoom = Boolean(spec.questBadge || isQuestRoom(room));
+    if (questRoom) {
       const pulse = 0.6 + 0.4 * Math.sin(nowMs * 0.0045);
       ctx.save();
       ctx.strokeStyle = `rgba(255, 220, 102, ${pulse.toFixed(3)})`;
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.5;
       ctx.strokeRect(x - 2, y - 2, ROOM_SIZE + 4, ROOM_SIZE + 4);
-      drawQuestStar(x + ROOM_SIZE - 4, y + 4, 9);
+      drawQuestStar(x + ROOM_SIZE - 3, y + 3, 8.5);
       ctx.restore();
     } else if (isDangerArea(room)) {
       const pulse = 0.55 + 0.45 * Math.sin(nowMs * 0.006);
@@ -795,72 +1075,111 @@
       ctx.restore();
     }
 
+    // Dedicated Bottom-Left Corner: Scale-compensated Room ID tag (A, B, C... / ★)
+    drawRoomIdTag(room, x, y, visited, questRoom, camScale);
+
     // Selected room corner brackets
     if (state.selectedAreaId === room.id) {
-      drawSelectionBrackets(x - 5, y - 5, ROOM_SIZE + 10, ROOM_SIZE + 10, 13);
+      drawSelectionBrackets(x - 5, y - 5, ROOM_SIZE + 10, ROOM_SIZE + 10, 13, camScale);
     }
   }
 
-  function drawRouteOverlay(snap, route, nowMs) {
+  function drawRoomIdTag(room, roomX, roomY, visited, isQuest, camScale) {
+    const label = shortRoomId(room.id);
+    const s = Math.max(0.95, Math.min(1.65, 0.82 / Math.max(0.32, camScale)));
+    const tagH = 15 * s;
+    const tagW = Math.max(15 * s, (label.length > 1 ? 20 : 16) * s);
+    const bx = roomX + 2;
+    const by = roomY + ROOM_SIZE - tagH - 2;
+
+    ctx.save();
+    ctx.fillStyle = room.is_entrance
+      ? "rgba(24, 44, 22, 0.92)"
+      : room.is_secret
+        ? "rgba(56, 40, 10, 0.94)"
+        : "rgba(8, 7, 6, 0.88)";
+    ctx.fillRect(bx, by, tagW, tagH);
+
+    ctx.strokeStyle = room.is_entrance
+      ? "rgba(134, 198, 92, 0.82)"
+      : isQuest || room.is_secret
+        ? "rgba(245, 204, 88, 0.85)"
+        : visited
+          ? "rgba(200, 180, 110, 0.62)"
+          : "rgba(130, 122, 106, 0.52)";
+    ctx.lineWidth = Math.max(1, 1.1 * s);
+    ctx.strokeRect(bx, by, tagW, tagH);
+
+    ctx.fillStyle = room.is_entrance
+      ? "#c9f2a8"
+      : isQuest || room.is_secret
+        ? "#ffe694"
+        : visited
+          ? "#ebd694"
+          : "#ede7d8";
+    ctx.font = `700 ${(10.5 * s).toFixed(1)}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, bx + tagW / 2, by + tagH / 2 + 0.4 * s);
+    ctx.restore();
+  }
+
+  function drawRouteOverlay(snap, route, nowMs, camScale) {
     const pts = buildRoutePolyline(snap, route);
     if (pts.length < 2) return;
 
+    const strokeScale = Math.max(0.95, Math.min(1.55, 0.85 / Math.max(0.32, camScale)));
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Dark ink under-stroke for crisp legibility over all markers
     ctx.beginPath();
     ctx.moveTo(pts[0].x, pts[0].y);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
-    ctx.lineWidth = 7;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.82)";
+    ctx.lineWidth = 7 * strokeScale;
     ctx.stroke();
 
-    // Warm glowing gold tactical path
     ctx.beginPath();
     ctx.moveTo(pts[0].x, pts[0].y);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.strokeStyle = "rgba(248, 206, 92, 0.9)";
-    ctx.lineWidth = 3.2;
-    ctx.setLineDash([8, 6]);
+    ctx.strokeStyle = "rgba(248, 206, 92, 0.94)";
+    ctx.lineWidth = 3.3 * strokeScale;
+    ctx.setLineDash([8 * strokeScale, 6 * strokeScale]);
     ctx.lineDashOffset = -(nowMs * 0.025);
     ctx.stroke();
     ctx.restore();
   }
 
-  function drawAutoPlanOverlay(plan, nowMs) {
+  function drawAutoPlanOverlay(plan, nowMs, camScale) {
     const steps = plan.steps;
     if (!steps || steps.length < 2) return;
 
     const isProfit = plan.mode === "safe_max_profit";
-    const forwardColor = isProfit ? "rgba(86, 224, 170, 0.95)" : "rgba(248, 206, 86, 0.95)";
-    const backtrackColor = isProfit ? "rgba(116, 208, 255, 0.94)" : "rgba(255, 162, 74, 0.94)";
+    const forwardColor = isProfit ? "rgba(86, 224, 170, 0.96)" : "rgba(248, 206, 86, 0.96)";
+    const backtrackColor = isProfit ? "rgba(116, 208, 255, 0.95)" : "rgba(255, 162, 74, 0.95)";
+    const strokeScale = Math.max(0.95, Math.min(1.55, 0.85 / Math.max(0.32, camScale)));
 
-    // Split step transitions into contiguous forward vs mid-corridor backtrack runs
     const runs = [];
     for (let i = 1; i < steps.length; i++) {
       const a = steps[i - 1];
       const b = steps[i];
       const isBack = Boolean(b.is_backtrack);
-      const ax = a.mx * TILE_SIZE;
-      const ay = a.my * TILE_SIZE;
-      const bx = b.mx * TILE_SIZE;
-      const by = b.my * TILE_SIZE;
+      const pa = gridToWorld(a.mx, a.my);
+      const pb = gridToWorld(b.mx, b.my);
 
-      let p1 = { x: ax, y: ay };
-      let p2 = { x: bx, y: by };
+      let p1 = pa;
+      let p2 = pb;
 
-      // Offset backtrack segments slightly perpendicular so forward & return paths remain clearly readable
       if (isBack) {
-        const dx = bx - ax;
-        const dy = by - ay;
+        const dx = pb.x - pa.x;
+        const dy = pb.y - pa.y;
         const len = Math.hypot(dx, dy) || 1;
         const offset = 5.5;
         const nx = (-dy / len) * offset;
         const ny = (dx / len) * offset;
-        p1 = { x: ax + nx, y: ay + ny };
-        p2 = { x: bx + nx, y: by + ny };
+        p1 = { x: pa.x + nx, y: pa.y + ny };
+        p2 = { x: pb.x + nx, y: pb.y + ny };
       }
 
       const lastRun = runs[runs.length - 1];
@@ -875,7 +1194,6 @@
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Draw forward runs first, then offset backtrack runs on top
     for (const passBack of [false, true]) {
       for (const run of runs) {
         if (run.isBack !== passBack || run.pts.length < 2) continue;
@@ -886,8 +1204,8 @@
           ctx.lineTo(run.pts[i].x, run.pts[i].y);
         }
         ctx.setLineDash([]);
-        ctx.strokeStyle = "rgba(0, 0, 0, 0.84)";
-        ctx.lineWidth = run.isBack ? 6.2 : 7.4;
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+        ctx.lineWidth = (run.isBack ? 6.2 : 7.4) * strokeScale;
         ctx.stroke();
 
         ctx.beginPath();
@@ -896,8 +1214,12 @@
           ctx.lineTo(run.pts[i].x, run.pts[i].y);
         }
         ctx.strokeStyle = run.isBack ? backtrackColor : forwardColor;
-        ctx.lineWidth = run.isBack ? 2.9 : 3.6;
-        ctx.setLineDash(run.isBack ? [5, 5] : [9, 6]);
+        ctx.lineWidth = (run.isBack ? 3.0 : 3.7) * strokeScale;
+        ctx.setLineDash(
+          run.isBack
+            ? [5 * strokeScale, 5 * strokeScale]
+            : [9 * strokeScale, 6 * strokeScale]
+        );
         ctx.lineDashOffset = -(nowMs * (run.isBack ? 0.032 : 0.026));
         ctx.stroke();
       }
@@ -906,76 +1228,72 @@
     ctx.restore();
   }
 
-  function drawAutoPlanMarkers(snap, plan, nowMs) {
+  function drawAutoPlanMarkers(snap, plan, nowMs, camScale) {
     const isProfit = plan.mode === "safe_max_profit";
     const steps = plan.steps || [];
     const pulse = 0.72 + 0.28 * Math.sin(nowMs * 0.005);
+    const ms = Math.max(0.95, Math.min(1.75, 0.86 / Math.max(0.32, camScale)));
 
     // 1. Mid-corridor turnaround badges (↩)
     for (let i = 0; i < steps.length; i++) {
       const s = steps[i];
       if (!s.is_turnaround) continue;
-      const wx = s.mx * TILE_SIZE;
-      const wy = s.my * TILE_SIZE;
-      const bx = wx - 11;
-      const by = wy + 11;
+      const p = gridToWorld(s.mx, s.my);
+      const bx = p.x - 11;
+      const by = p.y + 11;
+      const r = 9 * ms;
 
       ctx.save();
       ctx.beginPath();
-      ctx.arc(bx, by, 9, 0, Math.PI * 2);
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
       ctx.fillStyle = isProfit ? "rgba(18, 46, 58, 0.96)" : "rgba(56, 30, 10, 0.96)";
       ctx.fill();
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.8 * ms;
       ctx.strokeStyle = isProfit
         ? `rgba(116, 208, 255, ${pulse.toFixed(3)})`
         : `rgba(255, 168, 82, ${pulse.toFixed(3)})`;
       ctx.stroke();
 
       ctx.fillStyle = isProfit ? "#c8eeff" : "#ffe0b2";
-      ctx.font = "700 11px system-ui, sans-serif";
+      ctx.font = `700 ${(11 * ms).toFixed(1)}px system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("↩", bx, by + 0.5);
+      ctx.fillText("↩", bx, by + 0.5 * ms);
       ctx.restore();
     }
 
-    // 2. Numbered Waypoint Badges (1, 2, 3...)
+    // 2. Numbered Waypoint Badges (Dedicated Top-Left corner on rooms)
     for (const wp of plan.waypoints || []) {
       const area = snap.map.areas[wp.area_id];
-      const wx = wp.mx * TILE_SIZE;
-      const wy = wp.my * TILE_SIZE;
+      const p = gridToWorld(wp.mx, wp.my);
       const isRoom = area && area.kind === "room";
-      const bx = isRoom ? wx - ROOM_SIZE / 2 + 8 : wx + 10;
-      const by = isRoom ? wy - ROOM_SIZE / 2 + 8 : wy - 10;
-      const radius = isRoom ? 11 : 9.5;
+      const bx = isRoom ? p.x - ROOM_SIZE / 2 + 7 : p.x + 10;
+      const by = isRoom ? p.y - ROOM_SIZE / 2 + 7 : p.y - 10;
+      const radius = (isRoom ? 11 : 9.6) * ms;
 
       ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
-      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.arc(bx, by, radius + 1.5 * ms, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(4, 4, 5, 0.92)";
+      ctx.fill();
+
       ctx.beginPath();
       ctx.arc(bx, by, radius, 0, Math.PI * 2);
       ctx.fillStyle = isProfit ? "#56d9a8" : "#f5cc58";
       ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = "#080706";
-      ctx.stroke();
 
-      ctx.shadowBlur = 0;
       ctx.fillStyle = "#080706";
-      ctx.font = `800 ${isRoom ? 12 : 10.5}px system-ui, sans-serif`;
+      ctx.font = `800 ${((isRoom ? 11.8 : 10.5) * ms).toFixed(1)}px system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(String(wp.order), bx, by + 0.5);
+      ctx.fillText(String(wp.order), bx, by + 0.5 * ms);
       ctx.restore();
     }
   }
 
   function buildRoutePolyline(snap, route) {
     if (route && Array.isArray(route.tiles) && route.tiles.length > 0) {
-      return route.tiles.map((t) => ({
-        x: t.mx * TILE_SIZE,
-        y: t.my * TILE_SIZE,
-      }));
+      return route.tiles.map((t) => gridToWorld(t.mx, t.my));
     }
 
     const pts = [];
@@ -988,7 +1306,6 @@
         const prev = i > 0 ? areas[i - 1] : null;
         const next = i + 1 < areas.length ? areas[i + 1] : null;
         const orderedTiles = [...area.tiles];
-        // Orient corridor tiles to walk from prev room toward next room
         if (prev && area.endpoints) {
           if (area.endpoints[1] === prev.id) {
             orderedTiles.reverse();
@@ -998,7 +1315,6 @@
             orderedTiles.reverse();
           }
         }
-        // If stepping into a secret room mid-corridor, stop at secret entrance tile
         for (const t of orderedTiles) {
           pts.push(tileWorldCenter(t));
           if (next && next.is_secret && t.door_to === next.id) {
@@ -1011,18 +1327,15 @@
   }
 
   function drawPartyIndicator(wx, wy, nowMs) {
-    // Exact animation spec from panel.map.darkest:
-    // .bounce 5 .up_time 0.50 .down_time 0.50 .max_scale 1.05 .min_scale 0.95
     const phase = (nowMs % 1000) / 1000;
     const wave = Math.sin(phase * Math.PI * 2);
-    const bounceY = -wave * 5 - 6;
+    const bounceY = -wave * 4.5 - 6;
     const scale = 1.0 + wave * 0.05;
 
-    // Subtle warm ambient halo behind the party marker
-    const haloRadius = 42;
+    const haloRadius = 40;
     const grad = ctx.createRadialGradient(wx, wy, 2, wx, wy, haloRadius);
-    grad.addColorStop(0, "rgba(255, 168, 42, 0.28)");
-    grad.addColorStop(0.55, "rgba(255, 92, 12, 0.11)");
+    grad.addColorStop(0, "rgba(255, 168, 42, 0.3)");
+    grad.addColorStop(0.55, "rgba(255, 92, 12, 0.12)");
     grad.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -1037,32 +1350,38 @@
     }
   }
 
-  function drawSelectionBrackets(x, y, w, h, arm) {
+  function drawSelectionBrackets(x, y, w, h, arm, camScale) {
+    const lw = Math.max(2.4, Math.min(4.2, 2.2 / Math.max(0.35, camScale)));
     ctx.save();
-    ctx.strokeStyle = "#ffe58c";
-    ctx.lineWidth = 2.6;
-    ctx.shadowColor = "rgba(255, 210, 82, 0.85)";
-    ctx.shadowBlur = 8;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+    ctx.lineWidth = lw + 2;
+    traceCorners(x, y, w, h, arm);
+    ctx.stroke();
 
+    ctx.strokeStyle = "#ffe58c";
+    ctx.lineWidth = lw;
+    traceCorners(x, y, w, h, arm);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function traceCorners(x, y, w, h, arm) {
     ctx.beginPath();
-    // Top-left
     ctx.moveTo(x, y + arm);
     ctx.lineTo(x, y);
     ctx.lineTo(x + arm, y);
-    // Top-right
+
     ctx.moveTo(x + w - arm, y);
     ctx.lineTo(x + w, y);
     ctx.lineTo(x + w, y + arm);
-    // Bottom-right
+
     ctx.moveTo(x + w, y + h - arm);
     ctx.lineTo(x + w, y + h);
     ctx.lineTo(x + w - arm, y + h);
-    // Bottom-left
+
     ctx.moveTo(x + arm, y + h);
     ctx.lineTo(x, y + h);
     ctx.lineTo(x, y + h - arm);
-    ctx.stroke();
-    ctx.restore();
   }
 
   function drawQuestStar(cx, cy, radius) {
@@ -1085,54 +1404,55 @@
     ctx.restore();
   }
 
-  function drawViewportVignette(viewW, viewH) {
-    const grad = ctx.createRadialGradient(
-      viewW / 2,
-      viewH / 2,
-      Math.min(viewW, viewH) * 0.32,
-      viewW / 2,
-      viewH / 2,
-      Math.max(viewW, viewH) * 0.72
-    );
-    grad.addColorStop(0, "rgba(0,0,0,0)");
-    grad.addColorStop(1, "rgba(0,0,0,0.46)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, viewW, viewH);
-  }
-
   // =========================================================================
-  // Hit Testing & Map Selection
+  // Screen-Space Adaptive Hit Testing & Map Selection
   // =========================================================================
 
   function hitTestWorld(wx, wy) {
     const snap = state.snapshot;
     if (!snap || !snap.map) return null;
 
+    // Guarantee at least ~22 CSS px (~44x44 touch box) even when zoomed out on mobile
+    const minScreenTouchWorld = 22 / Math.max(0.28, state.cam.scale);
     const areas = Object.values(snap.map.areas);
-    // Check rooms first (higher visual z-order, generous touch padding)
-    const roomHalf = ROOM_SIZE / 2 + 4;
+
+    // 1. Check rooms first (higher visual z-order)
+    const roomHalf = Math.max(ROOM_SIZE / 2 + 4, minScreenTouchWorld * 0.95);
+    let bestRoom = null;
+    let bestRoomDist = Infinity;
     for (const area of areas) {
       if (area.kind !== "room" || !area.tiles[0]) continue;
       const p = tileWorldCenter(area.tiles[0]);
-      if (Math.abs(wx - p.x) <= roomHalf && Math.abs(wy - p.y) <= roomHalf) {
-        return { areaId: area.id, tileIndex: 0 };
+      const dx = wx - p.x;
+      const dy = wy - p.y;
+      if (Math.abs(dx) <= roomHalf && Math.abs(dy) <= roomHalf) {
+        const d = dx * dx + dy * dy;
+        if (d < bestRoomDist) {
+          bestRoomDist = d;
+          bestRoom = { areaId: area.id, tileIndex: 0 };
+        }
       }
     }
+    if (bestRoom) return bestRoom;
 
-    // Check corridor tiles (generous touch radius for mobile fingers)
-    const tileHalf = TILE_SIZE / 2 + 5;
+    // 2. Check corridor tiles (skipping hidden doorway endpoints tile0/tileN when beyond strict tile box)
+    const tileReach = Math.max(TILE_SIZE / 2 + 5, minScreenTouchWorld);
     let best = null;
-    let bestDist = Infinity;
+    let bestScore = Infinity;
     for (const area of areas) {
       if (area.kind !== "corridor") continue;
       for (let i = 0; i < area.tiles.length; i++) {
-        const p = tileWorldCenter(area.tiles[i]);
+        const tile = area.tiles[i];
+        const p = tileWorldCenter(tile);
         const dx = wx - p.x;
         const dy = wy - p.y;
-        if (Math.abs(dx) <= tileHalf && Math.abs(dy) <= tileHalf) {
-          const d = dx * dx + dy * dy;
-          if (d < bestDist) {
-            bestDist = d;
+        if (Math.abs(dx) <= tileReach && Math.abs(dy) <= tileReach) {
+          let distSq = dx * dx + dy * dy;
+          // Slightly favor notable event tiles over adjacent empty tiles under a wide thumb touch
+          const isNotable = tile.content !== "empty" || Boolean(tile.curio);
+          if (isNotable) distSq *= 0.78;
+          if (distSq < bestScore) {
+            bestScore = distSq;
             best = { areaId: area.id, tileIndex: i };
           }
         }
@@ -1154,16 +1474,20 @@
     state.selectedTileIndex = clampedIdx;
     state.activeRoute = null;
 
+    renderInspectCard();
+    syncBottomSheetVisibility();
+
+    // Measure AFTER inspectCard is visible so focusWorldPoint centers above the open card!
     if (shouldFocus && area.tiles[clampedIdx]) {
-      const p = tileWorldCenter(area.tiles[clampedIdx]);
-      focusWorldPoint(p.x, p.y, Math.max(state.cam.targetScale, 1.15));
+      requestAnimationFrame(() => {
+        if (state.selectedAreaId !== areaId) return;
+        const p = tileWorldCenter(area.tiles[clampedIdx]);
+        focusWorldPoint(p.x, p.y, Math.max(state.cam.targetScale, 1.15));
+      });
+    } else {
+      wakeRenderer();
     }
 
-    renderInspectCard();
-    // Temporarily hide plan card while inspecting a specific tile (route stays visible on canvas)
-    el.planCard.classList.add("hidden");
-
-    // Fetch shortest tactical path if destination differs from party's exact current tile
     const partyVecIdx =
       areaId === snap.in_area ? resolvePartyTileVecIndex(snap, area) : -1;
     const needsRoute =
@@ -1186,6 +1510,8 @@
         ) {
           state.activeRoute = await res.json();
           renderInspectRoute();
+          syncFloatingControlsAndInsets();
+          wakeRenderer();
         }
       } catch {
         // Ignore transient network hiccups
@@ -1197,10 +1523,8 @@
     state.selectedAreaId = null;
     state.selectedTileIndex = 0;
     state.activeRoute = null;
-    el.inspectCard.classList.add("hidden");
-    if (state.autoPlan && state.snapshot) {
-      el.planCard.classList.remove("hidden");
-    }
+    syncBottomSheetVisibility();
+    wakeRenderer();
   }
 
   // =========================================================================
@@ -1212,10 +1536,13 @@
     document.querySelectorAll("[data-plan-mode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.planMode === mode);
     });
+    document.querySelectorAll("[data-plan-switch]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.planSwitch === mode);
+    });
   }
 
   async function toggleAutoPlan(mode) {
-    if (state.autoPlanMode === mode) {
+    if (state.autoPlanMode === mode && !state.selectedAreaId) {
       clearAutoPlan();
       return;
     }
@@ -1239,15 +1566,21 @@
       state.autoPlan = plan;
 
       if (shouldFrame) {
-        // Dismiss inspect card so user immediately sees the planned route summary
         state.selectedAreaId = null;
         state.activeRoute = null;
-        el.inspectCard.classList.add("hidden");
-        state.planExpanded = plan.waypoints && plan.waypoints.length > 0 && window.innerWidth >= 920;
-        frameAutoPlan(plan);
+        state.planMinimized = false;
+        state.planExpanded =
+          plan.waypoints && plan.waypoints.length > 0 && window.innerWidth >= 920;
       }
 
       renderAutoPlanCard();
+      syncBottomSheetVisibility();
+
+      if (shouldFrame) {
+        requestAnimationFrame(() => frameAutoPlan(plan));
+      } else {
+        wakeRenderer();
+      }
     } catch {
       // Ignore transient network hiccups
     }
@@ -1257,58 +1590,80 @@
     state.autoPlanMode = null;
     state.autoPlan = null;
     state.planExpanded = false;
+    state.planMinimized = false;
     syncPlanModeButtons();
-    el.planCard.classList.add("hidden");
+    syncBottomSheetVisibility();
+    wakeRenderer();
   }
 
   function frameAutoPlan(plan) {
-    if (!plan || !plan.steps || plan.steps.length <= 1) return;
+    if (!plan || !plan.steps || plan.steps.length <= 1) {
+      wakeRenderer();
+      return;
+    }
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
     for (const s of plan.steps) {
-      const wx = s.mx * TILE_SIZE;
-      const wy = s.my * TILE_SIZE;
-      const pad = s.is_room ? ROOM_SIZE / 2 + 16 : TILE_SIZE / 2 + 16;
-      if (wx - pad < minX) minX = wx - pad;
-      if (wx + pad > maxX) maxX = wx + pad;
-      if (wy - pad < minY) minY = wy - pad;
-      if (wy + pad > maxY) maxY = wy + pad;
+      const p = gridToWorld(s.mx, s.my);
+      const pad = s.is_room ? ROOM_SIZE / 2 + 18 : TILE_SIZE / 2 + 16;
+      if (p.x - pad < minX) minX = p.x - pad;
+      if (p.x + pad > maxX) maxX = p.x + pad;
+      if (p.y - pad < minY) minY = p.y - pad;
+      if (p.y + pad > maxY) maxY = p.y + pad;
     }
     if (!Number.isFinite(minX)) return;
 
+    syncFloatingControlsAndInsets();
     const { width, height, topPad, bottomPad, sidePad } = getCanvasViewportInsets();
-    const extraBottom = window.innerWidth < 920 ? 115 : 30;
-    const availW = Math.max(120, width - sidePad * 2);
-    const availH = Math.max(140, height - topPad - bottomPad - extraBottom);
+    const isMobile = window.innerWidth < 920;
+    const rightExtra = isMobile ? 44 : 0;
+    const availW = Math.max(120, width - sidePad * 2 - rightExtra);
+    const availH = Math.max(130, height - topPad - bottomPad);
     const worldW = Math.max(ROOM_SIZE * 2, maxX - minX);
     const worldH = Math.max(ROOM_SIZE * 2, maxY - minY);
-    const scale = Math.max(0.35, Math.min(1.85, Math.min(availW / worldW, availH / worldH)));
-    const centerX = (minX + maxX) / 2;
+    const scale = Math.max(
+      0.34,
+      Math.min(1.85, Math.min(availW / worldW, availH / worldH))
+    );
+    const centerX = (minX + maxX) / 2 + (rightExtra / 2) / scale;
     const centerY = (minY + maxY) / 2;
-    const centerOffsetY = (topPad - (bottomPad + extraBottom)) / 2;
+    const centerOffsetY = (topPad - bottomPad) / 2;
 
     state.cam.userMoved = true;
     state.cam.targetScale = scale;
     state.cam.targetX = centerX;
     state.cam.targetY = centerY - centerOffsetY / scale;
+    wakeRenderer();
   }
 
   function renderAutoPlanCard() {
     const plan = state.autoPlan;
     const snap = state.snapshot;
     if (!plan || !snap) {
-      el.planCard.classList.add("hidden");
+      syncBottomSheetVisibility();
       return;
     }
 
     const isProfit = plan.mode === "safe_max_profit";
     el.planCard.classList.toggle("mode-profit", isProfit);
-    el.planModePill.className = `plan-mode-pill ${isProfit ? "profit" : "fastest"}`;
-    el.planModePill.textContent = isProfit ? "🛡 避战利益" : "⚡ 最快任务";
+    el.planCard.classList.toggle("minimized", state.planMinimized);
+    syncPlanModeButtons();
+
     el.planTitle.textContent = plan.mode_name;
     el.planSummary.textContent = plan.summary;
+
+    // Concise 1-line summary when minimized into a slim floating bar
+    const minParts = [`${plan.total_steps}步`];
+    if (plan.battles > 0) minParts.push(`${plan.battles}战`);
+    else minParts.push("0战");
+    if (isProfit && plan.estimated_profit > 0) {
+      minParts.push(`+${plan.estimated_profit}`);
+    }
+    el.planMinSummary.textContent = minParts.join(" · ");
+    el.planMinSummary.classList.toggle("hidden", !state.planMinimized);
+    el.planMinimize.textContent = state.planMinimized ? "展开 ▴" : "仅看图";
 
     const metrics = [];
     if (plan.completed && plan.total_steps === 0) {
@@ -1336,7 +1691,7 @@
       }
       if (plan.turnaround_count > 0) {
         metrics.push(
-          `<span class="route-pill backtrack">↩ ${plan.turnaround_count} 次中途折返 (${plan.backtrack_steps}步)</span>`
+          `<span class="route-pill backtrack">↩ ${plan.turnaround_count} 次折返 (${plan.backtrack_steps}步)</span>`
         );
       }
       if (plan.obstacles > 0) {
@@ -1353,7 +1708,6 @@
     }
     el.planMetrics.innerHTML = metrics.join("");
 
-    // Body: supplies needed, warnings, and clickable numbered waypoint itinerary
     const bodyParts = [];
     if (plan.supplies_needed && plan.supplies_needed.length > 0) {
       const chips = plan.supplies_needed
@@ -1427,9 +1781,11 @@
 
     el.planBody.innerHTML = bodyParts.join("");
     const hasBody = bodyParts.length > 0;
-    el.planToggleSteps.classList.toggle("hidden", !hasBody);
-    el.planBody.classList.toggle("hidden", !state.planExpanded || !hasBody);
-    el.planToggleSteps.textContent = state.planExpanded ? "收起 ▴" : `步骤 (${plan.waypoints.length}) ▾`;
+    el.planToggleSteps.classList.toggle("hidden", !hasBody || state.planMinimized);
+    el.planBody.classList.toggle("hidden", !state.planExpanded || state.planMinimized || !hasBody);
+    el.planToggleSteps.textContent = state.planExpanded
+      ? "收起步骤 ▴"
+      : `步骤 (${plan.waypoints.length}) ▾`;
     el.planToggleSteps.setAttribute("aria-expanded", String(state.planExpanded));
 
     el.planBody.querySelectorAll(".plan-waypoint-row").forEach((btn) => {
@@ -1437,28 +1793,47 @@
         const areaId = btn.dataset.wpArea;
         const tileIdx = Number(btn.dataset.wpTile || 0);
         const area = snap.map.areas[areaId];
+        // Auto-collapse the tall step list on mobile so the focused waypoint is clearly visible!
+        if (window.innerWidth < 920 && state.planExpanded) {
+          state.planExpanded = false;
+          renderAutoPlanCard();
+        }
+        syncBottomSheetVisibility();
         if (area && area.tiles[tileIdx]) {
-          const p = tileWorldCenter(area.tiles[tileIdx]);
-          focusWorldPoint(p.x, p.y, Math.max(state.cam.targetScale, 1.25));
+          requestAnimationFrame(() => {
+            const p = tileWorldCenter(area.tiles[tileIdx]);
+            focusWorldPoint(p.x, p.y, Math.max(state.cam.targetScale, 1.25));
+          });
         }
       });
     });
 
-    if (!state.selectedAreaId) {
-      el.planCard.classList.remove("hidden");
-    }
+    syncBottomSheetVisibility();
   }
 
   // =========================================================================
-  // Pointer / Multi-Touch Pan & Pinch-Zoom (Butter-Smooth on vivo X100 Ultra)
+  // Multi-Touch Pan, Simultaneous 2-Finger Pinch+Pan, & Double-Tap Zoom
   // =========================================================================
 
   function setupCanvasGestures() {
     const canvas = el.canvas;
 
+    function reanchorPinch() {
+      const pts = Array.from(state.pointers.values());
+      if (pts.length < 2) return;
+      const [a, b] = pts;
+      const rect = canvas.getBoundingClientRect();
+      const midX = (a.x + b.x) / 2 - rect.left;
+      const midY = (a.y + b.y) / 2 - rect.top;
+      state.pinchStartDist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      state.pinchStartScale = state.cam.scale;
+      state.pinchAnchorWorld = screenToWorld(midX, midY);
+    }
+
     canvas.addEventListener("pointerdown", (ev) => {
       canvas.setPointerCapture(ev.pointerId);
       state.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      wakeRenderer();
 
       if (state.pointers.size === 1) {
         state.dragStart = {
@@ -1469,10 +1844,9 @@
         };
         state.dragMoved = false;
       } else if (state.pointers.size === 2) {
-        const [a, b] = Array.from(state.pointers.values());
-        state.pinchStartDist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-        state.pinchStartScale = state.cam.targetScale;
-        state.pinchCenter = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        reanchorPinch();
+        state.dragMoved = true;
+      } else if (state.pointers.size > 2) {
         state.dragMoved = true;
       }
     });
@@ -1488,34 +1862,34 @@
           state.dragMoved = true;
           state.cam.userMoved = true;
         }
-        state.cam.targetX = state.dragStart.camX - dx / state.cam.scale;
-        state.cam.targetY = state.dragStart.camY - dy / state.cam.scale;
-        state.cam.x = state.cam.targetX;
-        state.cam.y = state.cam.targetY;
+        if (state.dragMoved) {
+          state.cam.targetX = state.dragStart.camX - dx / state.cam.scale;
+          state.cam.targetY = state.dragStart.camY - dy / state.cam.scale;
+          state.cam.x = state.cam.targetX;
+          state.cam.y = state.cam.targetY;
+          wakeRenderer();
+        }
       } else if (state.pointers.size === 2) {
         const [a, b] = Array.from(state.pointers.values());
         const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-        const midX = (a.x + b.x) / 2;
-        const midY = (a.y + b.y) / 2;
-
         const rect = canvas.getBoundingClientRect();
-        const prevWorld = screenToWorld(midX - rect.left, midY - rect.top);
+        const midX = (a.x + b.x) / 2 - rect.left;
+        const midY = (a.y + b.y) / 2 - rect.top;
 
         const nextScale = Math.max(
-          0.3,
-          Math.min(3.2, state.pinchStartScale * (dist / state.pinchStartDist))
+          0.28,
+          Math.min(3.4, state.pinchStartScale * (dist / state.pinchStartDist))
         );
         state.cam.scale = nextScale;
         state.cam.targetScale = nextScale;
         state.cam.userMoved = true;
 
-        // Keep pinch focal point anchored under fingers
-        const cx = rect.width / 2;
-        const cy = rect.height / 2;
-        state.cam.x = prevWorld.x - (midX - rect.left - cx) / nextScale;
-        state.cam.y = prevWorld.y - (midY - rect.top - cy) / nextScale;
+        // Keep initial world anchor locked 1:1 under the live 2-finger midpoint (pan + zoom!)
+        state.cam.x = state.pinchAnchorWorld.x - (midX - rect.width / 2) / nextScale;
+        state.cam.y = state.pinchAnchorWorld.y - (midY - rect.height / 2) / nextScale;
         state.cam.targetX = state.cam.x;
         state.cam.targetY = state.cam.y;
+        wakeRenderer();
       }
     });
 
@@ -1524,7 +1898,10 @@
         state.pointers.size === 1 && !state.dragMoved && ev.type === "pointerup";
       state.pointers.delete(ev.pointerId);
 
-      if (state.pointers.size === 1) {
+      if (state.pointers.size === 2) {
+        // Recover cleanly without camera jump if a 3rd palm/edge touch lifts
+        reanchorPinch();
+      } else if (state.pointers.size === 1) {
         const remaining = Array.from(state.pointers.values())[0];
         state.dragStart = {
           x: remaining.x,
@@ -1544,14 +1921,27 @@
         const world = screenToWorld(sx, sy);
         const hit = hitTestWorld(world.x, world.y);
 
+        const isDoubleTap =
+          now - state.lastTapTime < 300 &&
+          Math.hypot(sx - state.lastTapX, sy - state.lastTapY) < 32;
+
         if (hit) {
           selectLocation(hit.areaId, hit.tileIndex, false);
-        } else if (now - state.lastTapTime < 280) {
-          fitMapToView(false);
+        } else if (isDoubleTap) {
+          // Standard mobile map double-tap: zoom in to tapped spot if zoomed out, otherwise reset fit
+          if (state.cam.targetScale < 1.15) {
+            focusWorldPoint(world.x, world.y, Math.min(2.0, state.cam.targetScale * 1.9));
+          } else {
+            fitMapToView(false);
+          }
+          state.lastTapTime = 0;
+          return;
         } else {
           clearSelection();
         }
         state.lastTapTime = now;
+        state.lastTapX = sx;
+        state.lastTapY = sy;
       }
     }
 
@@ -1568,27 +1958,102 @@
         const sy = ev.clientY - rect.top;
         const before = screenToWorld(sx, sy);
         const factor = ev.deltaY < 0 ? 1.15 : 0.87;
-        const nextScale = Math.max(0.3, Math.min(3.2, state.cam.targetScale * factor));
+        const nextScale = Math.max(0.28, Math.min(3.4, state.cam.targetScale * factor));
         state.cam.userMoved = true;
         state.cam.targetScale = nextScale;
         const cx = rect.width / 2;
         const cy = rect.height / 2;
         state.cam.targetX = before.x - (sx - cx) / nextScale;
         state.cam.targetY = before.y - (sy - cy) / nextScale;
+        wakeRenderer();
       },
       { passive: false }
     );
   }
 
   // =========================================================================
-  // UI Rendering (HUD, Inspect Card, Drawers, Standby)
+  // Touch Swipe-Down Dismissal for Mobile Drawer & Bottom Sheets
+  // =========================================================================
+
+  function attachSwipeDownSheet(dragNodes, sheetEl, onSwipeDown) {
+    let startY = 0;
+    let startX = 0;
+    let startTime = 0;
+    let activePointer = null;
+    let dragging = false;
+    let currentDy = 0;
+
+    function onDown(ev) {
+      if (window.innerWidth >= 920) return;
+      if (activePointer !== null) return;
+      activePointer = ev.pointerId;
+      startY = ev.clientY;
+      startX = ev.clientX;
+      startTime = performance.now();
+      dragging = false;
+      currentDy = 0;
+    }
+
+    function onMove(ev) {
+      if (ev.pointerId !== activePointer) return;
+      const dy = ev.clientY - startY;
+      const dx = ev.clientX - startX;
+
+      if (!dragging) {
+        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+          activePointer = null;
+          return;
+        }
+        if (dy > 10 && dy > Math.abs(dx) * 1.15) {
+          dragging = true;
+          try {
+            ev.currentTarget.setPointerCapture(ev.pointerId);
+          } catch {
+            // Ignore capture errors
+          }
+          sheetEl.style.transition = "none";
+        }
+      }
+
+      if (dragging) {
+        currentDy = Math.max(0, dy);
+        sheetEl.style.transform = `translateY(${currentDy}px)`;
+      }
+    }
+
+    function onEnd(ev) {
+      if (ev.pointerId !== activePointer) return;
+      activePointer = null;
+      if (!dragging) return;
+      dragging = false;
+
+      const elapsed = Math.max(1, performance.now() - startTime);
+      const velocity = currentDy / elapsed; // px per ms
+      sheetEl.style.transition = "";
+      sheetEl.style.transform = "";
+
+      if (currentDy > 56 || velocity > 0.48) {
+        onSwipeDown();
+      }
+    }
+
+    for (const node of dragNodes) {
+      if (!node) continue;
+      node.addEventListener("pointerdown", onDown);
+      node.addEventListener("pointermove", onMove);
+      node.addEventListener("pointerup", onEnd);
+      node.addEventListener("pointercancel", onEnd);
+    }
+  }
+
+  // =========================================================================
+  // UI Rendering (HUD, Alerts, Inspect Card, Drawers, Standby)
   // =========================================================================
 
   function applyEnvelope(envelope) {
     state.envelope = envelope;
     const view = envelope.state;
 
-    // Update top-right source badge
     if (envelope.active_source.mode === "demo") {
       el.sourceLabel.textContent = "DEMO";
       el.syncDot.className = "sync-dot demo";
@@ -1605,42 +2070,39 @@
       const snap = view.snapshot;
       state.snapshot = snap;
       el.standbyOverlay.classList.add("hidden");
-      el.planBar.classList.remove("hidden");
 
-      // Atmospheric background matching dungeon area
       el.bgBackdrop.style.backgroundImage = `url("/assets/bg/${encodeURIComponent(snap.dungeon_id)}")`;
-
-      // Refit map when switching dungeon/save
-      const dungeonKey = `${snap.profile_label}|${snap.dungeon_id}|${snap.entrance_id}|${snap.map.width}x${snap.map.height}`;
-      if (state.cam.lastDungeonKey !== dungeonKey) {
-        state.cam.lastDungeonKey = dungeonKey;
-        state.partyPos.initialized = false;
-        clearSelection();
-        clearAutoPlan();
-        requestAnimationFrame(() => fitMapToView(true));
-      } else {
-        if (state.selectedAreaId) {
-          // Keep inspect card & route fresh when save updates
-          selectLocation(state.selectedAreaId, state.selectedTileIndex, false);
-        }
-        if (state.autoPlanMode) {
-          // Dynamically recompute optimal route as the party moves through the dungeon!
-          loadAutoPlan(state.autoPlanMode, false);
-        }
-      }
 
       renderTopHud(snap);
       renderAlerts(snap);
       renderTargetsPanel(snap);
       renderSuppliesPanel(snap);
       renderPartyPanel(snap, envelope);
+      syncRotationUi();
+
+      const dungeonKey = `${snap.profile_label}|${snap.dungeon_id}|${snap.entrance_id}|${snap.map.width}x${snap.map.height}`;
+      if (state.cam.lastDungeonKey !== dungeonKey) {
+        state.cam.lastDungeonKey = dungeonKey;
+        state.partyPos.initialized = false;
+        clearSelection();
+        clearAutoPlan();
+        requestAnimationFrame(() => fitMapToView(true, true));
+      } else {
+        if (state.selectedAreaId) {
+          selectLocation(state.selectedAreaId, state.selectedTileIndex, false);
+        }
+        if (state.autoPlanMode) {
+          loadAutoPlan(state.autoPlanMode, false);
+        }
+        syncBottomSheetVisibility();
+      }
     } else {
       state.snapshot = null;
       clearSelection();
       clearAutoPlan();
-      el.planBar.classList.add("hidden");
+      syncRotationUi();
       el.standbyOverlay.classList.remove("hidden");
-      el.alertStrip.classList.add("hidden");
+      el.alertStripWrap.classList.add("hidden");
       el.bgBackdrop.style.backgroundImage = `url("/assets/bg/town")`;
 
       if (view.status === "in_town") {
@@ -1672,19 +2134,23 @@
     }
 
     renderSourceModal(envelope);
+    wakeRenderer();
   }
 
   function renderTopHud(snap) {
     el.dungeonName.textContent = snap.dungeon_name;
-    el.difficultyBadge.textContent = `${snap.difficulty_name} · ${snap.length_name}`;
+    el.difficultyBadge.textContent = `${snap.difficulty_name}·${snap.length_name}`;
     el.battleBadge.classList.toggle("hidden", !snap.in_battle);
     el.questType.textContent = snap.quest_type_name;
-    el.roomProgress.textContent = `已探房间 ${snap.stats.visited_rooms}/${snap.stats.total_rooms}`;
+    el.roomProgress.textContent = `已探 ${snap.stats.visited_rooms}/${snap.stats.total_rooms} 房`;
 
-    // Dock badges
+    // Semantic dock badges: warm gold for key targets (crimson only on critical shortage), subtle grey for counts
     const keyTargetCount =
       snap.stats.quest_objectives.length + snap.stats.secret_locations.length;
+    const hasCriticalAlert =
+      Array.isArray(snap.alerts) && snap.alerts.some((a) => a.severity === "critical");
     updateBadge(el.badgeTargets, keyTargetCount);
+    el.badgeTargets.classList.toggle("critical", hasCriticalAlert);
     updateBadge(el.badgeSupplies, Object.keys(snap.supplies || {}).length);
     updateBadge(el.badgeParty, snap.party.length);
   }
@@ -1699,18 +2165,44 @@
     }
   }
 
+  function updateAlertStripOverflowCue() {
+    if (!el.alertStrip || !el.alertStripWrap) return;
+    const hasMoreRight =
+      el.alertStrip.scrollWidth - el.alertStrip.clientWidth - el.alertStrip.scrollLeft > 6;
+    el.alertStripWrap.classList.toggle("has-overflow-right", hasMoreRight);
+  }
+
+  function resolveAlertTileIndex(snap, alert) {
+    if (!alert || !alert.target_area) return 0;
+    const area = snap.map.areas[alert.target_area];
+    if (!area || !area.tiles || area.tiles.length === 0) return 0;
+
+    if (alert.target_tile_key) {
+      return findTileIndexByKey(area, alert.target_tile_key);
+    }
+    // Fallback if target_tile_key is absent: find first notable non-doorway tile in corridor
+    if (area.kind === "corridor") {
+      const notableIdx = area.tiles.findIndex(
+        (t) => t.content !== "empty" || Boolean(t.curio)
+      );
+      if (notableIdx >= 0) return notableIdx;
+    }
+    return 0;
+  }
+
   function renderAlerts(snap) {
     if (!snap.alerts || snap.alerts.length === 0) {
-      el.alertStrip.classList.add("hidden");
+      el.alertStripWrap.classList.add("hidden");
       el.alertStrip.innerHTML = "";
       return;
     }
 
-    el.alertStrip.classList.remove("hidden");
+    el.alertStripWrap.classList.remove("hidden");
     el.alertStrip.innerHTML = snap.alerts
       .map((a, idx) => {
         const prefix = a.severity === "critical" ? "⚠" : a.severity === "warning" ? "!" : "★";
-        return `<button class="alert-chip ${a.severity}" type="button" data-alert-idx="${idx}"><span>${prefix}</span><span>${escapeHtml(a.message)}</span></button>`;
+        const chipLabel = a.short_message || a.message;
+        return `<button class="alert-chip ${a.severity}" type="button" data-alert-idx="${idx}" title="${escapeHtml(a.message)}"><span>${prefix}</span><span>${escapeHtml(chipLabel)}</span></button>`;
       })
       .join("");
 
@@ -1718,29 +2210,31 @@
       btn.addEventListener("click", () => {
         const alert = snap.alerts[Number(btn.dataset.alertIdx)];
         if (alert && alert.target_area) {
-          selectLocation(alert.target_area, 0, true);
+          const tileIdx = resolveAlertTileIndex(snap, alert);
+          selectLocation(alert.target_area, tileIdx, true);
         }
       });
     });
+
+    requestAnimationFrame(updateAlertStripOverflowCue);
   }
 
   function renderInspectCard() {
     const snap = state.snapshot;
     if (!snap || !state.selectedAreaId) {
-      el.inspectCard.classList.add("hidden");
+      syncBottomSheetVisibility();
       return;
     }
 
     const area = snap.map.areas[state.selectedAreaId];
     if (!area) {
-      el.inspectCard.classList.add("hidden");
+      state.selectedAreaId = null;
+      syncBottomSheetVisibility();
       return;
     }
 
     const tile = area.tiles[state.selectedTileIndex] || area.tiles[0];
-    el.inspectCard.classList.remove("hidden");
 
-    // Icon thumbnail using original game asset
     if (area.kind === "room") {
       const spec = resolveRoomSprites(area, snap.dungeon_id);
       el.inspectIcon.innerHTML = `<img src="/assets/map/${spec.base}" alt="" />`;
@@ -1753,7 +2247,6 @@
 
     el.inspectTitle.textContent = areaDisplayName(area);
 
-    // Status pill (exact tile granularity for corridors)
     const partyVecIdx =
       snap.in_area === area.id ? resolvePartyTileVecIndex(snap, area) : -1;
     const isPartyHere =
@@ -1775,7 +2268,6 @@
       el.inspectStatus.className = `status-tag ${effKnow}`;
     }
 
-    // Subtitle
     if (area.kind === "room") {
       el.inspectSub.textContent = tile ? contentLabel(tile.content) : "";
     } else {
@@ -1786,37 +2278,63 @@
 
     renderInspectRoute();
 
-    // Body content
     const parts = [];
 
-    // Corridor visual tile strip so player sees the full sequence of events in the hallway
+    // Screen-direction-aware corridor tile strip + clickable endpoint room pills
     if (area.kind === "corridor" && area.tiles.length > 0) {
-      const chips = area.tiles
-        .map((t, idx) => {
+      const firstScreen = worldToScreen(
+        tileWorldCenter(area.tiles[0]).x,
+        tileWorldCenter(area.tiles[0]).y
+      );
+      const lastScreen = worldToScreen(
+        tileWorldCenter(area.tiles[area.tiles.length - 1]).x,
+        tileWorldCenter(area.tiles[area.tiles.length - 1]).y
+      );
+      const reverseVisualOrder = lastScreen.x < firstScreen.x - 8;
+
+      const indices = area.tiles.map((_, idx) => idx);
+      if (reverseVisualOrder) indices.reverse();
+
+      const endA = area.endpoints ? area.endpoints[0] : null;
+      const endB = area.endpoints ? area.endpoints[1] : null;
+      const leftRoomId = reverseVisualOrder ? endB : endA;
+      const rightRoomId = reverseVisualOrder ? endA : endB;
+
+      const leftTag =
+        leftRoomId && snap.map.areas[leftRoomId]
+          ? `<button class="corridor-end-tag" type="button" data-jump-area="${escapeHtml(leftRoomId)}">房${escapeHtml(shortRoomId(leftRoomId))}</button>`
+          : "";
+      const rightTag =
+        rightRoomId && snap.map.areas[rightRoomId]
+          ? `<button class="corridor-end-tag" type="button" data-jump-area="${escapeHtml(rightRoomId)}">房${escapeHtml(shortRoomId(rightRoomId))}</button>`
+          : "";
+
+      const chips = indices
+        .map((idx) => {
+          const t = area.tiles[idx];
           const marker = resolveCorridorMarker(t);
           const imgName = marker || (t.knowledge === "visited" ? "hall_clear" : "hall_dim");
           const sel = idx === state.selectedTileIndex ? "selected" : "";
           const isPartyTile = idx === partyVecIdx;
           const partyCls = isPartyTile ? "party" : "";
-          const baseLabel = t.door_to && !marker
-            ? `→${shortRoomId(t.door_to)}`
-            : marker
-              ? shortContentLabel(t)
-              : `${idx + 1}`;
+          const baseLabel =
+            t.door_to && !marker
+              ? `门→${shortRoomId(t.door_to)}`
+              : marker
+                ? shortContentLabel(t)
+                : `${idx + 1}`;
           const label = isPartyTile ? `⚑ ${baseLabel}` : baseLabel;
           return `<button class="tile-chip ${sel} ${partyCls}" type="button" data-tile-idx="${idx}"><img src="/assets/map/${imgName}" alt="" /><span>${escapeHtml(label)}</span></button>`;
         })
         .join("");
-      parts.push(`<div class="corridor-strip">${chips}</div>`);
+      parts.push(`<div class="corridor-strip">${leftTag}${chips}${rightTag}</div>`);
     }
 
-    // Selected tile battle lineup (shown for both pure battles and battle+curio/treasure rooms)
     const isBattleTile = Boolean(tile && hasBattleContent(tile.content));
     if (isBattleTile) {
       parts.push(renderEncounterCardHtml(tile, area));
     }
 
-    // Selected tile Curio or non-battle event card
     if (tile && tile.curio) {
       parts.push(renderCurioCardHtml(tile.curio));
     } else if (tile && tile.content === "obstacle") {
@@ -1867,7 +2385,7 @@
               <span class="supply-match-pill ${keys > 0 ? "have" : "missing"}">
                 ${keys > 0 ? `✓ ${escapeHtml(keyName)} ×${keys}` : `✗ 缺少${escapeHtml(keyName)}`}
               </span>
-              ${secId ? `<button class="dd-btn" style="height:26px;font-size:11.5px;padding:0 8px" type="button" data-jump-area="${escapeHtml(secId)}">查看隐藏房</button>` : ""}
+              ${secId ? `<button class="dd-btn" style="height:30px;font-size:12px;padding:0 10px" type="button" data-jump-area="${escapeHtml(secId)}">查看隐藏房 ›</button>` : ""}
             </div>
           </div>
         </div>
@@ -1888,19 +2406,28 @@
 
     el.inspectBody.innerHTML = parts.join("");
 
-    // Wire corridor tile chips
     el.inspectBody.querySelectorAll(".tile-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
         selectLocation(area.id, Number(btn.dataset.tileIdx), false);
       });
     });
 
-    // Wire secret room jump button
     el.inspectBody.querySelectorAll("[data-jump-area]").forEach((btn) => {
       btn.addEventListener("click", () => {
         selectLocation(btn.dataset.jumpArea, 0, true);
       });
     });
+
+    // Auto-scroll selected corridor tile chip to center of horizontal strip
+    const strip = el.inspectBody.querySelector(".corridor-strip");
+    const activeChip = strip ? strip.querySelector(".tile-chip.selected") : null;
+    if (strip && activeChip) {
+      requestAnimationFrame(() => {
+        const targetLeft =
+          activeChip.offsetLeft - strip.clientWidth / 2 + activeChip.offsetWidth / 2;
+        strip.scrollLeft = Math.max(0, targetLeft);
+      });
+    }
   }
 
   function renderInspectRoute() {
@@ -2154,7 +2681,7 @@
             : "target-row-title";
           return `
             <button class="target-row" type="button" data-area="${escapeHtml(item.area_id)}" data-tile="${tileIdx}">
-              <img src="/assets/map/${icon}" alt="" />
+              <img class="target-row-icon" src="/assets/map/${icon}" alt="" />
               <div class="target-row-main">
                 <div class="${titleClass}">${escapeHtml(cleanTitle)}</div>
                 <div class="target-row-sub">${escapeHtml(cleanSub)}</div>
@@ -2205,7 +2732,6 @@
           .join("")}</div>`
       : `<div class="empty-hint">背包当前无可用补给品。</div>`;
 
-    // Loot summary if any
     let lootSection = "";
     if (snap.extra_loot && snap.extra_loot.length > 0) {
       const lootCards = snap.extra_loot
@@ -2228,7 +2754,6 @@
       `;
     }
 
-    // All curios on map with instant backpack supply match
     const curioEntries = [];
     for (const area of Object.values(snap.map.areas)) {
       area.tiles.forEach((tile, idx) => {
@@ -2251,14 +2776,18 @@
               : c.risk === "safe"
                 ? "✓ 徒手安全"
                 : c.tip;
-            const iconSrc = rec
-              ? `/assets/supply/${encodeURIComponent(rec)}`
-              : `/assets/map/marker_curio`;
+            const iconHtml = rec
+              ? `<span class="target-supply-thumb"><img src="/assets/supply/${encodeURIComponent(rec)}" alt="" /></span>`
+              : `<img class="target-row-icon" src="/assets/map/marker_curio" alt="" />`;
+            const locLabel =
+              area.kind === "corridor"
+                ? `${areaDisplayName(area)} · 第${idx + 1}格`
+                : areaDisplayName(area);
             return `
               <button class="target-row" type="button" data-area="${escapeHtml(area.id)}" data-tile="${idx}">
-                <img src="${iconSrc}" alt="" />
+                ${iconHtml}
                 <div class="target-row-main">
-                  <div class="target-row-title">${escapeHtml(c.name)} · ${escapeHtml(areaDisplayName(area))}</div>
+                  <div class="target-row-title">${escapeHtml(c.name)} · ${escapeHtml(locLabel)}</div>
                   <div class="target-row-sub">${escapeHtml(matchText)}</div>
                 </div>
                 <span class="target-row-arrow">定位 ›</span>
@@ -2289,9 +2818,24 @@
       const heroCards = snap.party
         .map((h) => {
           const hp = h.hp != null ? Math.round(h.hp) : null;
+          const maxHp =
+            h.max_hp != null
+              ? Math.max(Math.round(h.max_hp), hp ?? 0, 1)
+              : hp != null
+                ? Math.max(hp, 32)
+                : null;
           const stress = h.stress != null ? Math.round(h.stress) : 0;
           const stressPct = Math.max(0, Math.min(100, (stress / 200) * 100));
-          const hpPct = hp != null ? Math.max(8, Math.min(100, (hp / 60) * 100)) : 100;
+          const hpPct =
+            hp != null && maxHp
+              ? Math.max(4, Math.min(100, (hp / maxHp) * 100))
+              : 100;
+          const hpText =
+            hp != null
+              ? h.max_hp != null
+                ? `${hp}/${maxHp}`
+                : String(hp)
+              : "--";
           return `
             <div class="hero-card">
               <img class="hero-portrait" src="/assets/hero/${encodeURIComponent(h.class_id)}/${h.colour_variation ?? 0}" alt="${escapeHtml(h.class_zh)}" />
@@ -2304,7 +2848,7 @@
                   <div class="stat-bar-row">
                     <span class="stat-bar-label">生命</span>
                     <div class="stat-bar-track"><div class="stat-bar-fill hp" style="width:${hpPct}%"></div></div>
-                    <span class="stat-bar-val">${hp != null ? hp : "--"}</span>
+                    <span class="stat-bar-val">${hpText}</span>
                   </div>
                   <div class="stat-bar-row">
                     <span class="stat-bar-label">压力</span>
@@ -2372,7 +2916,7 @@
       <button class="source-item ${demoActive ? "active" : ""}" type="button" data-switch-mode="demo">
         <div>
           <div class="source-item-title">DEMO · 内置演示远征</div>
-          <div class="source-item-sub">遗迹 Lv.3 中型收集任务（含隐藏房、蹒跚者祭坛与完整 4 人小队）</div>
+          <div class="source-item-sub">遗迹 Lv.3 中型收集任务（含隐藏房、跛行者祭坛与完整 4 人小队）</div>
         </div>
         <span class="status-tag ${demoActive ? "visited" : ""}">${demoActive ? "当前" : "体验"}</span>
       </button>
@@ -2532,11 +3076,28 @@
     el.drawerClose.addEventListener("click", closeDrawer);
     el.drawerBackdrop.addEventListener("click", closeDrawer);
     el.inspectClose.addEventListener("click", clearSelection);
+    el.inspectBackToPlan.addEventListener("click", clearSelection);
 
     el.btnPlanFastest.addEventListener("click", () => toggleAutoPlan("fastest_quest"));
     el.btnPlanProfit.addEventListener("click", () => toggleAutoPlan("safe_max_profit"));
+    el.planSwitchFastest.addEventListener("click", () => {
+      if (state.autoPlanMode !== "fastest_quest") {
+        loadAutoPlan("fastest_quest", true);
+      }
+    });
+    el.planSwitchProfit.addEventListener("click", () => {
+      if (state.autoPlanMode !== "safe_max_profit") {
+        loadAutoPlan("safe_max_profit", true);
+      }
+    });
     el.planClose.addEventListener("click", clearAutoPlan);
+    el.planMinimize.addEventListener("click", () => {
+      state.planMinimized = !state.planMinimized;
+      if (state.planMinimized) state.planExpanded = false;
+      renderAutoPlanCard();
+    });
     el.planToggleSteps.addEventListener("click", () => {
+      state.planMinimized = false;
       state.planExpanded = !state.planExpanded;
       renderAutoPlanCard();
     });
@@ -2547,15 +3108,19 @@
     });
 
     el.btnFitMap.addEventListener("click", () => fitMapToView(false));
+    el.btnRotateMap.addEventListener("click", toggleMapRotation);
+    el.rotateBadge.addEventListener("click", toggleMapRotation);
 
     el.btnZoomIn.addEventListener("click", () => {
       state.cam.userMoved = true;
-      state.cam.targetScale = Math.min(3.2, state.cam.targetScale * 1.28);
+      state.cam.targetScale = Math.min(3.4, state.cam.targetScale * 1.28);
+      wakeRenderer();
     });
 
     el.btnZoomOut.addEventListener("click", () => {
       state.cam.userMoved = true;
       state.cam.targetScale = Math.max(0.28, state.cam.targetScale * 0.78);
+      wakeRenderer();
     });
 
     el.btnLegend.addEventListener("click", () => {
@@ -2581,17 +3146,59 @@
     el.standbyDemoBtn.addEventListener("click", () => switchSource({ mode: "demo" }));
     el.standbyRefreshBtn.addEventListener("click", () => switchSource({ mode: "refresh" }));
 
+    if (el.alertStrip) {
+      el.alertStrip.addEventListener("scroll", updateAlertStripOverflowCue, {
+        passive: true,
+      });
+    }
+
+    // Touch swipe-down gestures on all mobile bottom sheets
+    attachSwipeDownSheet([el.drawerDragZone], el.sideDrawer, closeDrawer);
+    attachSwipeDownSheet(
+      [el.inspectDragHandle, el.inspectHeader],
+      el.inspectCard,
+      clearSelection
+    );
+    attachSwipeDownSheet(
+      [el.planDragHandle, el.planHeader],
+      el.planCard,
+      () => {
+        if (state.planExpanded) {
+          state.planExpanded = false;
+        } else {
+          state.planMinimized = true;
+        }
+        renderAutoPlanCard();
+      }
+    );
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) wakeRenderer();
+    });
+
     const onViewportResize = () => {
       resizeCanvas();
+      syncFloatingControlsAndInsets();
+      updateAlertStripOverflowCue();
       if (state.snapshot && !state.cam.userMoved) {
         fitMapToView(true);
+      } else {
+        wakeRenderer();
       }
     };
     window.addEventListener("resize", onViewportResize);
+
     if (typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(onViewportResize);
+      const ro = new ResizeObserver(() => {
+        syncFloatingControlsAndInsets();
+        updateAlertStripOverflowCue();
+        wakeRenderer();
+      });
       ro.observe(el.canvas);
       if (el.topHud) ro.observe(el.topHud);
+      if (el.inspectCard) ro.observe(el.inspectCard);
+      if (el.planCard) ro.observe(el.planCard);
+      if (el.planBar) ro.observe(el.planBar);
     }
   }
 
@@ -2669,6 +3276,7 @@
   // Bootstrap
   // =========================================================================
 
+  syncRotationUi();
   preloadSprites();
   setupCanvasGestures();
   setupUiControls();

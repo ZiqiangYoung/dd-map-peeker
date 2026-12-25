@@ -49,14 +49,33 @@ fn demo_expedition_stats_and_alerts_are_consistent() {
         }
     }
 
-    // Demo has 3 obstacles and 2 shovels -> should trigger shovel deficit alert!
+    // Demo has 3 obstacles and 2 shovels -> should trigger shovel deficit alert with exact corridor tile target!
+    let shovel_alert = snap
+        .alerts
+        .iter()
+        .find(|a| a.message.contains("铁铲短缺"))
+        .expect("expected shovel deficit warning in demo alerts");
+    assert_eq!(shovel_alert.target_area.as_deref(), Some("cr_c"));
+    assert_eq!(shovel_alert.target_tile_key.as_deref(), Some("tile2"));
     assert!(
-        snap.alerts
-            .iter()
-            .any(|a| a.message.contains("铁铲短缺")),
-        "expected shovel deficit warning in demo alerts: {:?}",
-        snap.alerts
+        shovel_alert
+            .short_message
+            .as_deref()
+            .is_some_and(|s| s.contains("2/3"))
     );
+
+    // Secret room alert targets the corridor secret entrance tile (`cr_i` `tile3`) rather than tile0 doorway
+    let secret_alert = snap
+        .alerts
+        .iter()
+        .find(|a| a.message.contains("隐藏房间"))
+        .expect("expected secret room alert");
+    assert_eq!(secret_alert.target_area.as_deref(), Some("cr_i"));
+    assert_eq!(secret_alert.target_tile_key.as_deref(), Some("tile3"));
+
+    // Party max_hp is populated accurately per class so low-HP heroes don't look half-dead
+    assert_eq!(snap.party[0].max_hp, Some(47.0));
+    assert_eq!(snap.party[2].max_hp, Some(30.0));
 }
 
 #[test]
@@ -209,7 +228,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(wp_areas.contains(&"rm_g"));
     assert!(wp_areas.contains(&"cr_e"));
 
-    // 5. Map sprite endpoint
+    // 5. Map sprite & atmospheric background endpoints
     let resp = app
         .clone()
         .oneshot(
@@ -221,6 +240,18 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+
+    let bg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/bg/crypts")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bg_resp.status(), StatusCode::OK);
 
     // 6. Reject path traversal on assets
     let resp = app

@@ -498,6 +498,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
             class_id: "crusader".into(),
             colour_variation: 0,
             hp: Some(46.0),
+            max_hp: Some(47.0),
             stress: Some(18.0),
         },
         HeroInfo {
@@ -507,6 +508,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
             class_id: "highwayman".into(),
             colour_variation: 0,
             hp: Some(33.0),
+            max_hp: Some(33.0),
             stress: Some(34.0),
         },
         HeroInfo {
@@ -516,6 +518,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
             class_id: "plague_doctor".into(),
             colour_variation: 1,
             hp: Some(28.0),
+            max_hp: Some(30.0),
             stress: Some(22.0),
         },
         HeroInfo {
@@ -525,6 +528,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
             class_id: "vestal".into(),
             colour_variation: 2,
             hp: Some(31.0),
+            max_hp: Some(34.0),
             stress: Some(64.0),
         },
     ];
