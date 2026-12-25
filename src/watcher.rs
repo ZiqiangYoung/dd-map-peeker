@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime};
 use notify::{Event, RecursiveMode, Watcher};
 
 use crate::error::PeekerError;
-use crate::game::loader::load_expedition_with_loc;
+use crate::game::loader::load_expedition_with_loc_and_mash;
 use crate::game::localization::GameLocalization;
+use crate::game::mash::MashCatalog;
 use crate::game::model::ExpeditionSnapshot;
 
 /// Events emitted from the background save-file watcher thread to the TUI.
@@ -34,12 +35,20 @@ impl SaveWatcher {
         profile_dir: PathBuf,
         poll_interval: Duration,
         localization: Arc<GameLocalization>,
+        mash_catalog: Arc<MashCatalog>,
     ) -> (Self, Receiver<WatchEvent>) {
         let (event_tx, event_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel();
 
         let handle = thread::spawn(move || {
-            run_watch_loop(profile_dir, poll_interval, localization, event_tx, stop_rx);
+            run_watch_loop(
+                profile_dir,
+                poll_interval,
+                localization,
+                mash_catalog,
+                event_tx,
+                stop_rx,
+            );
         });
 
         (
@@ -69,6 +78,7 @@ fn run_watch_loop(
     profile_dir: PathBuf,
     poll_interval: Duration,
     localization: Arc<GameLocalization>,
+    mash_catalog: Arc<MashCatalog>,
     event_tx: mpsc::Sender<WatchEvent>,
     stop_rx: Receiver<()>,
 ) {
@@ -101,7 +111,7 @@ fn run_watch_loop(
 
         let sig = compute_signature(&profile_dir);
         if last_sig.as_ref() != Some(&sig)
-            && emit_snapshot_with_retry(&profile_dir, &localization, &event_tx)
+            && emit_snapshot_with_retry(&profile_dir, &localization, &mash_catalog, &event_tx)
         {
             last_sig = Some(sig);
         }
@@ -145,10 +155,11 @@ fn compute_signature(dir: &Path) -> FileSig {
 fn emit_snapshot_with_retry(
     profile_dir: &Path,
     localization: &GameLocalization,
+    mash_catalog: &MashCatalog,
     event_tx: &mpsc::Sender<WatchEvent>,
 ) -> bool {
     for attempt in 0..3 {
-        match load_expedition_with_loc(profile_dir, localization) {
+        match load_expedition_with_loc_and_mash(profile_dir, localization, mash_catalog) {
             Ok(snap) => {
                 let _ = event_tx.send(WatchEvent::Loaded(Box::new(snap)));
                 return true;

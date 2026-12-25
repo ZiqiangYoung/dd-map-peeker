@@ -9,8 +9,9 @@ use dd_map_peeker::error::PeekerError;
 use dd_map_peeker::game::assets::AssetResolver;
 use dd_map_peeker::game::demo::build_demo_expedition_with_loc;
 use dd_map_peeker::game::discovery::discover_profile_dir;
-use dd_map_peeker::game::loader::load_expedition_with_loc;
+use dd_map_peeker::game::loader::load_expedition_with_loc_and_mash;
 use dd_map_peeker::game::localization::GameLocalization;
+use dd_map_peeker::game::mash::MashCatalog;
 use dd_map_peeker::web;
 use dd_map_peeker::web::state::WebAppState;
 
@@ -37,11 +38,12 @@ async fn run(cli: Cli) -> dd_map_peeker::error::Result<()> {
     // Optional one-shot JSON output for debugging / scripting
     if cli.json {
         let loc = GameLocalization::from_game_dir(assets.game_dir());
+        let mash = MashCatalog::from_game_dir(assets.game_dir());
         let snap = if cli.demo {
             build_demo_expedition_with_loc(&loc)
         } else {
             let dir = discover_profile_dir(cli.profile_dir.as_deref())?;
-            load_expedition_with_loc(&dir, &loc)?
+            load_expedition_with_loc_and_mash(&dir, &loc, &mash)?
         };
         let json = serde_json::to_string_pretty(&snap)
             .map_err(|e| PeekerError::Runtime(io::Error::other(e)))?;

@@ -94,6 +94,17 @@ async fn print_startup_banner(addr: SocketAddr, state: &WebAppState) {
         println!("  官方汉化 : ℹ 未检测到官方 XML 本地化文件，已启用内置中文词典回退");
     }
 
+    let mash = state.mash_catalog();
+    if mash.is_loaded() {
+        println!(
+            "  敌方阵容 : ✓ 已加载原版遭遇表 ({} 份配置，覆盖 {} 组区域难度)",
+            mash.loaded_file_count(),
+            mash.table_count()
+        );
+    } else {
+        println!("  敌方阵容 : ℹ 未检测到本地游戏目录遭遇表，仅 DEMO 模式展示阵容");
+    }
+
     match &env.active_source {
         state::ActiveSource::Demo => {
             println!("  当前存档 : DEMO 内置演示远征");

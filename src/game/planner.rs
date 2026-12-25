@@ -130,6 +130,7 @@ struct TileNode {
     knowledge: Knowledge,
     content: TileContent,
     curio: Option<CurioInfo>,
+    encounter_summary: Option<String>,
 }
 
 struct TileGraph {
@@ -160,6 +161,7 @@ impl TileGraph {
                     knowledge: tile.knowledge,
                     content: tile.content,
                     curio: tile.curio.clone(),
+                    encounter_summary: tile.encounter.as_ref().map(|e| e.summary.clone()),
                 });
             }
         }
@@ -569,11 +571,16 @@ fn identify_quest_targets(
         "kill_boss" => {
             for (idx, n) in graph.nodes.iter().enumerate() {
                 if n.content.is_boss() {
+                    let detail = n
+                        .encounter_summary
+                        .as_deref()
+                        .map(|s| format!("敌方阵容: {s}"))
+                        .unwrap_or_else(|| "抵达 Boss 房并击败区域 Boss 即可完成任务".into());
                     targets.push(TargetSpec {
                         node: idx,
                         kind: WaypointKind::Boss,
                         title: format!("击杀 Boss · {}", area_short_label(snap, &n.area_id)),
-                        detail: "抵达 Boss 房并击败区域 Boss 即可完成任务".into(),
+                        detail,
                         value_score: 0,
                         recommended_supply: None,
                         recommended_supply_name: None,
@@ -586,11 +593,16 @@ fn identify_quest_targets(
         "cleanse" => {
             for (idx, n) in graph.nodes.iter().enumerate() {
                 if n.is_room && !n.is_secret && n.content.has_battle() {
+                    let detail = n
+                        .encounter_summary
+                        .as_deref()
+                        .map(|s| format!("{} · {}", n.content.label_zh(), s))
+                        .unwrap_or_else(|| n.content.label_zh().into());
                     targets.push(TargetSpec {
                         node: idx,
                         kind: WaypointKind::CleanseBattle,
                         title: format!("清理房间战斗 · {}", area_short_label(snap, &n.area_id)),
-                        detail: n.content.label_zh().into(),
+                        detail,
                         value_score: 0,
                         recommended_supply: None,
                         recommended_supply_name: None,
@@ -669,11 +681,16 @@ fn identify_quest_targets(
             // Generic / plot_quest fallback: prefer Boss -> Quest targets -> Room battles -> 90% rooms
             for (idx, n) in graph.nodes.iter().enumerate() {
                 if n.content.is_boss() {
+                    let detail = n
+                        .encounter_summary
+                        .as_deref()
+                        .map(|s| format!("剧情 Boss · {s}"))
+                        .unwrap_or_else(|| "剧情 Boss 目标".into());
                     targets.push(TargetSpec {
                         node: idx,
                         kind: WaypointKind::Boss,
                         title: format!("Boss · {}", area_short_label(snap, &n.area_id)),
-                        detail: "剧情 Boss 目标".into(),
+                        detail,
                         value_score: 0,
                         recommended_supply: None,
                         recommended_supply_name: None,

@@ -8,7 +8,8 @@ use dd_map_peeker::dson::dd_hash_i32;
 use dd_map_peeker::game::assets::AssetResolver;
 use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_with_loc};
 use dd_map_peeker::game::localization::GameLocalization;
-use dd_map_peeker::game::model::TileContent;
+use dd_map_peeker::game::mash::MashCatalog;
+use dd_map_peeker::game::model::{AreaKind, TileContent};
 use dd_map_peeker::game::pathfinder::compute_route;
 use dd_map_peeker::game::planner::{PlanMode, compute_auto_plan};
 use dd_map_peeker::web::build_router;
@@ -26,6 +27,27 @@ fn demo_expedition_stats_and_alerts_are_consistent() {
     assert_eq!(snap.stats.quest_objectives.len(), 3);
     assert_eq!(snap.stats.secret_locations.len(), 2); // sec0 + cr_i entrance
     assert_eq!(snap.stats.danger_curios.len(), 1); // Shambler's Altar
+    assert_eq!(
+        snap.stats.battles_list.len(),
+        snap.stats.room_battles + snap.stats.corridor_battles
+    );
+    assert_eq!(snap.stats.battles_list.len(), 10);
+
+    // Every battle tile in demo should carry a localized encounter lineup
+    for area in snap.map.areas.values() {
+        for tile in &area.tiles {
+            if tile.content.has_battle() {
+                let enc = tile
+                    .encounter
+                    .as_ref()
+                    .expect("battle tile must have encounter");
+                assert!(!enc.enemies.is_empty());
+                assert!(!enc.summary.is_empty());
+            } else {
+                assert!(tile.encounter.is_none());
+            }
+        }
+    }
 
     // Demo has 3 obstacles and 2 shovels -> should trigger shovel deficit alert!
     assert!(
@@ -105,6 +127,18 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["state"]["status"], "active");
     assert_eq!(json["state"]["snapshot"]["dungeon_id"], "crypts");
+    assert_eq!(
+        json["state"]["snapshot"]["stats"]["battles_list"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+    assert!(
+        json["state"]["snapshot"]["map"]["areas"]["rm_c"]["tiles"][0]["encounter"]["summary"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
 
     // 3. Route planning API
     let resp = app
@@ -495,4 +529,116 @@ fn localization_enforces_three_tier_priority_and_preserves_tactics() {
         "tactical alerts should use localized supply names: {:?}",
         snap.alerts
     );
+}
+
+#[test]
+fn mash_catalog_resolves_base_dlc_named_and_boss_encounters() {
+    let mut loc = GameLocalization::fallback_only();
+    loc.load_xml_str(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<root>
+  <language id="schinese">
+    <entry id="str_monstername_fungal_bloat_B"><![CDATA[真菌撕扯者]]></entry>
+    <entry id="str_monstername_fungal_artillery_B"><![CDATA[真菌炮台]]></entry>
+    <entry id="str_monstername_crone_B"><![CDATA[老巫妪]]></entry>
+    <entry id="str_monstername_spider_webber_B"><![CDATA[巨型结网蛛]]></entry>
+    <entry id="str_monstername_spider_spitter_B"><![CDATA[巨型喷毒蛛]]></entry>
+    <entry id="str_monstername_carrion_eater_big_A"><![CDATA[大型食腐虫]]></entry>
+    <entry id="str_monstername_sycophant_B"><![CDATA[谄媚者]]></entry>
+    <entry id="str_monstername_tick_zombie_B"><![CDATA[祈求者]]></entry>
+    <entry id="str_monstername_castellan_B"><![CDATA[城主]]></entry>
+    <entry id="str_monstername_cauldron_empty_B"><![CDATA[大锅]]></entry>
+    <entry id="str_monstername_hag_B"><![CDATA[女巫]]></entry>
+  </language>
+</root>"#,
+    );
+
+    let mut mash = MashCatalog::empty();
+    mash.load_table_str(
+        "weald",
+        3,
+        r#"
+hall: .chance 2 .types spider_webber_B spider_webber_B spider_spitter_B
+room: .chance 1 .types fungal_bloat_B fungal_bloat_B fungal_artillery_B crone_B
+boss: .chance 1 .types cauldron_empty_B hag_B
+"#,
+    );
+    // Merging a DLC supplement with both hall: and named: must NOT shift base hall indices!
+    mash.merge_named_str(
+        "weald",
+        3,
+        r#"
+hall: .chance 0.5 .types sycophant_B
+named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B castellan_B
+"#,
+    );
+
+    // Base hall index 0 stays intact
+    let hall = mash
+        .resolve_tile_encounter(
+            "weald",
+            3,
+            AreaKind::Corridor,
+            TileContent::Battle,
+            Some(0),
+            Some(0),
+            None,
+            &[],
+            &loc,
+        )
+        .expect("hall encounter");
+    assert_eq!(hall.summary, "巨型结网蛛 ×2、巨型喷毒蛛");
+
+    // Room battle + curio (mash_type = 1, mash_index = 0)
+    let room = mash
+        .resolve_tile_encounter(
+            "weald",
+            3,
+            AreaKind::Room,
+            TileContent::BattleAndCurio,
+            Some(1),
+            Some(0),
+            None,
+            &[],
+            &loc,
+        )
+        .expect("room encounter");
+    assert_eq!(room.summary, "真菌撕扯者 ×2、真菌炮台、老巫妪");
+    assert_eq!(room.monster_ids.len(), 4);
+
+    // DLC named encounter lookup
+    let named = mash
+        .resolve_tile_encounter(
+            "weald",
+            3,
+            AreaKind::Room,
+            TileContent::Battle,
+            Some(3),
+            Some(0),
+            Some("infested_egg_cluster_1"),
+            &[],
+            &loc,
+        )
+        .expect("named DLC encounter");
+    assert_eq!(named.mash_type, "named");
+    assert_eq!(named.summary, "祈求者、谄媚者、城主");
+
+    // Boss goal fallback
+    let boss = mash
+        .resolve_tile_encounter(
+            "weald",
+            3,
+            AreaKind::Room,
+            TileContent::BossBattle,
+            Some(7),
+            Some(-1),
+            None,
+            &["kill_hag_B".into()],
+            &loc,
+        )
+        .expect("boss goal encounter");
+    assert_eq!(boss.summary, "大锅、女巫");
+
+    // Legacy Warrens typo alias still resolves to official Chinese name
+    assert_eq!(loc.monster_name("carrion_eater_large_A"), "大型食腐虫");
 }

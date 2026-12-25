@@ -370,20 +370,35 @@ impl GameLocalization {
     }
 
     /// Resolve a monster/enemy name:
-    /// 1. Official `str_monstername_<id>` (also trying `_A`/`_B`/`_C`/`_D` tier suffixes)
+    /// 1. Official `str_monstername_<id>` (handling `_A`/`_B`/`_C`/`_D`/`_E` tier suffixes and legacy aliases)
     /// 2. Built-in fallback
     /// 3. Raw `monster_id`.
     pub fn monster_name(&self, monster_id: &str) -> String {
         if let Some(official) = self.monsters.get(monster_id) {
             return official.clone();
         }
-        for suffix in ["_A", "_B", "_C", "_D"] {
-            let tiered = format!("{monster_id}{suffix}");
+        // Legacy Warrens mash typo (`carrion_eater_large_*` -> `carrion_eater_big_*`)
+        if monster_id.contains("_large_") {
+            let aliased = monster_id.replace("_large_", "_big_");
+            if let Some(official) = self.monsters.get(&aliased) {
+                return official.clone();
+            }
+        }
+        let base = strip_monster_tier(monster_id);
+        if base != monster_id
+            && let Some(official) = self.monsters.get(base)
+        {
+            return official.clone();
+        }
+        for suffix in ["_A", "_B", "_C", "_D", "_E"] {
+            let tiered = format!("{base}{suffix}");
             if let Some(official) = self.monsters.get(&tiered) {
                 return official.clone();
             }
         }
-        if let Some(fallback) = catalog::fallback_monster_name(monster_id) {
+        if let Some(fallback) = catalog::fallback_monster_name(monster_id)
+            .or_else(|| catalog::fallback_monster_name(base))
+        {
             return fallback.to_string();
         }
         monster_id.to_string()
@@ -701,6 +716,15 @@ fn unescape_xml_entities_into(input: &str, out: &mut String) {
         rest = after;
     }
     out.push_str(rest);
+}
+
+fn strip_monster_tier(id: &str) -> &str {
+    for suffix in ["_A", "_B", "_C", "_D", "_E"] {
+        if let Some(base) = id.strip_suffix(suffix) {
+            return base;
+        }
+    }
+    id
 }
 
 /// Strip Darkest Dungeon inline `{colour_start|...}` / `{colour_end}` markup tags and trim.

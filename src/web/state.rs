@@ -8,8 +8,9 @@ use tokio::sync::{RwLock, broadcast};
 use crate::game::assets::AssetResolver;
 use crate::game::demo::build_demo_expedition_with_loc;
 use crate::game::discovery::{discover_profile_dir, list_profiles, make_profile_label};
-use crate::game::loader::load_expedition_with_loc;
+use crate::game::loader::load_expedition_with_loc_and_mash;
 use crate::game::localization::GameLocalization;
+use crate::game::mash::MashCatalog;
 use crate::game::model::{ExpeditionSnapshot, ProfileCandidate};
 use crate::game::pathfinder::{RoutePlan, compute_route};
 use crate::game::planner::{AutoRoutePlan, PlanMode, compute_auto_plan_with_loc};
@@ -52,6 +53,7 @@ pub struct ServerEnvelope {
     pub profiles: Vec<ProfileCandidate>,
     pub assets_original: bool,
     pub localization_official: bool,
+    pub mash_tables_loaded: bool,
     pub game_dir: Option<String>,
     pub active_source: ActiveSource,
 }
@@ -84,6 +86,7 @@ pub struct WebAppState {
     inner: RwLock<InnerState>,
     assets: AssetResolver,
     localization: Arc<GameLocalization>,
+    mash_catalog: Arc<MashCatalog>,
     tx: broadcast::Sender<Arc<String>>,
 }
 
@@ -95,7 +98,15 @@ impl WebAppState {
         assets: AssetResolver,
     ) -> Arc<Self> {
         let localization = Arc::new(GameLocalization::from_game_dir(assets.game_dir()));
-        Self::with_localization(explicit_profile, demo_mode, poll_interval, assets, localization)
+        let mash_catalog = Arc::new(MashCatalog::from_game_dir(assets.game_dir()));
+        Self::with_localization_and_mash(
+            explicit_profile,
+            demo_mode,
+            poll_interval,
+            assets,
+            localization,
+            mash_catalog,
+        )
     }
 
     pub fn with_localization(
@@ -104,6 +115,25 @@ impl WebAppState {
         poll_interval: Duration,
         assets: AssetResolver,
         localization: Arc<GameLocalization>,
+    ) -> Arc<Self> {
+        let mash_catalog = Arc::new(MashCatalog::from_game_dir(assets.game_dir()));
+        Self::with_localization_and_mash(
+            explicit_profile,
+            demo_mode,
+            poll_interval,
+            assets,
+            localization,
+            mash_catalog,
+        )
+    }
+
+    pub fn with_localization_and_mash(
+        explicit_profile: Option<PathBuf>,
+        demo_mode: bool,
+        poll_interval: Duration,
+        assets: AssetResolver,
+        localization: Arc<GameLocalization>,
+        mash_catalog: Arc<MashCatalog>,
     ) -> Arc<Self> {
         let (tx, _) = broadcast::channel(32);
 
@@ -116,7 +146,8 @@ impl WebAppState {
             )
         } else if let Ok(dir) = discover_profile_dir(explicit_profile.as_deref()) {
             let label = make_profile_label(&dir);
-            let state = match load_expedition_with_loc(&dir, &localization) {
+            let state = match load_expedition_with_loc_and_mash(&dir, &localization, &mash_catalog)
+            {
                 Ok(snap) => ViewState::Active {
                     snapshot: Box::new(snap),
                 },
@@ -151,6 +182,7 @@ impl WebAppState {
             }),
             assets,
             localization,
+            mash_catalog,
             tx,
         });
 
@@ -173,6 +205,10 @@ impl WebAppState {
         &self.localization
     }
 
+    pub fn mash_catalog(&self) -> &MashCatalog {
+        &self.mash_catalog
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<String>> {
         self.tx.subscribe()
     }
@@ -186,6 +222,7 @@ impl WebAppState {
             profiles,
             assets_original: self.assets.has_original_assets(),
             localization_official: self.localization.has_official_localization(),
+            mash_tables_loaded: self.mash_catalog.is_loaded(),
             game_dir: self
                 .assets
                 .game_dir()
@@ -256,7 +293,11 @@ impl WebAppState {
     async fn switch_to_profile(self: &Arc<Self>, dir: PathBuf) -> ServerEnvelope {
         let canonical = std::fs::canonicalize(&dir).unwrap_or(dir);
         let label = make_profile_label(&canonical);
-        let new_state = match load_expedition_with_loc(&canonical, &self.localization) {
+        let new_state = match load_expedition_with_loc_and_mash(
+            &canonical,
+            &self.localization,
+            &self.mash_catalog,
+        ) {
             Ok(snap) => ViewState::Active {
                 snapshot: Box::new(snap),
             },
@@ -293,6 +334,7 @@ impl WebAppState {
             profile_dir.clone(),
             poll_interval,
             Arc::clone(&self.localization),
+            Arc::clone(&self.mash_catalog),
         );
         let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
 

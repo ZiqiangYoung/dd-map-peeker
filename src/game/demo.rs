@@ -5,10 +5,21 @@ use crate::dson::dd_hash_i32;
 use crate::game::catalog::{CurioRisk, curio_tactic_by_id};
 use crate::game::loader::recompute_stats_and_alerts_with_loc;
 use crate::game::localization::GameLocalization;
+use crate::game::mash::build_encounter_info;
 use crate::game::model::{
-    Area, AreaKind, CurioInfo, DungeonMap, ExpeditionSnapshot, ExpeditionStats, HeroInfo,
-    Knowledge, LootItem, SupplyStack, Tile, TileContent,
+    Area, AreaKind, CurioInfo, DungeonMap, EncounterInfo, ExpeditionSnapshot, ExpeditionStats,
+    HeroInfo, Knowledge, LootItem, SupplyStack, Tile, TileContent,
 };
+
+fn make_encounter(
+    mash_type: &str,
+    mash_index: i32,
+    monsters: &[&str],
+    loc: &GameLocalization,
+) -> EncounterInfo {
+    let ids: Vec<String> = monsters.iter().map(|s| (*s).to_string()).collect();
+    build_encounter_info(mash_type, Some(mash_index), None, &ids, loc)
+}
 
 fn make_curio(id: &str, loc: &GameLocalization) -> CurioInfo {
     let h = dd_hash_i32(id);
@@ -48,6 +59,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
                         knowledge: Knowledge,
                         content: TileContent,
                         curio: Option<CurioInfo>,
+                        encounter: Option<EncounterInfo>,
                         is_entrance: bool| {
         let is_secret = id.starts_with("sec");
         let gx = mx.round() as i32;
@@ -71,6 +83,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
                     knowledge,
                     content,
                     curio,
+                    encounter,
                     door_to: None,
                 }],
                 endpoints: None,
@@ -86,8 +99,8 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
     //            │             │  (*)        │
     //           [H] ───────── [I] ───────── [J]
     //
-    add_room("rm_a", 0.0, 7.0, Knowledge::Visited, TileContent::EmptyRoom, None, true);
-    add_room("rm_b", 7.0, 7.0, Knowledge::Visited, TileContent::EmptyRoom, None, false);
+    add_room("rm_a", 0.0, 7.0, Knowledge::Visited, TileContent::EmptyRoom, None, None, true);
+    add_room("rm_b", 7.0, 7.0, Knowledge::Visited, TileContent::EmptyRoom, None, None, false);
     add_room(
         "rm_c",
         14.0,
@@ -95,6 +108,12 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Scouted,
         TileContent::BattleAndCurio,
         Some(make_curio("holy_fountain", loc)),
+        Some(make_encounter(
+            "room",
+            2,
+            &["skeleton_defender_B", "skeleton_common_B", "skeleton_courtier_B", "skeleton_arbalist_B"],
+            loc,
+        )),
         false,
     );
     add_room(
@@ -104,6 +123,12 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         TileContent::BattleAndQuestCurio,
         Some(make_curio("reliquary", loc)),
+        Some(make_encounter(
+            "room",
+            11,
+            &["skeleton_captain_B", "skeleton_courtier_B", "skeleton_courtier_B"],
+            loc,
+        )),
         false,
     );
     add_room(
@@ -113,6 +138,12 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Scouted,
         TileContent::BattleAndTreasure,
         Some(make_curio("heirloom_chest", loc)),
+        Some(make_encounter(
+            "room",
+            6,
+            &["cultist_brawler_B", "cultist_brawler_B", "cultist_witch_B", "cultist_witch_B"],
+            loc,
+        )),
         false,
     );
     add_room(
@@ -122,6 +153,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         TileContent::Curio,
         Some(make_curio("altar_of_light", loc)),
+        None,
         false,
     );
     add_room(
@@ -131,6 +163,12 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         TileContent::BattleAndQuestCurio,
         Some(make_curio("reliquary", loc)),
+        Some(make_encounter(
+            "room",
+            14,
+            &["gargoyle_B", "ghoul_B", "gargoyle_B"],
+            loc,
+        )),
         false,
     );
     add_room(
@@ -140,6 +178,12 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         TileContent::Battle,
         None,
+        Some(make_encounter(
+            "room",
+            8,
+            &["skeleton_defender_B", "skeleton_defender_B", "skeleton_arbalist_B", "skeleton_arbalist_B"],
+            loc,
+        )),
         false,
     );
     add_room(
@@ -149,6 +193,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         TileContent::Curio,
         Some(make_curio("confession_booth", loc)),
+        None,
         false,
     );
     add_room(
@@ -158,6 +203,12 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         TileContent::BattleAndTreasure,
         Some(make_curio("locked_display_cabinet", loc)),
+        Some(make_encounter(
+            "room",
+            19,
+            &["brigand_blood_B", "brigand_cutthroat_B", "brigand_fusilier_B"],
+            loc,
+        )),
         false,
     );
     // Secret room tucked near cr_i (authentic .5 offset like real DD maps!)
@@ -168,7 +219,16 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Hidden,
         TileContent::SecretTreasure,
         Some(make_curio("secret_stash", loc)),
+        None,
         false,
+    );
+
+    type CorridorEvent<'a> = (
+        usize,
+        TileContent,
+        Option<CurioInfo>,
+        Option<EncounterInfo>,
+        Option<&'a str>,
     );
 
     #[allow(clippy::too_many_arguments)]
@@ -177,11 +237,12 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
                             end_b: &str,
                             knowledge: Knowledge,
                             coords: &[(f32, f32)],
-                            events: &[(usize, TileContent, Option<CurioInfo>, Option<&str>)]| {
+                            events: &[CorridorEvent<'_>]| {
         let mut tiles = Vec::with_capacity(coords.len());
         for (idx, &(mx, my)) in coords.iter().enumerate() {
             let mut content = TileContent::Empty;
             let mut curio = None;
+            let mut encounter = None;
             let mut door_to = if idx == 0 {
                 Some(end_a.to_string())
             } else if idx + 1 == coords.len() {
@@ -190,9 +251,10 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
                 None
             };
 
-            if let Some((_, c, cur, door)) = events.iter().find(|(i, _, _, _)| *i == idx) {
+            if let Some((_, c, cur, enc, door)) = events.iter().find(|(i, _, _, _, _)| *i == idx) {
                 content = *c;
                 curio = cur.clone();
+                encounter = enc.clone();
                 if let Some(d) = door {
                     door_to = Some((*d).to_string());
                 }
@@ -211,6 +273,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
                 knowledge,
                 content,
                 curio,
+                encounter,
                 door_to,
             });
         }
@@ -235,7 +298,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         "rm_b",
         Knowledge::Visited,
         &[(1.0, 7.0), (2.0, 7.0), (3.0, 7.0), (4.0, 7.0), (5.0, 7.0), (6.0, 7.0)],
-        &[(2, TileContent::Curio, Some(make_curio("sconce", loc)), None)],
+        &[(2, TileContent::Curio, Some(make_curio("sconce", loc)), None, None)],
     );
     add_corridor(
         "cr_b",
@@ -244,9 +307,20 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Scouted,
         &[(8.0, 7.0), (9.0, 7.0), (10.0, 7.0), (11.0, 7.0), (12.0, 7.0), (13.0, 7.0)],
         &[
-            (1, TileContent::Trap, None, None),
-            (3, TileContent::Battle, None, None),
-            (4, TileContent::Curio, Some(make_curio("decorative_urn", loc)), None),
+            (1, TileContent::Trap, None, None, None),
+            (
+                3,
+                TileContent::Battle,
+                None,
+                Some(make_encounter(
+                    "hall",
+                    4,
+                    &["skeleton_common_B", "skeleton_common_B", "skeleton_courtier_B"],
+                    loc,
+                )),
+                None,
+            ),
+            (4, TileContent::Curio, Some(make_curio("decorative_urn", loc)), None, None),
         ],
     );
     add_corridor(
@@ -256,8 +330,8 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         &[(15.0, 7.0), (16.0, 7.0), (17.0, 7.0), (18.0, 7.0), (19.0, 7.0), (20.0, 7.0)],
         &[
-            (2, TileContent::Obstacle, None, None),
-            (4, TileContent::Curio, Some(make_curio("alchemy_table", loc)), None),
+            (2, TileContent::Obstacle, None, None, None),
+            (4, TileContent::Curio, Some(make_curio("alchemy_table", loc)), None, None),
         ],
     );
     add_corridor(
@@ -267,8 +341,8 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Scouted,
         &[(7.0, 6.0), (7.0, 5.0), (7.0, 4.0), (7.0, 3.0), (7.0, 2.0), (7.0, 1.0)],
         &[
-            (2, TileContent::HungerCheck, None, None),
-            (4, TileContent::Curio, Some(make_curio("suit_of_armor", loc)), None),
+            (2, TileContent::HungerCheck, None, None, None),
+            (4, TileContent::Curio, Some(make_curio("suit_of_armor", loc)), None, None),
         ],
     );
     add_corridor(
@@ -278,8 +352,19 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         &[(8.0, 0.0), (9.0, 0.0), (10.0, 0.0), (11.0, 0.0), (12.0, 0.0), (13.0, 0.0)],
         &[
-            (2, TileContent::Battle, None, None),
-            (4, TileContent::Curio, Some(make_curio("reliquary", loc)), None),
+            (
+                2,
+                TileContent::Battle,
+                None,
+                Some(make_encounter(
+                    "hall",
+                    18,
+                    &["spider_webber_B", "spider_webber_B", "spider_spitter_B", "spider_spitter_B"],
+                    loc,
+                )),
+                None,
+            ),
+            (4, TileContent::Curio, Some(make_curio("reliquary", loc)), None, None),
         ],
     );
     add_corridor(
@@ -289,8 +374,8 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         &[(15.0, 0.0), (16.0, 0.0), (17.0, 0.0), (18.0, 0.0), (19.0, 0.0), (20.0, 0.0)],
         &[
-            (2, TileContent::Trap, None, None),
-            (4, TileContent::Obstacle, None, None),
+            (2, TileContent::Trap, None, None, None),
+            (4, TileContent::Obstacle, None, None, None),
         ],
     );
     add_corridor(
@@ -299,7 +384,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         "rm_f",
         Knowledge::Unexplored,
         &[(14.0, 6.0), (14.0, 5.0), (14.0, 4.0), (14.0, 3.0), (14.0, 2.0), (14.0, 1.0)],
-        &[(3, TileContent::Curio, Some(make_curio("shamblers_altar", loc)), None)],
+        &[(3, TileContent::Curio, Some(make_curio("shamblers_altar", loc)), None, None)],
     );
     add_corridor(
         "cr_h",
@@ -308,8 +393,19 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         &[(7.0, 8.0), (7.0, 9.0), (7.0, 10.0), (7.0, 11.0), (7.0, 12.0), (7.0, 13.0)],
         &[
-            (2, TileContent::Curio, Some(make_curio("iron_maiden", loc)), None),
-            (4, TileContent::Battle, None, None),
+            (2, TileContent::Curio, Some(make_curio("iron_maiden", loc)), None, None),
+            (
+                4,
+                TileContent::Battle,
+                None,
+                Some(make_encounter(
+                    "hall",
+                    12,
+                    &["skeleton_common_B", "cultist_brawler_B", "cultist_witch_B"],
+                    loc,
+                )),
+                None,
+            ),
         ],
     );
     add_corridor(
@@ -319,8 +415,8 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         &[(14.0, 8.0), (14.0, 9.0), (14.0, 10.0), (14.0, 11.0), (14.0, 12.0), (14.0, 13.0)],
         &[
-            (1, TileContent::HungerCheck, None, None),
-            (3, TileContent::SecretEntrance, None, Some("sec0")),
+            (1, TileContent::HungerCheck, None, None, None),
+            (3, TileContent::SecretEntrance, None, None, Some("sec0")),
         ],
     );
     add_corridor(
@@ -329,7 +425,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         "rm_i",
         Knowledge::Unexplored,
         &[(8.0, 14.0), (9.0, 14.0), (10.0, 14.0), (11.0, 14.0), (12.0, 14.0), (13.0, 14.0)],
-        &[(3, TileContent::Curio, Some(make_curio("locked_sarcophagus", loc)), None)],
+        &[(3, TileContent::Curio, Some(make_curio("locked_sarcophagus", loc)), None, None)],
     );
     add_corridor(
         "cr_k",
@@ -338,8 +434,8 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         Knowledge::Unexplored,
         &[(15.0, 14.0), (16.0, 14.0), (17.0, 14.0), (18.0, 14.0), (19.0, 14.0), (20.0, 14.0)],
         &[
-            (2, TileContent::Obstacle, None, None),
-            (4, TileContent::Trap, None, None),
+            (2, TileContent::Obstacle, None, None, None),
+            (4, TileContent::Trap, None, None, None),
         ],
     );
     add_corridor(
@@ -348,7 +444,18 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         "rm_j",
         Knowledge::Unexplored,
         &[(21.0, 8.0), (21.0, 9.0), (21.0, 10.0), (21.0, 11.0), (21.0, 12.0), (21.0, 13.0)],
-        &[(2, TileContent::Battle, None, None)],
+        &[(
+            2,
+            TileContent::Battle,
+            None,
+            Some(make_encounter(
+                "hall",
+                25,
+                &["skeleton_defender_B", "skeleton_courtier_B", "madman_B"],
+                loc,
+            )),
+            None,
+        )],
     );
     add_corridor(
         "cr_m",
@@ -356,7 +463,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         "rm_d",
         Knowledge::Unexplored,
         &[(21.0, 1.0), (21.0, 2.0), (21.0, 3.0), (21.0, 4.0), (21.0, 5.0), (21.0, 6.0)],
-        &[(3, TileContent::Curio, Some(make_curio("crate", loc)), None)],
+        &[(3, TileContent::Curio, Some(make_curio("crate", loc)), None, None)],
     );
 
     let supply_pairs = [

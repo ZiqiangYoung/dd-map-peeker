@@ -6,24 +6,37 @@ use crate::error::{PeekerError, Result};
 use crate::game::catalog::{CurioRisk, curio_tactic_by_id};
 use crate::game::discovery::make_profile_label;
 use crate::game::localization::GameLocalization;
+use crate::game::mash::MashCatalog;
 use crate::game::model::{
     AlertSeverity, Area, AreaKind, CurioInfo, DungeonMap, ExpeditionSnapshot, ExpeditionStats,
     HeroInfo, Knowledge, LootItem, ObjectiveCategory, ObjectiveRef, SupplyStack, TacticalAlert,
     Tile, TileContent,
 };
 
-/// Strictly read-only loader using built-in fallback localization.
-/// Prefer [`load_expedition_with_loc`] whenever a [`GameLocalization`] instance is available.
+/// Strictly read-only loader using built-in fallback localization and no local mash tables.
+/// Prefer [`load_expedition_with_loc_and_mash`] whenever game data is available.
 pub fn load_expedition(profile_dir: &Path) -> Result<ExpeditionSnapshot> {
     let loc = GameLocalization::fallback_only();
-    load_expedition_with_loc(profile_dir, &loc)
+    let mash = MashCatalog::empty();
+    load_expedition_with_loc_and_mash(profile_dir, &loc, &mash)
 }
 
-/// Strictly read-only loader that parses Darkest Dungeon's binary save files
-/// in `profile_dir` into a rich `ExpeditionSnapshot` localized with `loc`.
+/// Strictly read-only loader using `loc` and no local mash tables.
 pub fn load_expedition_with_loc(
     profile_dir: &Path,
     loc: &GameLocalization,
+) -> Result<ExpeditionSnapshot> {
+    let mash = MashCatalog::empty();
+    load_expedition_with_loc_and_mash(profile_dir, loc, &mash)
+}
+
+/// Strictly read-only loader that parses Darkest Dungeon's binary save files
+/// in `profile_dir` into a rich `ExpeditionSnapshot` localized with `loc`
+/// and enriched with predicted enemy encounters from `mash`.
+pub fn load_expedition_with_loc_and_mash(
+    profile_dir: &Path,
+    loc: &GameLocalization,
+    mash: &MashCatalog,
 ) -> Result<ExpeditionSnapshot> {
     let map_path = profile_dir.join("persist.map.json");
     if !map_path.is_file() {
@@ -111,7 +124,17 @@ pub fn load_expedition_with_loc(
 
     let (supplies, extra_loot) = extract_inventory(raid_root, loc);
 
-    let map = build_dungeon_map(sta_areas, dyn_areas, &entrance_id, &curio_lookup)?;
+    let map = build_dungeon_map(
+        sta_areas,
+        dyn_areas,
+        &entrance_id,
+        &curio_lookup,
+        &dungeon_id,
+        difficulty,
+        &goal_ids,
+        loc,
+        mash,
+    )?;
 
     let mut snapshot = ExpeditionSnapshot {
         profile_label: make_profile_label(profile_dir),
@@ -482,11 +505,17 @@ fn extract_inventory(
     (supplies, extra_loot)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_dungeon_map(
     sta_areas: &BTreeMap<String, DsonValue>,
     dyn_areas: &BTreeMap<String, DsonValue>,
     entrance_id: &str,
     curio_lookup: &HashMap<i32, CurioInfo>,
+    dungeon_id: &str,
+    difficulty: i32,
+    goal_ids: &[String],
+    loc: &GameLocalization,
+    mash: &MashCatalog,
 ) -> Result<DungeonMap> {
     let mut xs = Vec::new();
     let mut ys = Vec::new();
@@ -579,17 +608,38 @@ fn build_dungeon_map(
                 .and_then(|t| t.get("curio_prop"))
                 .and_then(DsonValue::as_i32)
                 .unwrap_or(0);
+            let mash_type = dt_tile
+                .and_then(|t| t.get("mash_type"))
+                .and_then(DsonValue::as_i32);
+            let mash_index = dt_tile
+                .and_then(|t| t.get("mash_index"))
+                .and_then(DsonValue::as_i32);
+            let mash_name = dt_tile
+                .and_then(|t| t.get("mash_name"))
+                .and_then(DsonValue::as_str);
             let door_to = st_tile
                 .get_path(&["door_to", "area_to"])
                 .and_then(DsonValue::as_str)
                 .filter(|s| !s.is_empty() && *s != "none")
                 .map(str::to_string);
 
+            let content = TileContent::from_code(content_code);
             let curio = if curio_hash != 0 {
                 curio_lookup.get(&curio_hash).cloned()
             } else {
                 None
             };
+            let encounter = mash.resolve_tile_encounter(
+                dungeon_id,
+                difficulty,
+                kind,
+                content,
+                mash_type,
+                mash_index,
+                mash_name,
+                goal_ids,
+                loc,
+            );
 
             coord_index.insert((gx, gy), (aid.clone(), tiles.len()));
             tiles.push(Tile {
@@ -600,8 +650,9 @@ fn build_dungeon_map(
                 gx,
                 gy,
                 knowledge: tile_knowledge,
-                content: TileContent::from_code(content_code),
+                content,
                 curio,
+                encounter,
                 door_to,
             });
         }
@@ -673,13 +724,33 @@ pub fn recompute_stats_and_alerts_with_loc(
                 if let Some(tile) = area.tiles.first() {
                     if tile.content.has_battle() {
                         stats.room_battles += 1;
+                        let lineup = tile
+                            .encounter
+                            .as_ref()
+                            .map(|e| e.summary.as_str())
+                            .unwrap_or_else(|| tile.content.label_zh());
+                        stats.battles_list.push(ObjectiveRef {
+                            area_id: area.id.clone(),
+                            tile_key: Some(tile.key.clone()),
+                            category: if tile.content.is_boss() {
+                                ObjectiveCategory::Boss
+                            } else {
+                                ObjectiveCategory::Battle
+                            },
+                            summary: format!("房间 {} · {}", area.id, lineup),
+                        });
                     }
                     if tile.content.is_boss() {
+                        let boss_summary = tile
+                            .encounter
+                            .as_ref()
+                            .map(|e| format!("Boss 房 {} · {}", area.id, e.summary))
+                            .unwrap_or_else(|| format!("Boss 房 {}", area.id));
                         stats.quest_objectives.push(ObjectiveRef {
                             area_id: area.id.clone(),
                             tile_key: Some(tile.key.clone()),
                             category: ObjectiveCategory::Boss,
-                            summary: format!("Boss 房 {}", area.id),
+                            summary: boss_summary,
                         });
                     }
                     if let Some(curio) = &tile.curio {
@@ -732,6 +803,21 @@ pub fn recompute_stats_and_alerts_with_loc(
                 for tile in &area.tiles {
                     if tile.content.has_battle() {
                         stats.corridor_battles += 1;
+                        let lineup = tile
+                            .encounter
+                            .as_ref()
+                            .map(|e| e.summary.as_str())
+                            .unwrap_or_else(|| tile.content.label_zh());
+                        stats.battles_list.push(ObjectiveRef {
+                            area_id: area.id.clone(),
+                            tile_key: Some(tile.key.clone()),
+                            category: if tile.content.is_boss() {
+                                ObjectiveCategory::Boss
+                            } else {
+                                ObjectiveCategory::Battle
+                            },
+                            summary: format!("{} ({}) {} · {}", area.id, ep, tile.key, lineup),
+                        });
                     }
                     match tile.content {
                         TileContent::Trap => {

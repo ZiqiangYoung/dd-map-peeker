@@ -248,6 +248,29 @@ pub struct CurioInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct EnemyGroup {
+    pub id: String,
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EncounterInfo {
+    /// Encounter source category: `"hall"`, `"room"`, `"boss"`, `"named"`, `"stall"`, `"trap"`.
+    pub mash_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mash_index: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mash_name: Option<String>,
+    /// Raw monster IDs in rank order (front -> back).
+    pub monster_ids: Vec<String>,
+    /// Aggregated enemy groups preserving first-seen order.
+    pub enemies: Vec<EnemyGroup>,
+    /// Compact human-readable composition summary (e.g. `"真菌撕扯者 ×2、真菌炮台、老巫妪"`).
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Tile {
     pub index: usize,
     pub key: String,
@@ -260,6 +283,8 @@ pub struct Tile {
     pub knowledge: Knowledge,
     pub content: TileContent,
     pub curio: Option<CurioInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encounter: Option<EncounterInfo>,
     pub door_to: Option<String>,
 }
 
@@ -367,6 +392,7 @@ pub enum ObjectiveCategory {
     Quest,
     Secret,
     Boss,
+    Battle,
     Obstacle,
     Hunger,
     Trap,
@@ -385,6 +411,7 @@ pub struct ExpeditionStats {
     pub curios_total: usize,
     pub quest_objectives: Vec<ObjectiveRef>,
     pub secret_locations: Vec<ObjectiveRef>,
+    pub battles_list: Vec<ObjectiveRef>,
     pub obstacles_list: Vec<ObjectiveRef>,
     pub hunger_list: Vec<ObjectiveRef>,
     pub traps_list: Vec<ObjectiveRef>,

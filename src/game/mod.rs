@@ -4,6 +4,7 @@ pub mod demo;
 pub mod discovery;
 pub mod loader;
 pub mod localization;
+pub mod mash;
 pub mod model;
 pub mod pathfinder;
 pub mod planner;

@@ -880,6 +880,7 @@ pub fn fallback_loot_name(item_type: &str, item_id: &str) -> Option<&'static str
 
 pub fn fallback_monster_name(id: &str) -> Option<&'static str> {
     match id {
+        // Bosses
         "necromancer" => Some("死灵法师"),
         "prophet" => Some("先知"),
         "hag" => Some("老巫婆"),
@@ -896,7 +897,33 @@ pub fn fallback_monster_name(id: &str) -> Option<&'static str> {
         "countess" => Some("伯爵夫人"),
         "miller" => Some("磨坊主"),
         "sleeper" => Some("沉睡者"),
-        "thing_from_the_stars" => Some("星际来客"),
+        "thing_from_the_stars" | "thing" => Some("星际来客"),
+        // Common Ruins / Demo fallbacks (used only when official XML is unavailable)
+        "skeleton_common" => Some("骸骨乌合之众"),
+        "skeleton_defender" => Some("骸骨防御者"),
+        "skeleton_arbalist" => Some("骸骨弩手"),
+        "skeleton_courtier" => Some("骸骨侍臣"),
+        "skeleton_captain" => Some("骸骨队长"),
+        "skeleton_spearman" => Some("骸骨矛兵"),
+        "skeleton_bearer" => Some("骸骨旗手"),
+        "cultist_brawler" => Some("邪教徒斗士"),
+        "cultist_witch" => Some("邪教徒侍僧"),
+        "gargoyle" => Some("石像鬼"),
+        "ghoul" => Some("食尸鬼"),
+        "madman" => Some("疯子"),
+        "spider_webber" => Some("结网蛛"),
+        "spider_spitter" => Some("喷毒蛛"),
+        "maggot" => Some("蛆虫"),
+        "brigand_cutthroat" => Some("强盗割喉者"),
+        "brigand_fusilier" => Some("强盗火枪手"),
+        "brigand_blood" => Some("强盗嗜血者"),
+        "fungal_bloat" => Some("真菌撕扯者"),
+        "fungal_artillery" => Some("真菌炮台"),
+        "crone" => Some("老巫妪"),
+        "rabid_dog" => Some("食人疯犬"),
+        "ectoplasm" => Some("胞质体"),
+        "ectoplasm_large" => Some("大型胞质体"),
+        "unclean_giant" => Some("污秽巨人"),
         _ => None,
     }
 }

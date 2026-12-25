@@ -283,6 +283,24 @@
     return "未知事件";
   }
 
+  function hasBattleContent(content) {
+    return (
+      content === "battle" ||
+      content === "boss_battle" ||
+      content === "battle_and_curio" ||
+      content === "battle_and_treasure" ||
+      content === "battle_and_quest_curio"
+    );
+  }
+
+  function encounterTypeLabel(encounter, area, isBoss) {
+    if (isBoss) return "Boss 战";
+    if (encounter && encounter.mash_type === "named") return "固定战";
+    if (encounter && encounter.mash_type === "boss") return "Boss 战";
+    if (area && area.kind === "room") return "房间战";
+    return "走廊战";
+  }
+
   function getPartyWorldPos(snap) {
     if (!snap || !snap.map || !snap.map.areas) return null;
     const area = snap.map.areas[snap.in_area];
@@ -1746,7 +1764,13 @@
       parts.push(`<div class="corridor-strip">${chips}</div>`);
     }
 
-    // Selected tile Curio card
+    // Selected tile battle lineup (shown for both pure battles and battle+curio/treasure rooms)
+    const isBattleTile = Boolean(tile && hasBattleContent(tile.content));
+    if (isBattleTile) {
+      parts.push(renderEncounterCardHtml(tile, area));
+    }
+
+    // Selected tile Curio or non-battle event card
     if (tile && tile.curio) {
       parts.push(renderCurioCardHtml(tile.curio));
     } else if (tile && tile.content === "obstacle") {
@@ -1812,17 +1836,7 @@
           </div>
         </div>
       `);
-    } else if (tile && (tile.content === "battle" || tile.content === "boss_battle")) {
-      parts.push(`
-        <div class="curio-card risk-danger">
-          <div class="curio-supply-thumb hand-only"><img src="/assets/map/${tile.content === "boss_battle" ? "room_boss" : "marker_battle"}" alt="" style="width:28px;height:28px" /></div>
-          <div class="curio-info">
-            <div class="curio-name-row"><span class="curio-name">${tile.content === "boss_battle" ? "区域 Boss 战" : "敌方遭遇战"}</span><span class="risk-badge danger">战斗</span></div>
-            <div class="curio-tip">进入前请检查队伍站位、补给与技能配置。</div>
-          </div>
-        </div>
-      `);
-    } else {
+    } else if (!isBattleTile) {
       parts.push(`<div class="empty-hint">此处当前无额外事件或奇物。</div>`);
     }
 
@@ -1873,6 +1887,63 @@
     }
     el.inspectRoute.innerHTML = pills.join("");
     el.inspectRoute.classList.remove("hidden");
+  }
+
+  function renderEncounterCardHtml(tile, area) {
+    const isBoss = tile.content === "boss_battle";
+    const enc = tile.encounter;
+    const iconName = isBoss
+      ? "room_boss"
+      : area && area.kind === "room"
+        ? "room_battle"
+        : "marker_battle";
+    const typeLabel = encounterTypeLabel(enc, area, isBoss);
+    const totalEnemies =
+      enc && Array.isArray(enc.monster_ids) && enc.monster_ids.length > 0
+        ? enc.monster_ids.length
+        : enc && Array.isArray(enc.enemies)
+          ? enc.enemies.reduce((sum, g) => sum + (g.count || 1), 0)
+          : 0;
+
+    let bodyHtml;
+    if (enc && Array.isArray(enc.enemies) && enc.enemies.length > 0) {
+      const chips = enc.enemies
+        .map((g) => {
+          const countHtml =
+            g.count > 1 ? `<span class="enemy-count">×${g.count}</span>` : "";
+          return `<span class="enemy-chip"><span class="enemy-name">${escapeHtml(g.name)}</span>${countHtml}</span>`;
+        })
+        .join("");
+      bodyHtml = `<div class="enemy-chip-row">${chips}</div>`;
+    } else {
+      const noMash =
+        state.envelope &&
+        !state.envelope.mash_tables_loaded &&
+        !(state.snapshot && state.snapshot.is_demo);
+      const hint = noMash
+        ? "未检测到本地游戏目录遭遇表，暂无法匹配敌方阵容（可用 --game-dir 指定游戏目录）。"
+        : "暂未匹配到固定阵容，进入前请检查队伍站位与技能配置。";
+      bodyHtml = `<div class="curio-tip">${escapeHtml(hint)}</div>`;
+    }
+
+    const countPill =
+      totalEnemies > 0
+        ? `<span class="encounter-count-pill">${totalEnemies} 敌</span>`
+        : "";
+
+    return `
+      <div class="curio-card risk-danger encounter-card">
+        <div class="curio-supply-thumb hand-only"><img src="/assets/map/${iconName}" alt="" style="width:28px;height:28px" /></div>
+        <div class="curio-info">
+          <div class="curio-name-row">
+            <span class="curio-name">${isBoss ? "区域 Boss 战阵容" : "预计敌方阵容"}</span>
+            <span class="risk-badge danger">${escapeHtml(typeLabel)}</span>
+            ${countPill}
+          </div>
+          ${bodyHtml}
+        </div>
+      </div>
+    `;
   }
 
   function renderCurioCardHtml(curio) {
@@ -1958,6 +2029,12 @@
         items: snap.stats.secret_locations,
       },
       {
+        title: "⚔ 敌方阵容透视",
+        icon: "marker_battle",
+        isBattleGroup: true,
+        items: snap.stats.battles_list,
+      },
+      {
         title: "⚠ 高危奇物预警",
         icon: "marker_curio",
         items: snap.stats.danger_curios,
@@ -2011,14 +2088,25 @@
               ? "marker_secret"
               : item.category === "boss"
                 ? "room_boss"
-                : grp.icon;
-          const cleanTitle = formatTargetTitle(item, area, tile);
-          const cleanSub = formatTargetSubtitle(area, tileIdx);
+                : item.category === "battle"
+                  ? area && area.kind === "room"
+                    ? "room_battle"
+                    : "marker_battle"
+                  : grp.icon;
+          const cleanTitle = grp.isBattleGroup
+            ? formatBattleTargetTitle(item, tile)
+            : formatTargetTitle(item, area, tile);
+          const cleanSub = grp.isBattleGroup
+            ? formatBattleTargetSubtitle(area, tile, tileIdx)
+            : formatTargetSubtitle(area, tileIdx);
+          const titleClass = grp.isBattleGroup
+            ? "target-row-title wrap-lineup"
+            : "target-row-title";
           return `
             <button class="target-row" type="button" data-area="${escapeHtml(item.area_id)}" data-tile="${tileIdx}">
               <img src="/assets/map/${icon}" alt="" />
               <div class="target-row-main">
-                <div class="target-row-title">${escapeHtml(cleanTitle)}</div>
+                <div class="${titleClass}">${escapeHtml(cleanTitle)}</div>
                 <div class="target-row-sub">${escapeHtml(cleanSub)}</div>
               </div>
               <span class="target-row-arrow">定位 ›</span>
@@ -2191,9 +2279,11 @@
     }
 
     const assetStatus = envelope.assets_original
-      ? envelope.localization_official
-        ? "✓ 原版素材 + 官方简中词库"
-        : "✓ 原版素材 · 内置词典回退"
+      ? envelope.localization_official && envelope.mash_tables_loaded
+        ? "✓ 原版素材 · 官方汉化 · 遭遇表"
+        : envelope.localization_official
+          ? "✓ 原版素材 + 官方简中词库"
+          : "✓ 原版素材 · 内置词典回退"
       : "ℹ 内置矢量素材与词典回退";
 
     const profileRows = buildSourceListHtml(envelope);
@@ -2272,13 +2362,41 @@
     });
   }
 
+  function formatBattleTargetTitle(item, tile) {
+    if (tile && tile.encounter && tile.encounter.summary) {
+      return tile.encounter.summary;
+    }
+    return item.category === "boss" ? "区域 Boss 战" : "敌方遭遇战";
+  }
+
+  function formatBattleTargetSubtitle(area, tile, tileIdx) {
+    if (!area) return "";
+    const loc =
+      area.kind === "corridor"
+        ? `${areaDisplayName(area)} · 第 ${tileIdx + 1}/${area.tiles.length} 格`
+        : areaDisplayName(area);
+    const parts = [loc];
+    if (tile && tile.content && tile.content !== "battle") {
+      parts.push(contentLabel(tile.content));
+    }
+    const knowledge = (tile && tile.knowledge) || area.knowledge;
+    if (knowledge && KNOWLEDGE_LABELS[knowledge]) {
+      parts.push(KNOWLEDGE_LABELS[knowledge]);
+    }
+    return parts.join(" · ");
+  }
+
   function formatTargetTitle(item, area, tile) {
     if (tile && tile.curio) {
       return tile.curio.name;
     }
     switch (item.category) {
       case "boss":
-        return "区域 Boss 战";
+        return tile && tile.encounter && tile.encounter.summary
+          ? `Boss · ${tile.encounter.summary}`
+          : "区域 Boss 战";
+      case "battle":
+        return formatBattleTargetTitle(item, tile);
       case "quest":
         return "任务目标房间";
       case "secret":
