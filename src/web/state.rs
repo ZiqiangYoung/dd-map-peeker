@@ -12,7 +12,7 @@ use crate::game::loader::load_expedition_with_loc_and_mash;
 use crate::game::localization::GameLocalization;
 use crate::game::mash::MashCatalog;
 use crate::game::model::{ExpeditionSnapshot, ProfileCandidate};
-use crate::game::pathfinder::{RoutePlan, compute_route};
+use crate::game::pathfinder::{RoutePlan, compute_route_from_tile};
 use crate::game::planner::{AutoRoutePlan, PlanMode, compute_auto_plan_with_loc};
 use crate::watcher::{SaveWatcher, WatchEvent};
 
@@ -236,12 +236,20 @@ impl WebAppState {
         Arc::new(serde_json::to_string(&env).unwrap_or_else(|_| "{}".into()))
     }
 
-    pub async fn compute_route_to(&self, target_area: &str) -> Option<RoutePlan> {
+    pub async fn compute_route_to(
+        &self,
+        target_area: &str,
+        target_tile: Option<usize>,
+    ) -> Option<RoutePlan> {
         let guard = self.inner.read().await;
         match &guard.state {
-            ViewState::Active { snapshot } => {
-                compute_route(&snapshot.map, &snapshot.in_area, target_area)
-            }
+            ViewState::Active { snapshot } => compute_route_from_tile(
+                &snapshot.map,
+                &snapshot.in_area,
+                snapshot.in_tile_index,
+                target_area,
+                target_tile,
+            ),
             _ => None,
         }
     }

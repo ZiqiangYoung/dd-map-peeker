@@ -301,17 +301,23 @@
     return "走廊战";
   }
 
+  function resolvePartyTileVecIndex(snap, area) {
+    if (!snap || !area || !area.tiles || area.tiles.length === 0) return 0;
+    if (area.kind === "room") return 0;
+    const raw = snap.in_tile_index;
+    if (raw == null) {
+      return area.reversed ? area.tiles.length - 1 : 0;
+    }
+    const byIndex = area.tiles.findIndex((t) => t.index === raw);
+    if (byIndex >= 0) return byIndex;
+    return Math.max(0, Math.min(area.tiles.length - 1, raw));
+  }
+
   function getPartyWorldPos(snap) {
     if (!snap || !snap.map || !snap.map.areas) return null;
     const area = snap.map.areas[snap.in_area];
     if (!area || !area.tiles || area.tiles.length === 0) return null;
-    if (area.kind === "room") {
-      return tileWorldCenter(area.tiles[0]);
-    }
-    const idx = Math.max(
-      0,
-      Math.min(area.tiles.length - 1, snap.in_tile_index ?? 0)
-    );
+    const idx = resolvePartyTileVecIndex(snap, area);
     return tileWorldCenter(area.tiles[idx]);
   }
 
@@ -562,7 +568,11 @@
     // 4. Tactical route overlay (Auto-Planned optimal route takes priority over point-to-point)
     if (state.autoPlan && state.autoPlan.steps && state.autoPlan.steps.length > 1) {
       drawAutoPlanOverlay(state.autoPlan, nowMs);
-    } else if (state.activeRoute && state.activeRoute.areas.length > 1) {
+    } else if (
+      state.activeRoute &&
+      ((Array.isArray(state.activeRoute.tiles) && state.activeRoute.tiles.length > 1) ||
+        state.activeRoute.areas.length > 1)
+    ) {
       drawRouteOverlay(snap, state.activeRoute, nowMs);
     }
 
@@ -663,8 +673,8 @@
     const y = p.y - TILE_SIZE / 2;
 
     // Base hallway tile: exact in-game full-reveal look
-    // Visited -> hall_clear; Unvisited/Scouted -> hall_dim
-    const isVisited = tile.knowledge === "visited" || corr.knowledge === "visited";
+    // Visited -> hall_clear; Unvisited/Scouted -> hall_dim (strictly per-tile so entering 1 tile doesn't light the whole corridor)
+    const isVisited = tile.knowledge === "visited";
     const baseName = isVisited ? "hall_clear" : "hall_dim";
     const baseImg = state.sprites.get(baseName);
     if (baseImg) {
@@ -961,6 +971,13 @@
   }
 
   function buildRoutePolyline(snap, route) {
+    if (route && Array.isArray(route.tiles) && route.tiles.length > 0) {
+      return route.tiles.map((t) => ({
+        x: t.mx * TILE_SIZE,
+        y: t.my * TILE_SIZE,
+      }));
+    }
+
     const pts = [];
     const areas = route.areas.map((id) => snap.map.areas[id]).filter(Boolean);
     for (let i = 0; i < areas.length; i++) {
@@ -1146,11 +1163,27 @@
     // Temporarily hide plan card while inspecting a specific tile (route stays visible on canvas)
     el.planCard.classList.add("hidden");
 
-    // Fetch shortest tactical path if destination differs from party's current area
-    if (areaId !== snap.in_area) {
+    // Fetch shortest tactical path if destination differs from party's exact current tile
+    const partyVecIdx =
+      areaId === snap.in_area ? resolvePartyTileVecIndex(snap, area) : -1;
+    const needsRoute =
+      areaId !== snap.in_area ||
+      (area.kind === "corridor" && clampedIdx !== partyVecIdx);
+    if (needsRoute) {
+      const selTile = area.tiles[clampedIdx];
+      const tileParam =
+        area.kind === "corridor" && selTile != null
+          ? `&tile=${encodeURIComponent(selTile.index)}`
+          : "";
       try {
-        const res = await fetch(`/api/route?to=${encodeURIComponent(areaId)}`);
-        if (res.ok && state.selectedAreaId === areaId) {
+        const res = await fetch(
+          `/api/route?to=${encodeURIComponent(areaId)}${tileParam}`
+        );
+        if (
+          res.ok &&
+          state.selectedAreaId === areaId &&
+          state.selectedTileIndex === clampedIdx
+        ) {
           state.activeRoute = await res.json();
           renderInspectRoute();
         }
@@ -1713,23 +1746,33 @@
       el.inspectIcon.innerHTML = `<img src="/assets/map/${spec.base}" alt="" />`;
     } else {
       const marker = tile ? resolveCorridorMarker(tile) : null;
-      const iconName = marker || (area.knowledge === "visited" ? "hall_clear" : "hall_dim");
+      const tileKnow = (tile && tile.knowledge) || area.knowledge;
+      const iconName = marker || (tileKnow === "visited" ? "hall_clear" : "hall_dim");
       el.inspectIcon.innerHTML = `<img src="/assets/map/${iconName}" alt="" />`;
     }
 
     el.inspectTitle.textContent = areaDisplayName(area);
 
-    // Status pill
-    const isHere = snap.in_area === area.id;
-    if (isHere) {
+    // Status pill (exact tile granularity for corridors)
+    const partyVecIdx =
+      snap.in_area === area.id ? resolvePartyTileVecIndex(snap, area) : -1;
+    const isPartyHere =
+      area.kind === "room"
+        ? snap.in_area === area.id
+        : snap.in_area === area.id && state.selectedTileIndex === partyVecIdx;
+    if (isPartyHere) {
       el.inspectStatus.textContent = "队伍所在";
       el.inspectStatus.className = "status-tag party";
     } else if (area.is_secret) {
       el.inspectStatus.textContent = "隐藏房";
       el.inspectStatus.className = "status-tag secret";
     } else {
-      el.inspectStatus.textContent = KNOWLEDGE_LABELS[area.knowledge] || area.knowledge;
-      el.inspectStatus.className = `status-tag ${area.knowledge}`;
+      const effKnow =
+        area.kind === "corridor" && tile && tile.knowledge
+          ? tile.knowledge
+          : area.knowledge;
+      el.inspectStatus.textContent = KNOWLEDGE_LABELS[effKnow] || effKnow;
+      el.inspectStatus.className = `status-tag ${effKnow}`;
     }
 
     // Subtitle
@@ -1737,7 +1780,7 @@
       el.inspectSub.textContent = tile ? contentLabel(tile.content) : "";
     } else {
       el.inspectSub.textContent = tile
-        ? `第 ${tile.index + 1}/${area.tiles.length} 格 · ${contentLabel(tile.content)}`
+        ? `第 ${state.selectedTileIndex + 1}/${area.tiles.length} 格 · ${contentLabel(tile.content)}`
         : "";
     }
 
@@ -1753,12 +1796,15 @@
           const marker = resolveCorridorMarker(t);
           const imgName = marker || (t.knowledge === "visited" ? "hall_clear" : "hall_dim");
           const sel = idx === state.selectedTileIndex ? "selected" : "";
-          const label = t.door_to && !marker
+          const isPartyTile = idx === partyVecIdx;
+          const partyCls = isPartyTile ? "party" : "";
+          const baseLabel = t.door_to && !marker
             ? `→${shortRoomId(t.door_to)}`
             : marker
               ? shortContentLabel(t)
               : `${idx + 1}`;
-          return `<button class="tile-chip ${sel}" type="button" data-tile-idx="${idx}"><img src="/assets/map/${imgName}" alt="" /><span>${escapeHtml(label)}</span></button>`;
+          const label = isPartyTile ? `⚑ ${baseLabel}` : baseLabel;
+          return `<button class="tile-chip ${sel} ${partyCls}" type="button" data-tile-idx="${idx}"><img src="/assets/map/${imgName}" alt="" /><span>${escapeHtml(label)}</span></button>`;
         })
         .join("");
       parts.push(`<div class="corridor-strip">${chips}</div>`);
@@ -1845,8 +1891,7 @@
     // Wire corridor tile chips
     el.inspectBody.querySelectorAll(".tile-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.selectedTileIndex = Number(btn.dataset.tileIdx);
-        renderInspectCard();
+        selectLocation(area.id, Number(btn.dataset.tileIdx), false);
       });
     });
 
@@ -1860,7 +1905,12 @@
 
   function renderInspectRoute() {
     const route = state.activeRoute;
-    if (!route || route.from_area === route.to_area) {
+    const hasSteps =
+      route &&
+      (Array.isArray(route.tiles)
+        ? route.tiles.length > 1
+        : route.from_area !== route.to_area);
+    if (!hasSteps) {
       el.inspectRoute.classList.add("hidden");
       return;
     }

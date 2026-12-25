@@ -9,8 +9,8 @@ use dd_map_peeker::game::assets::AssetResolver;
 use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_with_loc};
 use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::game::mash::MashCatalog;
-use dd_map_peeker::game::model::{AreaKind, TileContent};
-use dd_map_peeker::game::pathfinder::compute_route;
+use dd_map_peeker::game::model::{AreaKind, Knowledge, TileContent};
+use dd_map_peeker::game::pathfinder::{compute_route, compute_route_from_tile};
 use dd_map_peeker::game::planner::{PlanMode, compute_auto_plan};
 use dd_map_peeker::web::build_router;
 use dd_map_peeker::web::state::WebAppState;
@@ -63,11 +63,12 @@ fn demo_expedition_stats_and_alerts_are_consistent() {
 fn pathfinder_routes_through_corridors_and_secret_door() {
     let snap = build_demo_expedition();
 
-    // Shortest route from rm_b to sec0 should go rm_b -> cr_b -> rm_c -> cr_i -> sec0
+    // Shortest route from rm_b to sec0 should go rm_b -> cr_b -> rm_c -> cr_i[0..=3] -> sec0
     let route = compute_route(&snap.map, "rm_b", "sec0").expect("route to secret room exists");
     assert_eq!(route.areas, vec!["rm_b", "cr_b", "rm_c", "cr_i", "sec0"]);
     assert_eq!(route.rooms_crossed, 2); // rm_c + sec0
-    assert_eq!(route.corridor_tiles, 12); // cr_b (6) + cr_i (6)
+    assert_eq!(route.corridor_tiles, 10); // cr_b (6) + cr_i[0..=3] (4, enters sec0 at tile3)
+    assert_eq!(route.tiles.len(), 13); // start tile + 10 corridor tiles + 2 rooms
     assert_eq!(route.battles, 2); // cr_b battle + rm_c battle
     assert_eq!(route.traps, 1); // cr_b trap
     assert_eq!(route.hunger_checks, 1); // cr_i hunger check
@@ -641,4 +642,88 @@ named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B c
 
     // Legacy Warrens typo alias still resolves to official Chinese name
     assert_eq!(loc.monster_name("carrion_eater_large_A"), "大型食腐虫");
+}
+
+#[test]
+fn reversed_corridor_pathfinding_and_auto_plan_backtracking() {
+    let mut snap = build_demo_expedition();
+
+    // Simulate stepping 1 step out of rm_f into cr_e (endpoints: rm_e at tile0, rm_f at tile5),
+    // which Darkest Dungeon stores as `reversed = true`, `areatile = 0` -> resolved `in_tile_index = Some(5)`.
+    {
+        let cr_e = snap.map.areas.get_mut("cr_e").unwrap();
+        cr_e.reversed = true;
+        cr_e.knowledge = Knowledge::Visited;
+        cr_e.tiles[5].knowledge = Knowledge::Visited;
+    }
+    snap.in_area = "cr_e".into();
+    snap.in_tile_index = Some(5);
+    snap.last_room_id = Some("rm_f".into());
+
+    // 1. Point-to-point route back to origin room rm_f: 1 step, 0 corridor tiles, 0 battles!
+    let back_to_f =
+        compute_route_from_tile(&snap.map, &snap.in_area, snap.in_tile_index, "rm_f", None)
+            .expect("route back to rm_f");
+    assert_eq!(back_to_f.areas, vec!["cr_e", "rm_f"]);
+    assert_eq!(back_to_f.tiles.len(), 2);
+    assert_eq!(back_to_f.tiles[0].tile_index, 5);
+    assert_eq!(back_to_f.rooms_crossed, 1);
+    assert_eq!(back_to_f.corridor_tiles, 0);
+    assert_eq!(back_to_f.battles, 0);
+
+    // 2. Point-to-point route across cr_e to opposite room rm_e: 5 remaining corridor tiles + cr_e[2] & rm_e battles!
+    let across_to_e =
+        compute_route_from_tile(&snap.map, &snap.in_area, snap.in_tile_index, "rm_e", None)
+            .expect("route across cr_e to rm_e");
+    assert_eq!(across_to_e.areas, vec!["cr_e", "rm_e"]);
+    assert_eq!(across_to_e.tiles.first().unwrap().tile_index, 5);
+    assert_eq!(across_to_e.rooms_crossed, 1);
+    assert_eq!(across_to_e.corridor_tiles, 5); // tile4..=tile0
+    assert_eq!(across_to_e.battles, 2); // cr_e[2] + rm_e[0]
+
+    // 3. Intra-corridor route from cr_e[5] to cr_e[3] (before cr_e[2] battle): 2 corridor steps, 0 battles
+    let intra = compute_route_from_tile(
+        &snap.map,
+        &snap.in_area,
+        snap.in_tile_index,
+        "cr_e",
+        Some(3),
+    )
+    .expect("intra-corridor route");
+    assert_eq!(intra.areas, vec!["cr_e"]);
+    assert_eq!(intra.corridor_tiles, 2);
+    assert_eq!(intra.rooms_crossed, 0);
+    assert_eq!(intra.battles, 0);
+    assert_eq!(intra.tiles.len(), 3); // tile5 -> tile4 -> tile3
+
+    // 4. Auto-planner starting at cr_e[5] (`reversed = true`, `last_room_id = rm_f`):
+    // Walks forward 1 step (`5 -> 4`, NOT backtrack) to pick up holy_relic at cr_e[4],
+    // turns around at cr_e[4] and backtracks (`4 -> 5 -> rm_f`) to avoid cr_e[2] & rm_e battles!
+    let plan = compute_auto_plan(&snap, PlanMode::FastestQuest)
+        .expect("fastest quest from reversed corridor");
+    assert_eq!(plan.start_area, "cr_e");
+    assert_eq!(plan.start_tile_index, 5);
+    assert_eq!(plan.battles, 2); // only rm_g & rm_d mandatory battles
+    assert!(!plan.steps[1].is_backtrack, "step 5->4 is forward in reversed corridor");
+    assert!(plan.steps[1].is_turnaround, "turnaround must occur at cr_e[4]");
+    assert!(plan.steps[2].is_backtrack, "step 4->5 is backtrack");
+    assert!(plan.steps[3].is_backtrack, "re-entering origin room rm_f is backtrack");
+    let cr_e_wp = plan
+        .waypoints
+        .iter()
+        .find(|w| w.area_id == "cr_e")
+        .expect("cr_e waypoint");
+    assert!(cr_e_wp.will_backtrack_after);
+    assert_eq!(cr_e_wp.return_room_id.as_deref(), Some("rm_f"));
+
+    // 5. Immediate retreat from cr_e[5] -> rm_f when cr_e[4] relic was already collected:
+    snap.map.areas.get_mut("cr_e").unwrap().tiles[4].curio = None;
+    snap.map.areas.get_mut("cr_e").unwrap().tiles[4].content = TileContent::Empty;
+    let retreat_plan = compute_auto_plan(&snap, PlanMode::FastestQuest)
+        .expect("immediate retreat from reversed corridor");
+    assert_eq!(retreat_plan.steps[0].area_id, "cr_e");
+    assert_eq!(retreat_plan.steps[0].tile_index, 5);
+    assert!(retreat_plan.steps[0].is_turnaround);
+    assert_eq!(retreat_plan.steps[1].area_id, "rm_f");
+    assert!(retreat_plan.steps[1].is_backtrack);
 }

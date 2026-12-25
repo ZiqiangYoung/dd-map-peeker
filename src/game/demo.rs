@@ -71,6 +71,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
                 id: id.to_string(),
                 kind: AreaKind::Room,
                 knowledge,
+                reversed: false,
                 is_secret,
                 is_entrance,
                 tiles: vec![Tile {
@@ -283,6 +284,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
                 id: id.to_string(),
                 kind: AreaKind::Corridor,
                 knowledge,
+                reversed: false,
                 is_secret: false,
                 is_entrance: false,
                 tiles,
@@ -542,6 +544,7 @@ pub fn build_demo_expedition_with_loc(loc: &GameLocalization) -> ExpeditionSnaps
         goal_ids: vec!["holy_relic".into()],
         in_area: "rm_b".into(),
         in_tile_index: Some(0),
+        last_room_id: None,
         in_battle: false,
         entrance_id: "rm_a".into(),
         party,

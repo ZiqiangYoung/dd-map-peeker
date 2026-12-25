@@ -194,13 +194,14 @@ async fn api_state_handler(State(state): State<Arc<WebAppState>>) -> impl IntoRe
 #[derive(Debug, Deserialize)]
 struct RouteQuery {
     to: String,
+    tile: Option<usize>,
 }
 
 async fn api_route_handler(
     State(state): State<Arc<WebAppState>>,
     Query(query): Query<RouteQuery>,
 ) -> Response {
-    match state.compute_route_to(&query.to).await {
+    match state.compute_route_to(&query.to, query.tile).await {
         Some(plan) => (
             [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
             Json(plan),

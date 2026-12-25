@@ -1190,10 +1190,21 @@ body {
   flex-shrink: 0;
 }
 
+.tile-chip.party {
+  border-color: rgba(255, 138, 30, 0.72);
+  color: #ffc56c;
+  background: rgba(58, 34, 12, 0.55);
+}
+
 .tile-chip.selected {
   border-color: var(--border-gold-strong);
   background: rgba(45, 36, 20, 0.85);
   color: var(--dd-gold-bright);
+}
+
+.tile-chip.party.selected {
+  border-color: #ffb247;
+  box-shadow: 0 0 0 1px rgba(255, 152, 42, 0.45);
 }
 
 .tile-chip img {

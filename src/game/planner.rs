@@ -237,17 +237,7 @@ impl TileGraph {
 
     fn resolve_start_node(&self, snap: &ExpeditionSnapshot) -> Option<usize> {
         if let Some(area) = snap.map.areas.get(&snap.in_area) {
-            let tile_pos = if area.kind == AreaKind::Room {
-                0
-            } else {
-                snap.in_tile_index
-                    .and_then(|raw_idx| area.tiles.iter().position(|t| t.index == raw_idx))
-                    .unwrap_or_else(|| {
-                        snap.in_tile_index
-                            .unwrap_or(0)
-                            .min(area.tiles.len().saturating_sub(1))
-                    })
-            };
+            let tile_pos = area.resolve_tile_pos(snap.in_tile_index);
             if let Some(&idx) = self.index_of.get(&(snap.in_area.clone(), tile_pos)) {
                 return Some(idx);
             }
@@ -2704,9 +2694,10 @@ fn build_auto_plan_from_path(
         })
         .collect();
 
-    let mut cur_corridor: Option<String> = None;
-    let mut entry_room: Option<String> = None;
-    let mut last_dir: Option<i32> = None;
+    let (mut cur_corridor, mut entry_room, mut last_dir) = node_path
+        .first()
+        .map(|&nid| infer_initial_corridor_traversal(snap, &graph.nodes[nid]))
+        .unwrap_or((None, None, None));
     let mut backtracking = false;
 
     for i in 1..node_path.len() {
@@ -2956,6 +2947,71 @@ fn build_auto_plan_from_path(
         net_score,
         supplies_needed,
         warnings,
+    }
+}
+
+/// Infer corridor origin room and forward index direction (`+1` or `-1`) when planning starts inside a corridor.
+fn infer_initial_corridor_traversal(
+    snap: &ExpeditionSnapshot,
+    start: &TileNode,
+) -> (Option<String>, Option<String>, Option<i32>) {
+    if start.is_room {
+        return (None, None, None);
+    }
+    let cur_corridor = Some(start.area_id.clone());
+    let Some(area) = snap.map.areas.get(&start.area_id) else {
+        return (cur_corridor, None, None);
+    };
+
+    let end_a = area
+        .endpoints
+        .as_ref()
+        .map(|(a, _)| a.clone())
+        .or_else(|| area.tiles.first().and_then(|t| t.door_to.clone()))
+        .filter(|s| !s.is_empty() && s != "?");
+    let end_b = area
+        .endpoints
+        .as_ref()
+        .map(|(_, b)| b.clone())
+        .or_else(|| area.tiles.last().and_then(|t| t.door_to.clone()))
+        .filter(|s| !s.is_empty() && s != "?");
+
+    if let Some(last_room) = snap.last_room_id.as_deref() {
+        if end_a.as_deref() == Some(last_room) {
+            return (cur_corridor, end_a, Some(1));
+        }
+        if end_b.as_deref() == Some(last_room) {
+            return (cur_corridor, end_b, Some(-1));
+        }
+    }
+
+    if area.reversed {
+        return (cur_corridor, end_b, Some(-1));
+    }
+
+    if area.tiles.len() >= 2 {
+        let first_visited = area
+            .tiles
+            .first()
+            .is_some_and(|t| t.knowledge == Knowledge::Visited);
+        let last_visited = area
+            .tiles
+            .last()
+            .is_some_and(|t| t.knowledge == Knowledge::Visited);
+        if last_visited && !first_visited {
+            return (cur_corridor, end_b, Some(-1));
+        }
+        if first_visited && !last_visited {
+            return (cur_corridor, end_a, Some(1));
+        }
+    }
+
+    let at_far_end_unflagged_demo =
+        snap.is_demo && area.tiles.len() > 1 && start.tile_index + 1 == area.tiles.len();
+    if at_far_end_unflagged_demo {
+        (cur_corridor, None, None)
+    } else {
+        (cur_corridor, end_a, Some(1))
     }
 }
 

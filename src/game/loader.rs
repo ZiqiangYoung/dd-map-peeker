@@ -103,10 +103,15 @@ pub fn load_expedition_with_loc_and_mash(
         .and_then(DsonValue::as_str)
         .unwrap_or(&entrance_id)
         .to_string();
-    let in_tile_index = raid_root
+    let raw_areatile = raid_root
         .and_then(|r| r.get("areatile"))
         .and_then(DsonValue::as_i32)
         .and_then(|v| usize::try_from(v).ok());
+    let last_room_id = raid_root
+        .and_then(|r| r.get("last_room_id"))
+        .and_then(DsonValue::as_str)
+        .filter(|s| !s.is_empty() && *s != "none")
+        .map(str::to_string);
     let in_battle = raid_root
         .and_then(|r| r.get("inbattle"))
         .and_then(DsonValue::as_bool)
@@ -135,6 +140,7 @@ pub fn load_expedition_with_loc_and_mash(
         loc,
         mash,
     )?;
+    let in_tile_index = resolve_in_tile_index(&map, &in_area, raw_areatile);
 
     let mut snapshot = ExpeditionSnapshot {
         profile_label: make_profile_label(profile_dir),
@@ -151,6 +157,7 @@ pub fn load_expedition_with_loc_and_mash(
         goal_ids,
         in_area,
         in_tile_index,
+        last_room_id,
         in_battle,
         entrance_id,
         party,
@@ -560,6 +567,10 @@ fn build_dungeon_map(
                 .and_then(DsonValue::as_i32)
                 .unwrap_or(0),
         );
+        let reversed = da
+            .and_then(|d| d.get("reversed"))
+            .and_then(DsonValue::as_bool)
+            .unwrap_or(false);
 
         let mut tile_entries: Vec<(usize, &String, &DsonValue)> = sa
             .get("tiles")
@@ -677,6 +688,7 @@ fn build_dungeon_map(
                 id: aid.clone(),
                 kind,
                 knowledge,
+                reversed,
                 is_secret: aid.starts_with("sec"),
                 is_entrance: aid == entrance_id,
                 tiles,
@@ -695,6 +707,33 @@ fn build_dungeon_map(
         areas,
         coord_index,
     })
+}
+
+/// Translate Darkest Dungeon's traversal-order `areatile` into the canonical tile index (`tile0..tileN-1`),
+/// flipping the index when `static_dynamic.areas.<id>.reversed` is true.
+fn resolve_in_tile_index(
+    map: &DungeonMap,
+    in_area: &str,
+    raw_areatile: Option<usize>,
+) -> Option<usize> {
+    let Some(area) = map.areas.get(in_area) else {
+        return raw_areatile;
+    };
+    if area.tiles.is_empty() {
+        return raw_areatile;
+    }
+    if area.kind == AreaKind::Room {
+        return raw_areatile.map(|_| area.tiles[0].index);
+    }
+    let step = raw_areatile?;
+    let len = area.tiles.len();
+    let clamped = step.min(len - 1);
+    let vec_pos = if area.reversed {
+        len - 1 - clamped
+    } else {
+        clamped
+    };
+    Some(area.tiles[vec_pos].index)
 }
 
 /// Recompute aggregated expedition statistics and actionable tactical warnings
@@ -952,4 +991,50 @@ pub fn recompute_stats_and_alerts_with_loc(
 
     snap.stats = stats;
     snap.alerts = alerts;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::demo::build_demo_expedition;
+
+    #[test]
+    fn resolve_in_tile_index_flips_reversed_corridor_and_preserves_forward() {
+        let mut snap = build_demo_expedition();
+        // cr_e has 6 tiles: tile0..tile5
+        assert_eq!(
+            resolve_in_tile_index(&snap.map, "cr_e", Some(0)),
+            Some(0)
+        );
+        assert_eq!(
+            resolve_in_tile_index(&snap.map, "cr_e", Some(2)),
+            Some(2)
+        );
+
+        // Mark cr_e as reversed (entered from rm_f at tile5):
+        // areatile = 0 -> tile5; areatile = 1 -> tile4; areatile = 5 -> tile0
+        snap.map.areas.get_mut("cr_e").unwrap().reversed = true;
+        assert_eq!(
+            resolve_in_tile_index(&snap.map, "cr_e", Some(0)),
+            Some(5)
+        );
+        assert_eq!(
+            resolve_in_tile_index(&snap.map, "cr_e", Some(1)),
+            Some(4)
+        );
+        assert_eq!(
+            resolve_in_tile_index(&snap.map, "cr_e", Some(5)),
+            Some(0)
+        );
+        // Out-of-range areatile clamps safely without underflow
+        assert_eq!(
+            resolve_in_tile_index(&snap.map, "cr_e", Some(99)),
+            Some(0)
+        );
+        // Room always maps to tile0
+        assert_eq!(
+            resolve_in_tile_index(&snap.map, "rm_b", Some(0)),
+            Some(0)
+        );
+    }
 }

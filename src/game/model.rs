@@ -41,6 +41,8 @@ pub struct ExpeditionSnapshot {
     pub goal_ids: Vec<String>,
     pub in_area: String,
     pub in_tile_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_room_id: Option<String>,
     pub in_battle: bool,
     pub entrance_id: String,
     pub party: Vec<HeroInfo>,
@@ -293,6 +295,9 @@ pub struct Area {
     pub id: String,
     pub kind: AreaKind,
     pub knowledge: Knowledge,
+    /// True when Darkest Dungeon reversed this corridor's traversal direction (entered from `tile[len - 1]`).
+    #[serde(default)]
+    pub reversed: bool,
     pub is_secret: bool,
     pub is_entrance: bool,
     pub tiles: Vec<Tile>,
@@ -301,6 +306,24 @@ pub struct Area {
 }
 
 impl Area {
+    /// Resolve a canonical tile index (or fallback position) to a valid slice index inside `self.tiles`.
+    pub fn resolve_tile_pos(&self, tile_index: Option<usize>) -> usize {
+        if self.tiles.is_empty() || self.kind == AreaKind::Room {
+            return 0;
+        }
+        let Some(raw) = tile_index else {
+            return if self.reversed {
+                self.tiles.len() - 1
+            } else {
+                0
+            };
+        };
+        self.tiles
+            .iter()
+            .position(|t| t.index == raw)
+            .unwrap_or_else(|| raw.min(self.tiles.len() - 1))
+    }
+
     /// Short display badge for rooms (e.g., `'A'`, `'*'`).
     pub fn room_badge(&self) -> char {
         if self.is_secret {
