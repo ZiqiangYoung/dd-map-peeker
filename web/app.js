@@ -627,7 +627,7 @@
     const isDesktop = window.innerWidth >= 920;
     if (isDesktop) return 28;
 
-    let minTop = stageRect.bottom;
+    let minTop = stageRect.height;
     const candidates = [el.bottomDock];
     if (!el.inspectCard.classList.contains("hidden")) {
       candidates.push(el.inspectCard);
@@ -647,15 +647,12 @@
       }
     }
 
+    // All sheets are positioned relative to the stage. Ignore their slide-in transforms.
     for (const node of candidates) {
-      if (!node) continue;
-      const r = node.getBoundingClientRect();
-      if (r.height > 0 && r.top < minTop) {
-        minTop = r.top;
-      }
+      if (node && node.offsetHeight) minTop = Math.min(minTop, node.offsetTop);
     }
 
-    return Math.max(72, Math.round(stageRect.bottom - minTop));
+    return Math.max(72, Math.round(stageRect.height - minTop));
   }
 
   function syncFloatingControlsAndInsets() {
@@ -668,11 +665,13 @@
 
     const stageRect = el.mapStage.getBoundingClientRect();
     const topHudH = el.topHud ? el.topHud.offsetHeight : 82;
-    const controlsH = el.mapControls.offsetHeight || 190;
-    const bottomUsed = measureBottomOcclusionPx();
+    const desiredBottom = measureBottomOcclusionPx() + 10;
+    const availableHeight = stageRect.height - topHudH - 8;
 
-    const desiredBottom = bottomUsed + 10;
-    const maxBottom = Math.max(82, stageRect.height - topHudH - controlsH - 8);
+    // Wrap the controls above the detail sheet when they share its width.
+    el.mapControls.style.setProperty("--space-above-sheet", `${availableHeight - desiredBottom}px`);
+    const controlsH = el.mapControls.offsetHeight || 190;
+    const maxBottom = Math.max(82, availableHeight - controlsH);
     const finalBottom = Math.min(desiredBottom, maxBottom);
     el.mapControls.style.bottom = `${Math.round(finalBottom)}px`;
   }
@@ -1582,6 +1581,9 @@
 
     const area = snap.map.areas[areaId];
     const clampedIdx = Math.max(0, Math.min(area.tiles.length - 1, tileIndex));
+    if (state.selectedAreaId !== areaId || state.selectedTileIndex !== clampedIdx) {
+      el.inspectBody.scrollTop = 0;
+    }
     state.planMenuOpen = false;
     state.selectedAreaId = areaId;
     state.selectedTileIndex = clampedIdx;
