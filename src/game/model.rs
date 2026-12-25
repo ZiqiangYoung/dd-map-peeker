@@ -229,6 +229,18 @@ impl TileContent {
         matches!(self, Self::BossBattle)
     }
 
+    pub fn can_have_curio(self) -> bool {
+        matches!(
+            self,
+            Self::Curio
+                | Self::BattleAndCurio
+                | Self::SecretTreasure
+                | Self::BattleAndTreasure
+                | Self::QuestRoom
+                | Self::BattleAndQuestCurio
+        )
+    }
+
     pub fn is_quest_content(self) -> bool {
         matches!(self, Self::QuestRoom | Self::BattleAndQuestCurio)
     }

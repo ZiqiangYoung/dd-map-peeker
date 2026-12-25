@@ -218,7 +218,8 @@ fn resolve_curios(
     let mut resolved = HashMap::new();
     let mut quest_hashes = HashSet::new();
 
-    // Count occurrences of every curio hash across the expedition
+    // Include consumed copies so the three-of-a-kind quest heuristic still
+    // identifies the remaining targets after the first interaction.
     let mut counts: HashMap<i32, usize> = HashMap::new();
     for da in dyn_areas.values() {
         if let Some(tiles) = da.get("tiles").and_then(DsonValue::as_object) {
@@ -677,7 +678,9 @@ fn build_dungeon_map(
                 .map(str::to_string);
 
             let content = TileContent::from_code(content_code);
-            let curio = if curio_hash != 0 {
+            // curio_prop survives interaction. Only content tells us what's
+            // still here, since walking past also marks the tile as visited.
+            let curio = if content.can_have_curio() {
                 curio_lookup.get(&curio_hash).cloned()
             } else {
                 None
@@ -1064,7 +1067,79 @@ pub fn recompute_stats_and_alerts_with_loc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dson::DsonValue::{FloatArray, Int, Object};
+    use crate::dson::dd_hash_i32;
     use crate::game::demo::build_demo_expedition;
+    use crate::game::pathfinder::compute_route_from_tile;
+    use crate::game::planner::{PlanMode, compute_auto_plan};
+
+    #[test]
+    fn plans_skip_consumed_curios_but_keep_passed_ones() {
+        let loc = GameLocalization::fallback_only();
+        let quest = dd_hash_i32("test_unknown_quest_item");
+        let loot = dd_hash_i32("crate");
+        // All tiles were walked over. Only tiles 0 and 1 were interacted with.
+        let mut positions = BTreeMap::new();
+        let mut events = BTreeMap::new();
+        for (i, (content, hash)) in [(0, loot), (0, quest), (7, quest), (7, loot), (7, quest)]
+            .into_iter()
+            .enumerate()
+        {
+            let key = format!("tile{i}");
+            let pos = FloatArray(vec![i as f32, 0.0]);
+            positions.insert(
+                key.clone(),
+                Object(BTreeMap::from([("mappos".into(), pos)])),
+            );
+            events.insert(
+                key,
+                Object(BTreeMap::from([
+                    ("knowledge".into(), Int(3)),
+                    ("content".into(), Int(content)),
+                    ("curio_prop".into(), Int(hash)),
+                ])),
+            );
+        }
+        let corridor = |tiles| {
+            let area = Object(BTreeMap::from([
+                ("kind".into(), Int(1)),
+                ("tiles".into(), Object(tiles)),
+            ]));
+            BTreeMap::from([("coAB".into(), area)])
+        };
+        let dynamic = corridor(events);
+        let (lookup, _) = resolve_curios(&dynamic, "gather", &[], &HashMap::new(), &loc);
+        let mut snap = build_demo_expedition();
+        snap.in_area = "coAB".into();
+        snap.in_tile_index = Some(0);
+        snap.map = build_dungeon_map(
+            &corridor(positions),
+            &dynamic,
+            "rooA",
+            &lookup,
+            "crypts",
+            1,
+            &[],
+            &loc,
+            &MashCatalog::empty(),
+        )
+        .unwrap();
+        recompute_stats_and_alerts(&mut snap);
+        assert_eq!(snap.stats.curios_total, 3);
+        assert_eq!(snap.stats.quest_objectives.len(), 2);
+        let route = compute_route_from_tile(&snap.map, "coAB", Some(0), "coAB", Some(4)).unwrap();
+        assert_eq!(route.curios, 3);
+        for (mode, expected) in [
+            (PlanMode::FastestQuest, vec![2, 4]),
+            (PlanMode::SafeMaxProfit, vec![2, 3, 4]),
+            (PlanMode::BountyRaid, vec![2, 3, 4]),
+        ] {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            assert!(plan.steps.iter().any(|step| step.tile_index == 1));
+            let stops: Vec<_> = plan.waypoints.iter().map(|wp| wp.tile_index).collect();
+            assert_eq!(stops, expected, "{mode:?}");
+        }
+    }
 
     #[test]
     fn resolve_in_tile_index_flips_reversed_corridor_and_preserves_forward() {
