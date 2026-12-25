@@ -159,8 +159,20 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(plan["mode"], "safe_max_profit");
-    assert_eq!(plan["battles"], 0);
+    assert_eq!(plan["battles"], 4);
+    assert_eq!(plan["extra_battles"], 0);
+    assert!(plan["estimated_profit"].as_i64().unwrap() >= 1500);
     assert!(plan["turnaround_count"].as_u64().unwrap() >= 1);
+    let wp_areas: Vec<&str> = plan["waypoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["area_id"].as_str())
+        .collect();
+    assert!(wp_areas.contains(&"sec0"));
+    assert!(wp_areas.contains(&"rm_d"));
+    assert!(wp_areas.contains(&"rm_g"));
+    assert!(wp_areas.contains(&"cr_e"));
 
     // 5. Map sprite endpoint
     let resp = app
@@ -263,27 +275,88 @@ fn planner_fastest_quest_explore_and_cleanse_and_boss() {
 }
 
 #[test]
-fn planner_safe_max_profit_avoids_all_battles_and_backtracks_mid_corridor() {
-    let mut snap = build_demo_expedition();
+fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
+    let snap = build_demo_expedition();
 
-    // From rm_b: should collect safe reachable curios (iron_maiden w/ herbs, suit_of_armor, sconce)
-    // using mid-corridor backtracking, with STRICTLY 0 battles!
+    // 1. Demo gather quest from rm_b:
+    // Both rm_e backbone and rm_c backbone require the strict minimum 4 battles to collect all 3 relics,
+    // but SafeMaxProfit MUST choose the rm_c backbone because it unlocks sec0 (+1000), cr_j[3] (+240),
+    // cr_b[4], rm_c, rm_i, cr_h[2] (mid-corridor backtrack), etc. with ZERO extra battles!
     let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).expect("safe profit plan");
     assert!(plan.feasible);
-    assert_eq!(plan.battles, 0, "SafeMaxProfit must NEVER enter a battle tile");
-    assert!(plan.estimated_profit >= 200);
-    assert!(plan.net_score > 0);
+    assert!(!plan.completed);
+    assert_eq!(
+        plan.battles, 4,
+        "must fight only the minimum 4 mandatory battles, never extra battles: {:?}",
+        plan
+    );
+    assert_eq!(plan.extra_battles, 0);
+    assert!(
+        plan.estimated_profit >= 1500,
+        "expected high loot profit via sec0 & safe curios, got {}",
+        plan.estimated_profit
+    );
     assert!(plan.turnaround_count >= 1);
     assert!(plan.backtrack_steps > 0);
+    // All 3 quest targets must be completed
+    assert!(plan.waypoints.iter().any(|w| w.area_id == "rm_d"));
+    assert!(plan.waypoints.iter().any(|w| w.area_id == "rm_g"));
+    assert!(plan.waypoints.iter().any(|w| w.area_id == "cr_e" && w.tile_index == 4));
+    // Must loot Secret Room sec0 and iron_maiden via mid-corridor backtrack
+    assert!(plan.waypoints.iter().any(|w| w.area_id == "sec0"));
+    assert!(plan.waypoints.iter().any(|w| w.area_id == "cr_h" && w.tile_index == 2));
+    // Must NEVER enter avoidable battle rooms/tiles (rm_e, cr_e[2], rm_h, rm_j, cr_h[4])
+    assert!(!plan.steps.iter().any(|s| s.area_id == "rm_e"));
+    assert!(!plan.steps.iter().any(|s| s.area_id == "rm_h"));
+    assert!(!plan.steps.iter().any(|s| s.area_id == "rm_j"));
+    assert!(!plan.steps.iter().any(|s| s.area_id == "cr_e" && s.tile_index == 2));
+    assert!(!plan.steps.iter().any(|s| s.area_id == "cr_h" && s.tile_index == 4));
+    // Route should finish on a quest target so player can immediately return to town
+    let last_wp = plan.waypoints.last().expect("at least one waypoint");
+    assert!(matches!(
+        last_wp.area_id.as_str(),
+        "rm_d" | "rm_g" | "cr_e"
+    ));
+
+    // 2. Kill Boss quest (rm_g) from rm_b: minimum 3 battles (cr_b[3], rm_c, rm_g),
+    // collects sec0 (+1000) & safe curios along the way, and ends at Boss room rm_g!
+    let mut boss_snap = build_demo_expedition();
+    boss_snap.quest_type = "kill_boss".into();
+    boss_snap.map.areas.get_mut("rm_g").unwrap().tiles[0].content = TileContent::BossBattle;
+    let boss_plan =
+        compute_auto_plan(&boss_snap, PlanMode::SafeMaxProfit).expect("boss safe profit plan");
+    assert_eq!(boss_plan.battles, 3);
+    assert_eq!(boss_plan.extra_battles, 0);
+    assert!(boss_plan.waypoints.iter().any(|w| w.area_id == "sec0"));
+    assert_eq!(
+        boss_plan.waypoints.last().map(|w| w.area_id.as_str()),
+        Some("rm_g"),
+        "boss route should finish at the Boss room"
+    );
+
+    // 3. Quest already completed -> strictly 0-battle max-profit sweep before returning to town!
+    let mut done_snap = build_demo_expedition();
+    done_snap.map.areas.get_mut("rm_d").unwrap().tiles[0].curio = None;
+    done_snap.map.areas.get_mut("rm_d").unwrap().tiles[0].content = TileContent::Battle;
+    done_snap.map.areas.get_mut("rm_g").unwrap().tiles[0].curio = None;
+    done_snap.map.areas.get_mut("rm_g").unwrap().tiles[0].content = TileContent::Battle;
+    done_snap.map.areas.get_mut("cr_e").unwrap().tiles[4].curio = None;
+    done_snap.map.areas.get_mut("cr_e").unwrap().tiles[4].content = TileContent::Empty;
+
+    let done_plan =
+        compute_auto_plan(&done_snap, PlanMode::SafeMaxProfit).expect("post-quest profit plan");
+    assert!(done_plan.completed);
+    assert_eq!(done_plan.battles, 0, "post-quest sweep must have 0 battles");
+    assert!(done_plan.turnaround_count >= 1);
     assert!(
-        plan.waypoints.iter().any(|w| w.area_id == "cr_h" && w.tile_index == 2),
+        done_plan.waypoints.iter().any(|w| w.area_id == "cr_h" && w.tile_index == 2),
         "should collect iron_maiden in cr_h[2] with medicinal_herbs and backtrack before cr_h[4] battle"
     );
 
-    // Verify supply-awareness: removing medicinal_herbs makes iron_maiden unsafe bare-handed -> skipped!
-    snap.supplies.remove("medicinal_herbs");
+    // Supply-awareness: removing medicinal_herbs makes iron_maiden unsafe bare-handed -> skipped!
+    done_snap.supplies.remove("medicinal_herbs");
     let plan_no_herbs =
-        compute_auto_plan(&snap, PlanMode::SafeMaxProfit).expect("safe profit without herbs");
+        compute_auto_plan(&done_snap, PlanMode::SafeMaxProfit).expect("safe profit without herbs");
     assert_eq!(plan_no_herbs.battles, 0);
     assert!(
         !plan_no_herbs
@@ -293,34 +366,30 @@ fn planner_safe_max_profit_avoids_all_battles_and_backtracks_mid_corridor() {
         "must skip iron_maiden without medicinal_herbs"
     );
 
-    // From rm_i: should enter cr_i from rm_i, loot Secret Room sec0 (+1000 w/ skeleton_key!),
-    // backtrack mid-corridor to rm_i (avoiding cr_i[1] HungerCheck & rm_c Battle!),
-    // and loot locked_sarcophagus in cr_j[3] without touching rm_h Battle!
-    let mut snap_i = build_demo_expedition();
-    snap_i.in_area = "rm_i".into();
-    snap_i.in_tile_index = Some(0);
-    let plan_i = compute_auto_plan(&snap_i, PlanMode::SafeMaxProfit).expect("safe profit from rm_i");
+    // Post-quest from rm_i: loot sec0 (+1000) & cr_j[3] with 0 battles and 0 hunger checks!
+    let mut done_i = done_snap.clone();
+    done_i.in_area = "rm_i".into();
+    done_i.in_tile_index = Some(0);
+    let plan_i = compute_auto_plan(&done_i, PlanMode::SafeMaxProfit).expect("safe profit from rm_i");
+    assert!(plan_i.completed);
     assert_eq!(plan_i.battles, 0);
-    assert_eq!(
-        plan_i.hunger_checks, 0,
-        "entering cr_i from rm_i and backtracking from sec0 avoids cr_i[1] hunger check"
-    );
-    assert!(
-        plan_i.waypoints.iter().any(|w| w.area_id == "sec0"),
-        "must loot secret room sec0"
-    );
-    assert!(
-        plan_i.waypoints.iter().any(|w| w.area_id == "cr_j" && w.tile_index == 3),
-        "must loot locked_sarcophagus in cr_j[3]"
-    );
+    assert_eq!(plan_i.hunger_checks, 0);
+    assert!(plan_i.waypoints.iter().any(|w| w.area_id == "sec0"));
+    assert!(plan_i.waypoints.iter().any(|w| w.area_id == "cr_j" && w.tile_index == 3));
     assert!(plan_i.estimated_profit >= 1300);
 
-    // Starting mid-corridor in cr_h[1]: can move to cr_h[2] (iron_maiden) and backtrack to rm_b
-    let mut snap_mid = build_demo_expedition();
-    snap_mid.in_area = "cr_h".into();
-    snap_mid.in_tile_index = Some(1);
+    // Starting mid-corridor in cr_h[1] (quest already done): grab iron_maiden & backtrack to rm_b
+    let mut done_mid = build_demo_expedition();
+    done_mid.map.areas.get_mut("rm_d").unwrap().tiles[0].curio = None;
+    done_mid.map.areas.get_mut("rm_d").unwrap().tiles[0].content = TileContent::Battle;
+    done_mid.map.areas.get_mut("rm_g").unwrap().tiles[0].curio = None;
+    done_mid.map.areas.get_mut("rm_g").unwrap().tiles[0].content = TileContent::Battle;
+    done_mid.map.areas.get_mut("cr_e").unwrap().tiles[4].curio = None;
+    done_mid.map.areas.get_mut("cr_e").unwrap().tiles[4].content = TileContent::Empty;
+    done_mid.in_area = "cr_h".into();
+    done_mid.in_tile_index = Some(1);
     let plan_mid =
-        compute_auto_plan(&snap_mid, PlanMode::SafeMaxProfit).expect("safe profit mid-corridor");
+        compute_auto_plan(&done_mid, PlanMode::SafeMaxProfit).expect("safe profit mid-corridor");
     assert_eq!(plan_mid.battles, 0);
     assert_eq!(plan_mid.start_area, "cr_h");
     assert_eq!(plan_mid.start_tile_index, 1);

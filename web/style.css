@@ -659,6 +659,38 @@ body {
   color: #9df5d2;
 }
 
+.route-pill.mandatory {
+  background: rgba(200, 180, 110, 0.16);
+  border: 1px solid rgba(200, 180, 110, 0.45);
+  color: #ebd696;
+}
+
+.plan-role-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.plan-role-tag.quest {
+  background: rgba(245, 200, 76, 0.22);
+  border: 1px solid rgba(245, 200, 76, 0.55);
+  color: #ffe58f;
+}
+
+.plan-role-tag.loot {
+  background: rgba(82, 224, 168, 0.18);
+  border: 1px solid rgba(82, 224, 168, 0.5);
+  color: #9df5d2;
+}
+
+.plan-card.mode-profit .plan-wp-num.is-quest {
+  background: #f5cc58;
+}
+
 .plan-body {
   padding: 8px 11px 11px;
   border-top: 1px solid rgba(200, 180, 110, 0.12);

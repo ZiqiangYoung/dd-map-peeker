@@ -1260,15 +1260,24 @@
     el.planSummary.textContent = plan.summary;
 
     const metrics = [];
-    if (plan.completed) {
+    if (plan.completed && plan.total_steps === 0) {
       metrics.push(`<span class="route-pill ok">✓ 任务已完成，可立即返回城镇</span>`);
     } else if (!plan.feasible) {
-      metrics.push(`<span class="route-pill danger">暂无可行收益路线</span>`);
+      metrics.push(`<span class="route-pill danger">暂无可行路线</span>`);
     } else {
+      if (plan.completed) {
+        metrics.push(`<span class="route-pill ok">✓ 任务已完成</span>`);
+      }
       metrics.push(`<span class="route-pill">${plan.total_steps} 步</span>`);
       if (isProfit) {
-        metrics.push(`<span class="route-pill ok">🛡 0 战</span>`);
-        metrics.push(`<span class="route-pill profit">✦ 预估收益 +${plan.estimated_profit}</span>`);
+        if (plan.battles === 0) {
+          metrics.push(`<span class="route-pill ok">🛡 全程 0 战</span>`);
+        } else {
+          metrics.push(`<span class="route-pill mandatory">🛡 ${plan.battles} 必经战 · 0 额外战</span>`);
+        }
+        if (plan.estimated_profit > 0) {
+          metrics.push(`<span class="route-pill profit">✦ 预估收益 +${plan.estimated_profit}</span>`);
+        }
       } else if (plan.battles > 0) {
         metrics.push(`<span class="route-pill danger">⚔ ${plan.battles} 战</span>`);
       } else {
@@ -1324,6 +1333,16 @@
               ? `${areaDisplayName(area)} · 第${wp.tile_index + 1}格`
               : areaDisplayName(area)
             : wp.area_id;
+          const isQuestStop =
+            wp.kind === "quest" ||
+            wp.kind === "boss" ||
+            wp.kind === "explore_room" ||
+            wp.kind === "cleanse_battle";
+          const roleBadge = isQuestStop
+            ? `<span class="plan-role-tag quest">★ 任务</span>`
+            : wp.value_score > 0
+              ? `<span class="plan-role-tag loot">✦ +${wp.value_score}</span>`
+              : "";
           const backTag = wp.will_backtrack_after
             ? `<span class="plan-backtrack-tag">↩ 拿完原路后退${
                 wp.return_room_id && snap.map.areas[wp.return_room_id]
@@ -1333,9 +1352,10 @@
             : "";
           return `
             <button class="plan-waypoint-row" type="button" data-wp-area="${escapeHtml(wp.area_id)}" data-wp-tile="${wp.tile_index}">
-              <span class="plan-wp-num">${wp.order}</span>
+              <span class="plan-wp-num ${isQuestStop ? "is-quest" : ""}">${wp.order}</span>
               <div class="plan-wp-main">
                 <div class="plan-wp-title-line">
+                  ${roleBadge}
                   <span class="plan-wp-title">${escapeHtml(wp.title)}</span>
                   <span class="plan-wp-loc">${escapeHtml(locText)}</span>
                 </div>
