@@ -22,6 +22,7 @@ use crate::web::state::{SwitchSourceRequest, WebAppState};
 
 const INDEX_HTML: &str = include_str!("../../web/index.html");
 const STYLE_CSS: &str = include_str!("../../web/style.css");
+const NO_SLEEP_JS: &str = include_str!("../../web/vendor/NoSleep.min.js");
 const APP_JS: &str = include_str!("../../web/app.js");
 
 /// Build the complete Axum router (reusable for both production server and integration tests).
@@ -29,7 +30,11 @@ pub fn build_router(state: Arc<WebAppState>) -> Router {
     Router::new()
         .route("/", get(index_handler))
         .route("/static/style.css", get(style_handler))
-        .route("/static/app.js", get(script_handler))
+        .route(
+            "/static/NoSleep.min.js",
+            get(|| async { javascript(NO_SLEEP_JS) }),
+        )
+        .route("/static/app.js", get(|| async { javascript(APP_JS) }))
         .route("/api/state", get(api_state_handler))
         .route("/api/route", get(api_route_handler))
         .route("/api/plan", get(api_plan_handler))
@@ -170,13 +175,13 @@ async fn style_handler() -> impl IntoResponse {
     )
 }
 
-async fn script_handler() -> impl IntoResponse {
+fn javascript(script: &'static str) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
         ],
-        APP_JS,
+        script,
     )
 }
 

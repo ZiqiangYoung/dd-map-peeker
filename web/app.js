@@ -256,6 +256,99 @@
     state.needsImmediateDraw = true;
   }
 
+  function setupKeepAwake() {
+    const button = document.getElementById("btnKeepAwake");
+    const status = document.getElementById("keepAwakeStatus");
+    const key = "dd_map_peeker_keep_awake_v1";
+    let preferred = false;
+    try {
+      preferred = localStorage.getItem(key) === "1";
+    } catch {
+      // The toggle still works for this session without storage.
+    }
+    button.setAttribute("aria-pressed", String(preferred));
+
+    let noSleep;
+    let messageTimer;
+    let starting = false;
+    const shouldPlay = () => preferred && state.snapshot && !document.hidden;
+
+    function showStatus(message, sticky = false) {
+      clearTimeout(messageTimer);
+      status.textContent = message;
+      if (message && !sticky) {
+        messageTimer = setTimeout(() => { status.textContent = ""; }, 2200);
+      }
+    }
+
+    function setPreference(value) {
+      preferred = value;
+      button.setAttribute("aria-pressed", String(value));
+      try {
+        localStorage.setItem(key, value ? "1" : "0");
+      } catch {
+        // Keep the in-memory preference.
+      }
+    }
+
+    function pause() {
+      noSleep?.disable();
+      button.classList.remove("active");
+      showStatus("");
+    }
+
+    function onInterrupted() {
+      if (!shouldPlay() || !noSleep.noSleepVideo.paused) return;
+      button.classList.remove("active");
+      showStatus("常亮已暂停，轻点地图恢复", true);
+    }
+
+    async function sync() {
+      if (!shouldPlay()) {
+        pause();
+        return;
+      }
+      if (starting || button.classList.contains("active")) return;
+      starting = true;
+      try {
+        if (!noSleep) {
+          noSleep = new window.NoSleep();
+          noSleep.noSleepVideo?.addEventListener("pause", onInterrupted);
+        }
+        // Call play synchronously within the tap when Chrome requires a gesture.
+        await noSleep.enable();
+        if (!shouldPlay()) {
+          pause();
+          return;
+        }
+        button.classList.add("active");
+        showStatus("远征常亮已开启");
+      } catch (err) {
+        if (!shouldPlay()) return;
+        if (err.name === "NotAllowedError" || err.name === "AbortError") {
+          showStatus("轻点地图恢复常亮", true);
+        } else {
+          setPreference(false);
+          showStatus("常亮开启失败，请重试");
+        }
+      } finally {
+        starting = false;
+      }
+    }
+
+    button.addEventListener("click", () => {
+      setPreference(!preferred);
+      sync();
+      if (!preferred) showStatus("远征常亮已关闭");
+      else if (!state.snapshot) showStatus("进入远征后自动常亮");
+    });
+    el.canvas.addEventListener("pointerup", () => {
+      if (shouldPlay()) sync();
+    });
+    document.addEventListener("visibilitychange", sync);
+    return sync;
+  }
+
   // =========================================================================
   // Preload Original Game Sprites
   // =========================================================================
@@ -2171,6 +2264,7 @@
   // =========================================================================
 
   function applyEnvelope(envelope) {
+    const wasActive = !!state.snapshot;
     state.envelope = envelope;
     const view = envelope.state;
 
@@ -2253,6 +2347,7 @@
       renderPartyPanel(null, envelope);
     }
 
+    if (wasActive !== !!state.snapshot) syncKeepAwake();
     renderSourceModal(envelope);
     wakeRenderer();
   }
@@ -3411,6 +3506,7 @@
   preloadSprites();
   setupCanvasGestures();
   setupUiControls();
+  const syncKeepAwake = setupKeepAwake();
   fetchInitialState();
   connectWebSocket();
   requestAnimationFrame(renderFrame);

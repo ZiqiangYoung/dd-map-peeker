@@ -81,6 +81,15 @@
               <path d="M5 12h14" />
             </svg>
           </button>
+          <div class="keep-awake-control">
+            <button id="btnKeepAwake" class="ctrl-btn" type="button" title="远征时保持屏幕常亮" aria-label="远征时保持屏幕常亮" aria-pressed="false" aria-describedby="keepAwakeStatus">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5" />
+              </svg>
+            </button>
+            <span id="keepAwakeStatus" role="status"></span>
+          </div>
           <button id="btnLegend" class="ctrl-btn" type="button" title="图例说明" aria-label="图例说明">
             <span class="ctrl-glyph">?</span>
           </button>
@@ -322,6 +331,7 @@
           </div>
         </div>
         <p class="legend-footnote">
+          点击右侧太阳按钮可开启远征常亮，回城或切到后台时自动暂停。<br />
           轻点任意房间或走廊格可透视敌方阵容与补给匹配；双击空白区域可快速放大/复原；点击右侧旋转按钮可将横向地牢旋转 90° 铺满竖屏（所有图标与房间编号 A/B/C 保持正向可读）；左下角「自动寻路」可按当前位置实时规划「速通撤离 / 潜行搜刮 / 赏金攻坚」三种战术路线，并支持「仅看图」极简悬浮。
         </p>
       </div>
@@ -339,6 +349,7 @@
     </div>
   </div>
 
+  <script src="/static/NoSleep.min.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
