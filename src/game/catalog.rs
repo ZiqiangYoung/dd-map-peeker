@@ -72,7 +72,7 @@ pub const CURIO_DEFS: &[CurioDef] = &[
     CurioDef {
         id: "heirloom_chest",
         fallback_name_zh: "传家宝箱",
-        tip: "万能钥匙(大量传家宝) / 解毒剂(安全开)",
+        tip: "万能钥匙(最多祖产) / 解毒剂(较多祖产) / 徒手可能流血或中毒",
         recommended_supply: Some("skeleton_key"),
         alt_supply: Some("antivenom"),
         risk: CurioRisk::Safe,
@@ -112,15 +112,15 @@ pub const CURIO_DEFS: &[CurioDef] = &[
     CurioDef {
         id: "unlocked_strongbox",
         fallback_name_zh: "未上锁的保险箱",
-        tip: "徒手开启完全安全",
+        tip: "徒手有 75% 概率获得战利品，25% 概率中毒",
         recommended_supply: None,
         alt_supply: None,
-        risk: CurioRisk::Safe,
+        risk: CurioRisk::Caution,
     },
     CurioDef {
         id: "locked_strongbox",
         fallback_name_zh: "锁上的箱子",
-        tip: "万能钥匙(高额战利品) / 铁铲(撬开)",
+        tip: "万能钥匙(高额战利品) / 铁铲(可能损坏战利品)",
         recommended_supply: Some("skeleton_key"),
         alt_supply: Some("shovel"),
         risk: CurioRisk::Safe,
@@ -185,7 +185,7 @@ pub const CURIO_DEFS: &[CurioDef] = &[
     CurioDef {
         id: "holy_fountain",
         fallback_name_zh: "圣泉",
-        tip: "圣水(大回血 + 大幅减压 + 清除流血瘟疫)",
+        tip: "徒手(财物或治疗) / 圣水(大量回血、减压、清除流血和瘟疫)",
         recommended_supply: Some("holy_water"),
         alt_supply: None,
         risk: CurioRisk::Safe,
@@ -517,7 +517,7 @@ pub const CURIO_DEFS: &[CurioDef] = &[
     CurioDef {
         id: "cc_shrew_elder",
         fallback_name_zh: "干瘦的被逐女",
-        tip: "血酿(战利品/侦查) / 徒手易加压",
+        tip: "血酿(3 件饰品) / 徒手易加压",
         recommended_supply: Some("the_blood"),
         alt_supply: None,
         risk: CurioRisk::Caution,
@@ -525,7 +525,7 @@ pub const CURIO_DEFS: &[CurioDef] = &[
     CurioDef {
         id: "cc_shrew_hooded",
         fallback_name_zh: "遮掩的被逐者",
-        tip: "血酿(战利品/增益) / 徒手易加压",
+        tip: "血酿(2 件饰品) / 徒手易加压",
         recommended_supply: Some("the_blood"),
         alt_supply: None,
         risk: CurioRisk::Caution,
@@ -533,9 +533,9 @@ pub const CURIO_DEFS: &[CurioDef] = &[
     CurioDef {
         id: "cc_treasure_chest",
         fallback_name_zh: "遗失的宝箱",
-        tip: "万能钥匙(大量战利品) / 铁铲(安全开)",
+        tip: "万能钥匙(祖产和战利品) / 徒手(饰品、宝石和战利品)",
         recommended_supply: Some("skeleton_key"),
-        alt_supply: Some("shovel"),
+        alt_supply: None,
         risk: CurioRisk::Safe,
     },
     // Quest curios (official prop IDs)

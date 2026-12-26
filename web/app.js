@@ -1662,7 +1662,7 @@
     safe_max_profit: {
       icon: "🛡",
       name: "潜行搜刮",
-      tagline: "严控必经战斗下限，利用走廊折返净扫安全奇物与密室",
+      tagline: "不增加战斗，优先搜刮祖产，兼顾路程与沿途风险",
       forwardStroke: "rgba(86, 224, 170, 0.96)",
       backtrackStroke: "rgba(116, 208, 255, 0.95)",
       turnFill: "rgba(18, 46, 58, 0.96)",
@@ -1673,7 +1673,7 @@
     bounty_raid: {
       icon: "⚔",
       name: "赏金攻坚",
-      tagline: "每多打 1 场，至少多拿 1 个房间宝物或 2 个走廊宝物",
+      tagline: "祖产优先，每多打 1 场至少多拿 1 个房间宝物或 2 个走廊宝物",
       forwardStroke: "rgba(255, 120, 74, 0.97)",
       backtrackStroke: "rgba(244, 170, 255, 0.95)",
       turnFill: "rgba(54, 20, 38, 0.96)",
