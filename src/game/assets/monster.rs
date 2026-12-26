@@ -1,4 +1,5 @@
 //! Render standing combat poses on demand from the local game installation.
+mod playback;
 mod pose;
 mod raster;
 mod spine;
@@ -41,7 +42,7 @@ impl AssetResolver {
         let bytes = self.game_dir().and_then(|root| {
             MONSTER_DIRS
                 .iter()
-                .find_map(|dir| extract_pose(&root.join(dir).join(&base).join("anim"), &base))
+                .find_map(|dir| extract(&root.join(dir).join(&base).join("anim"), &base, false))
         });
         let Some(bytes) = bytes else {
             return Some(ResolvedAsset {
@@ -60,9 +61,28 @@ impl AssetResolver {
         }
         Some(asset)
     }
+
+    pub fn monster_animation(&self, monster_id: &str) -> Option<ResolvedAsset> {
+        if !is_safe_ident(monster_id) {
+            return None;
+        }
+        let base = canonical_monster_sprite_id(monster_id);
+        if base.is_empty() {
+            return None;
+        }
+        let root = self.game_dir()?;
+        let bytes = MONSTER_DIRS
+            .iter()
+            .find_map(|dir| extract(&root.join(dir).join(&base).join("anim"), &base, true))?;
+        Some(ResolvedAsset {
+            bytes,
+            content_type: "application/octet-stream",
+            is_original: true,
+        })
+    }
 }
 
-fn extract_pose(anim: &Path, base: &str) -> Option<Vec<u8>> {
+fn extract(anim: &Path, base: &str, animated: bool) -> Option<Vec<u8>> {
     let prefix = format!("{base}.sprite.combat");
     let read = |ext: &str, limit: u64| {
         let file = fs::File::open(anim.join(format!("{prefix}.{ext}"))).ok()?;
@@ -73,6 +93,26 @@ fn extract_pose(anim: &Path, base: &str) -> Option<Vec<u8>> {
     let atlas = String::from_utf8(read("atlas", 256 * 1024)?).ok()?;
     let regions = regions(&atlas);
     let skeleton = read("skel", 4 * 1024 * 1024)?;
+    if animated {
+        let rig = spine::load(&skeleton, &regions)?;
+        // Only embed the matching combat texture, never an arbitrary atlas path.
+        let name = format!("{prefix}.png");
+        if regions.iter().any(|r| r.page != name) {
+            return None;
+        }
+        if rig.duration() == 0. {
+            return None;
+        }
+        let png = read("png", 16 * 1024 * 1024)?;
+        // The browser decodes the texture. Only its dimensions are needed
+        // here to validate packed regions and normalize texture coordinates.
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(&png));
+        let (w, h) = decoder.read_header_info().ok()?.size();
+        if !valid_page_size(w, h) {
+            return None;
+        }
+        return playback::build(&rig, (w as usize, h as usize), &png);
+    }
     let parts = spine::parse(&skeleton, &regions)?;
     // DD packs each combat skin onto one page.
     let name = parts.first()?.region.page;
@@ -90,6 +130,15 @@ struct Region<'a> {
     rotated: bool,
     xy: (usize, usize),
     size: (usize, usize),
+}
+
+impl Region<'_> {
+    fn fits(&self, width: usize, height: usize) -> bool {
+        let (w, h) = self.size;
+        let (w, h) = if self.rotated { (h, w) } else { (w, h) };
+        self.xy.0.checked_add(w).is_some_and(|x| x <= width)
+            && self.xy.1.checked_add(h).is_some_and(|y| y <= height)
+    }
 }
 
 fn pair(value: &str) -> Option<(usize, usize)> {
@@ -147,6 +196,10 @@ struct Page {
     rgba: Vec<u8>,
 }
 
+fn valid_page_size(w: u32, h: u32) -> bool {
+    w != 0 && h != 0 && w as u64 * h as u64 <= (png::Limits::default().bytes / 4) as u64
+}
+
 fn decode_page(path: &Path) -> Option<Page> {
     let mut decoder = png::Decoder::new(BufReader::new(fs::File::open(path).ok()?));
     // Expand palettes, tRNS and low bit depths, and add opaque alpha when absent.
@@ -154,7 +207,7 @@ fn decode_page(path: &Path) -> Option<Page> {
     let mut reader = decoder.read_info().ok()?;
     let (w, h) = reader.info().size();
     // Bound the output allocation separately from the decoder’s internal buffers.
-    if w as u64 * h as u64 > (png::Limits::default().bytes / 4) as u64 {
+    if !valid_page_size(w, h) {
         return None;
     }
     let mut buf = vec![0; reader.output_buffer_size()?];

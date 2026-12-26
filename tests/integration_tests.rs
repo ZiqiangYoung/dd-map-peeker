@@ -183,6 +183,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     let html = std::str::from_utf8(&body).unwrap();
     let nosleep = "/static/NoSleep.min.js";
     assert!(html.find(nosleep).unwrap() < html.find("/static/app.js").unwrap());
+    assert!(html.contains("/static/monsters.js"));
     assert!(html.contains("id=\"btnKeepAwake\""));
     assert!(html.contains("id=\"planSupplies\""));
     assert!(html.contains("/static/style.css"));
@@ -456,6 +457,19 @@ async fn web_router_serves_frontend_api_route_and_assets() {
                 "image/png" | "image/svg+xml; charset=utf-8"
             ));
         }
+    }
+
+    for (uri, expected) in [
+        ("/static/monsters.js", StatusCode::OK),
+        ("/assets/monster/..%2Fghoul/idle", StatusCode::NOT_FOUND),
+        ("/assets/monster/bad%20id/idle", StatusCode::NOT_FOUND),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected, "{uri}");
     }
 
     // 6. Reject path traversal on assets

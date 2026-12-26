@@ -18,13 +18,6 @@ struct Canvas {
 }
 
 impl Region<'_> {
-    fn fits(&self, page: &Page) -> bool {
-        let (w, h) = self.size;
-        let (w, h) = if self.rotated { (h, w) } else { (w, h) };
-        self.xy.0.checked_add(w).is_some_and(|x| x <= page.width)
-            && self.xy.1.checked_add(h).is_some_and(|y| y <= page.height)
-    }
-
     fn sample(&self, page: &Page, u: f32, v: f32) -> [u8; 4] {
         let (w, h) = self.size;
         let x = ((u * w as f32) as usize).min(w - 1);
@@ -152,7 +145,7 @@ pub(super) fn render(page: &Page, parts: &[Part<'_>]) -> Option<Page> {
     let mut min = [f32::INFINITY; 2];
     let mut max = [f32::NEG_INFINITY; 2];
     for part in parts {
-        if !part.region.fits(page) {
+        if !part.region.fits(page.width, page.height) {
             return None;
         }
         for p in &part.positions {

@@ -1,9 +1,11 @@
 //! Reader for the Spine 2.1 combat exports shipped with Darkest Dungeon.
-//! Only the default skin and time zero of the standing animation are needed.
+mod animation;
 use super::Region;
 use super::pose::{self, Bone, Ik, Point};
+use animation::Animation;
 use std::collections::HashMap;
 
+#[derive(Clone)]
 pub(super) struct Part<'a> {
     pub region: &'a Region<'a>,
     pub color: [u8; 4],
@@ -254,150 +256,16 @@ impl<'a> Reader<'a> {
         }
         Some(())
     }
-
-    // Curves interpolate consecutive keys and never follow the final key.
-    fn frames(
-        &mut self,
-        curved: bool,
-        mut key: impl FnMut(&mut Self, bool) -> Option<()>,
-    ) -> Option<()> {
-        let n = self.varint()?;
-        for i in 0..n {
-            let time = self.float()?;
-            key(self, time == 0.0)?;
-            if curved && i + 1 < n {
-                match self.byte()? {
-                    0 | 1 => (),
-                    2 => {
-                        self.take(16)?; // cubic Bezier
-                    }
-                    _ => return None,
-                }
-            }
-        }
-        Some(())
-    }
-
-    fn animation(
-        &mut self,
-        apply: bool,
-        bones: &mut [Bone],
-        ik: &mut [Ik],
-        slots: &mut [Slot<'a>],
-    ) -> Option<()> {
-        for _ in 0..self.varint()? {
-            let slot = slots.get_mut(self.varint()?)?;
-            for _ in 0..self.varint()? {
-                let kind = self.byte()?;
-                self.frames(kind == 4, |r, start| {
-                    match kind {
-                        4 => {
-                            let color = r.color()?;
-                            if apply && start {
-                                slot.color = color;
-                            }
-                        }
-                        3 => {
-                            r.string()?; // no attachment swaps in DD combat
-                        }
-                        _ => return None,
-                    }
-                    Some(())
-                })?;
-            }
-        }
-        for _ in 0..self.varint()? {
-            let bone = bones.get_mut(self.varint()?)?;
-            for _ in 0..self.varint()? {
-                let kind = self.byte()?;
-                self.frames(kind < 5, |r, start| {
-                    let active = apply && start;
-                    match kind {
-                        0 => {
-                            let [x, y] = r.point()?;
-                            if active {
-                                bone.scale = [bone.scale[0] * x, bone.scale[1] * y];
-                            }
-                        }
-                        1 => {
-                            let rotation = r.float()?;
-                            if active {
-                                bone.rotation += rotation.to_radians();
-                            }
-                        }
-                        2 => {
-                            let [x, y] = r.point()?;
-                            if active {
-                                bone.position[0] += x;
-                                bone.position[1] += y;
-                            }
-                        }
-                        5 | 6 => {
-                            let flip = r.byte()? != 0;
-                            if active {
-                                bone.flip[(kind - 5) as usize] = flip;
-                            }
-                        }
-                        _ => return None,
-                    }
-                    Some(())
-                })?;
-            }
-        }
-        for _ in 0..self.varint()? {
-            let constraint = ik.get_mut(self.varint()?)?;
-            self.frames(true, |r, start| {
-                let mix = r.float()?;
-                let bend = r.byte()? as i8 as f32;
-                if apply && start {
-                    constraint.mix = mix;
-                    constraint.bend = bend;
-                }
-                Some(())
-            })?;
-        }
-        for _ in 0..self.varint()? {
-            let skin = self.varint()?;
-            for _ in 0..self.varint()? {
-                let slot = slots.get_mut(self.varint()?)?;
-                for _ in 0..self.varint()? {
-                    let name = self.string()?;
-                    self.frames(true, |r, start| {
-                        let n = r.count(524288)?;
-                        if n > 0 {
-                            let offset = r.count(524288)?;
-                            if apply
-                                && start
-                                && skin == 0
-                                && name == slot.key
-                                && let Some(mesh) = &mut slot.mesh
-                            {
-                                for i in offset..offset + n {
-                                    mesh.influences.get_mut(i / 2)?.position[i % 2] += r.float()?;
-                                }
-                            } else {
-                                r.take(n * 4)?;
-                            }
-                        }
-                        Some(())
-                    })?;
-                }
-            }
-        }
-        // No draw-order keys at time zero. Skip later keys to reach the next clip.
-        for _ in 0..self.varint()? {
-            for _ in 0..self.varint()? {
-                self.varint()?;
-                self.varint()?;
-            }
-            self.float()?;
-        }
-        self.count(0)?; // no events
-        Some(())
-    }
 }
 
-pub(super) fn parse<'a>(data: &'a [u8], atlas: &'a [Region<'a>]) -> Option<Vec<Part<'a>>> {
+pub(super) struct Rig<'a> {
+    bones: Vec<Bone>,
+    ik: Vec<Ik>,
+    slots: Vec<Slot<'a>>,
+    animation: Animation<'a>,
+}
+
+pub(super) fn load<'a>(data: &'a [u8], atlas: &'a [Region<'a>]) -> Option<Rig<'a>> {
     let mut r = Reader(data);
     r.string()?; // hash
     if !r.string()?.starts_with("2.1.") {
@@ -408,10 +276,10 @@ pub(super) fn parse<'a>(data: &'a [u8], atlas: &'a [Region<'a>]) -> Option<Vec<P
         // editor-only data
         return None;
     }
-    let mut bones = (0..r.count(2048)?)
+    let bones = (0..r.count(2048)?)
         .map(|_| r.bone())
         .collect::<Option<Vec<_>>>()?;
-    let mut ik = (0..r.count(256)?)
+    let ik = (0..r.count(256)?)
         .map(|_| r.ik())
         .collect::<Option<Vec<_>>>()?;
     let mut slots = (0..r.count(1024)?)
@@ -420,6 +288,7 @@ pub(super) fn parse<'a>(data: &'a [u8], atlas: &'a [Region<'a>]) -> Option<Vec<P
     let regions = atlas.iter().map(|r| (r.name, r)).collect();
     r.skin(&mut slots, &regions)?;
 
+    let mut animation = Animation::default();
     if !r.0.is_empty() {
         r.count(0)?; // additional skins
         r.count(0)?; // event definitions
@@ -433,41 +302,69 @@ pub(super) fn parse<'a>(data: &'a [u8], atlas: &'a [Region<'a>]) -> Option<Vec<P
                     | "combat_onscreen"
                     | "idle"
             );
-            r.animation(idle, &mut bones, &mut ik, &mut slots)?;
+            let clip = Animation::read(&mut r, &slots)?;
             if idle {
+                animation = clip;
                 break;
             }
         }
     }
 
-    let world = pose::solve(&mut bones, &ik)?;
-    let mut parts = Vec::new();
-    for slot in slots {
-        let Some(Mesh {
-            mut part,
-            counts,
-            influences,
-        }) = slot.mesh
-        else {
-            continue;
-        };
-        for (c, tint) in part.color.iter_mut().zip(slot.color) {
-            *c = (u16::from(*c) * u16::from(tint) / 255) as u8;
-        }
-        if part.color[3] == 0 {
-            continue;
-        }
-        let mut influences = influences.into_iter();
-        for count in counts {
-            let mut point = [0.; 2];
-            for influence in influences.by_ref().take(count) {
-                let [x, y] = world.get(influence.bone)?.transform(influence.position);
-                point[0] += influence.weight * x;
-                point[1] += influence.weight * y;
-            }
-            part.positions.push(point);
-        }
-        parts.push(part);
+    Some(Rig {
+        bones,
+        ik,
+        slots,
+        animation,
+    })
+}
+
+impl<'a> Rig<'a> {
+    pub fn duration(&self) -> f32 {
+        self.animation.duration
     }
+
+    pub fn sample(&self, time: f32) -> Option<Vec<Part<'a>>> {
+        let mut bones = self.bones.clone();
+        let mut ik = self.ik.clone();
+        let mut colors: Vec<_> = self.slots.iter().map(|s| s.color).collect();
+        let mut local: Vec<Vec<Point>> = self
+            .slots
+            .iter()
+            .map(|s| {
+                s.mesh
+                    .iter()
+                    .flat_map(|m| m.influences.iter().map(|v| v.position))
+                    .collect()
+            })
+            .collect();
+        self.animation
+            .apply(time, &mut bones, &mut ik, &mut colors, &mut local)?;
+        let world = pose::solve(&mut bones, &ik)?;
+        let mut parts = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(mesh) = &slot.mesh else { continue };
+            let mut part = mesh.part.clone();
+            for (c, tint) in part.color.iter_mut().zip(colors[i]) {
+                *c = (u16::from(*c) * u16::from(tint) / 255) as u8;
+            }
+            let mut influences = mesh.influences.iter().zip(&local[i]);
+            for &count in &mesh.counts {
+                let mut point = [0.; 2];
+                for (influence, position) in influences.by_ref().take(count) {
+                    let [x, y] = world.get(influence.bone)?.transform(*position);
+                    point[0] += influence.weight * x;
+                    point[1] += influence.weight * y;
+                }
+                part.positions.push(point);
+            }
+            parts.push(part);
+        }
+        Some(parts)
+    }
+}
+
+pub(super) fn parse<'a>(data: &'a [u8], atlas: &'a [Region<'a>]) -> Option<Vec<Part<'a>>> {
+    let mut parts = load(data, atlas)?.sample(0.)?;
+    parts.retain(|part| part.color[3] != 0);
     Some(parts)
 }

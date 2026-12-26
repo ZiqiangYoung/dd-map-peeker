@@ -420,3 +420,82 @@ fn expands_rgb_grayscale_and_palette_transparency_to_rgba() {
         );
     }
 }
+
+fn moving_body(curve: u8) -> Vec<u8> {
+    let mut bytes = skeleton(&["body"]);
+    region(&mut bytes, 0, "body", 0., 2., 1.);
+    bytes.extend([0, 0, 1]);
+    string(&mut bytes, "combat");
+    bytes.extend([1, 0, 1, 4, 2]); // slot color
+    floats(&mut bytes, &[0.]);
+    bytes.extend([255; 4]);
+    bytes.push(0);
+    floats(&mut bytes, &[1.]);
+    bytes.extend([255, 255, 255, 0]);
+    bytes.extend([1, 0, 1, 2, 2]); // root translation
+    floats(&mut bytes, &[0., 0., 0.]);
+    bytes.push(curve);
+    if curve == 2 {
+        // x(t) = t, y(t) = t^3
+        floats(&mut bytes, &[1. / 3., 0., 2. / 3., 0.]);
+    }
+    floats(&mut bytes, &[1., 8., 0.]);
+    bytes.extend([0; 4]);
+    bytes
+}
+
+#[test]
+fn timeline_sampling_is_independent_and_respects_curves() {
+    let atlas = regions("page.png\nbody\nxy: 0,0\nsize: 2,1");
+    for (curve, halfway) in [(0, 4.), (1, 0.), (2, 1.)] {
+        let bytes = moving_body(curve);
+        let rig = spine::load(&bytes, &atlas).unwrap();
+        assert_eq!(rig.duration(), 1.);
+        let end = rig.sample(1.).unwrap();
+        assert_eq!(end[0].color[3], 0);
+        assert_eq!(end[0].positions[0][0], 7.);
+        let half = rig.sample(0.5).unwrap();
+        assert_eq!(half[0].color[3], 128);
+        assert!((half[0].positions[0][0] - (halfway - 1.)).abs() < 0.001);
+        let start = rig.sample(0.).unwrap();
+        assert_eq!(start[0].positions[0][0], -1.);
+        assert_eq!(start[0].color[3], 255);
+    }
+}
+
+#[test]
+fn animated_asset_has_shared_topology_and_a_fixed_viewport() {
+    let f = Fixture::new("monsters", "ghoul");
+    f.page(2, &[color(1), color(2)]);
+    f.skel(&moving_body(0));
+    f.atlas("combat", &block("body", 0, 0, 2, 1, false));
+    // Don't let a mod redirect the animation endpoint to another file.
+    assert!(f.resolver.monster_animation("ghoul").is_none());
+    let name = "ghoul.sprite.combat.png";
+    fs::rename(f.anim.join("page.png"), f.anim.join(name)).unwrap();
+    fs::write(
+        f.anim.join("ghoul.sprite.combat.atlas"),
+        format!("{name}\n{}", block("body", 0, 0, 2, 1, false)),
+    )
+    .unwrap();
+
+    let clip = f.resolver.monster_animation("ghoul_B").unwrap();
+    assert_eq!(clip.content_type, "application/octet-stream");
+    let bytes = &clip.bytes;
+    assert_eq!(&bytes[..4], b"DDM1");
+    let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    let (v, n, frames) = (word(4) as usize, word(8) as usize, word(12) as usize);
+    assert_eq!((v, n), (4, 6));
+    assert_eq!(f32::from_bits(word(16)), 1.);
+    let first = 28 + n * 2 + v * 4;
+    let stride = v * 8;
+    let middle = first + frames / 2 * stride;
+    let x = |i: usize| i16::from_le_bytes(bytes[i..i + 2].try_into().unwrap());
+    assert!(x(first) > x(middle)); // left-facing, constant bounds throughout
+    assert_eq!((bytes[first + 7], bytes[middle + 7]), (255, 128));
+    assert_eq!(
+        &bytes[first + frames * stride..],
+        fs::read(f.anim.join(name)).unwrap()
+    );
+    assert!(f.resolver.monster_cache.read().unwrap().is_empty());
+}

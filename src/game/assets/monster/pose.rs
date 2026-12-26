@@ -2,6 +2,7 @@
 //! transform applies to the child's origin even when inheritance is disabled.
 pub(super) type Point = [f32; 2];
 
+#[derive(Clone)]
 pub(super) struct Bone {
     pub parent: usize, // One-based, with an implicit identity at zero.
     pub position: Point,
@@ -58,6 +59,7 @@ impl World {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Ik {
     pub first: usize,
     pub second: Option<usize>,

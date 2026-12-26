@@ -1621,11 +1621,24 @@ button {
 }
 
 .formation-sprite {
+  position: relative;
   width: 100%;
   height: 44px;
+  background: radial-gradient(ellipse 49% 9% at 50% 95%, #020101 15%, transparent);
+}
+
+.formation-sprite > img,
+.formation-sprite > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   object-position: center bottom;
-  background: radial-gradient(ellipse 49% 9% at 50% 95%, #020101 15%, transparent);
+}
+
+.formation-sprite.playing > img {
+  opacity: 0;
 }
 
 .formation-name {

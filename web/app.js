@@ -863,8 +863,10 @@
       camMoving ||
       partyMoving;
 
-    // Throttle passive ambient pulse animations to ~24fps when completely idle to save battery/thermals
-    if (!activeInteraction && nowMs - state.lastDrawMs < 40) {
+    // Skip ambient map pulses behind the mobile drawer. Camera movement and
+    // incoming map changes still draw immediately under the blurred backdrop.
+    const covered = state.drawerOpen && window.innerWidth < 920;
+    if (!activeInteraction && (covered || nowMs - state.lastDrawMs < 40)) {
       requestAnimationFrame(renderFrame);
       return;
     }
@@ -2751,7 +2753,9 @@
       slots.push(`
         <span class="formation-slot" style="grid-column: span ${size}">
           <span class="formation-rank">${badge}</span>
-          <img class="formation-sprite" src="/assets/monster/${encodeURIComponent(spriteId)}" alt="${name}" loading="lazy" />
+          <dd-monster class="formation-sprite" data-phase="${rank}">
+            <img src="/assets/monster/${encodeURIComponent(spriteId)}" alt="${name}" loading="lazy" />
+          </dd-monster>
           <span class="formation-name" title="${name}">${name}</span>
         </span>`);
       rank = end;

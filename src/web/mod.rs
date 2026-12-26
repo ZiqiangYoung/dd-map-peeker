@@ -23,6 +23,7 @@ use crate::web::state::{SwitchSourceRequest, WebAppState};
 const INDEX_HTML: &str = include_str!("../../web/index.html");
 const STYLE_CSS: &str = include_str!("../../web/style.css");
 const NO_SLEEP_JS: &str = include_str!("../../web/vendor/NoSleep.min.js");
+const MONSTERS_JS: &str = include_str!("../../web/monsters.js");
 const APP_JS: &str = include_str!("../../web/app.js");
 
 /// Build the complete Axum router (reusable for both production server and integration tests).
@@ -33,6 +34,10 @@ pub fn build_router(state: Arc<WebAppState>) -> Router {
         .route(
             "/static/NoSleep.min.js",
             get(|| async { javascript(NO_SLEEP_JS) }),
+        )
+        .route(
+            "/static/monsters.js",
+            get(|| async { javascript(MONSTERS_JS) }),
         )
         .route("/static/app.js", get(|| async { javascript(APP_JS) }))
         .route("/api/state", get(api_state_handler))
@@ -46,6 +51,7 @@ pub fn build_router(state: Arc<WebAppState>) -> Router {
         .route("/assets/loot/{item_type}/{id}", get(asset_loot_handler))
         .route("/assets/hero/{class_id}/{variant}", get(asset_hero_handler))
         .route("/assets/monster/{id}", get(asset_monster_handler))
+        .route("/assets/monster/{id}/idle", get(monster_idle_handler))
         .route("/assets/bg/{dungeon_id}", get(asset_bg_handler))
         .with_state(state)
 }
@@ -368,6 +374,21 @@ async fn asset_monster_handler(
     tokio::task::spawn_blocking(move || asset_response(state.assets().monster_sprite(&id)))
         .await
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn monster_idle_handler(
+    State(state): State<Arc<WebAppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    // Bound the simultaneous mesh and texture allocations for long drawers.
+    static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = WORKERS.acquire().await.expect("static semaphore");
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        asset_response(state.assets().monster_animation(&id))
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn asset_bg_handler(
