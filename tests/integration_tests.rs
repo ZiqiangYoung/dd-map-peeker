@@ -17,6 +17,50 @@ use dd_map_peeker::web::build_router;
 use dd_map_peeker::web::state::WebAppState;
 
 #[test]
+fn demo_battles_preserve_individual_enemy_ranks() {
+    let snap = build_demo_expedition();
+    let ranks = |area: &str, tile: usize| {
+        let enc = snap.map.areas[area].tiles[tile].encounter.as_ref().unwrap();
+        enc.formation
+            .iter()
+            .map(|e| (e.sprite_id.as_str(), e.rank_start, e.rank_end, e.size))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ranks("rm_g", 0),
+        [
+            ("gargoyle", 1, 1, 1),
+            ("ghoul", 2, 3, 2),
+            ("gargoyle", 4, 4, 1)
+        ]
+    );
+    assert_eq!(
+        ranks("rm_d", 0),
+        [
+            ("skeleton_captain", 1, 2, 2),
+            ("skeleton_courtier", 3, 3, 1),
+            ("skeleton_courtier", 4, 4, 1),
+        ]
+    );
+    assert_eq!(
+        ranks("rm_j", 0),
+        [
+            ("brigand_blood", 1, 2, 2),
+            ("brigand_cutthroat", 3, 3, 1),
+            ("brigand_fusilier", 4, 4, 1),
+        ]
+    );
+    assert_eq!(
+        ranks("cr_b", 3),
+        [
+            ("skeleton_common", 1, 1, 1),
+            ("skeleton_common", 2, 2, 1),
+            ("skeleton_courtier", 3, 3, 1),
+        ]
+    );
+}
+
+#[test]
 fn demo_expedition_stats_and_alerts_are_consistent() {
     let snap = build_demo_expedition();
 
@@ -47,6 +91,7 @@ fn demo_expedition_stats_and_alerts_are_consistent() {
                     .expect("battle tile must have encounter");
                 assert!(!enc.enemies.is_empty());
                 assert!(!enc.summary.is_empty());
+                assert!(enc.formation.iter().map(|e| &e.id).eq(&enc.monster_ids));
             } else {
                 assert!(tile.encounter.is_none());
             }
@@ -207,6 +252,20 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         json["state"]["snapshot"]["map"]["areas"]["rm_c"]["tiles"][0]["encounter"]["summary"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
+    );
+
+    let encounter = &json["state"]["snapshot"]["map"]["areas"]["rm_g"]["tiles"][0]["encounter"];
+    assert_eq!(encounter["enemies"][0]["count"], 2);
+    assert_eq!(
+        encounter["formation"][1],
+        serde_json::json!({
+            "id": "ghoul_B",
+            "sprite_id": "ghoul",
+            "name": encounter["enemies"][1]["name"],
+            "rank_start": 2,
+            "rank_end": 3,
+            "size": 2,
+        })
     );
 
     // 3. Route planning API

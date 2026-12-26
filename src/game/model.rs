@@ -333,6 +333,19 @@ pub struct EnemyGroup {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct EncounterEnemy {
+    /// Raw monster ID from the mash, including its tier.
+    pub id: String,
+    /// Canonical monster ID used for sprite lookup.
+    pub sprite_id: String,
+    pub name: String,
+    /// Inclusive, one-based ranks from front (1) to back (4).
+    pub rank_start: u8,
+    pub rank_end: u8,
+    pub size: u8,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct EncounterInfo {
     /// Encounter source category: `"hall"`, `"room"`, `"boss"`, `"named"`, `"stall"`, `"trap"`.
     pub mash_type: String,
@@ -342,6 +355,8 @@ pub struct EncounterInfo {
     pub mash_name: Option<String>,
     /// Raw monster IDs in rank order (front -> back).
     pub monster_ids: Vec<String>,
+    /// Individual enemies in front-to-back order, with occupied ranks.
+    pub formation: Vec<EncounterEnemy>,
     /// Aggregated enemy groups preserving first-seen order.
     pub enemies: Vec<EnemyGroup>,
     /// Compact human-readable composition summary (e.g. `"真菌撕扯者 ×2、真菌炮台、老巫妪"`).

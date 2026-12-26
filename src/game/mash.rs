@@ -3,7 +3,51 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::game::localization::GameLocalization;
-use crate::game::model::{AreaKind, EncounterInfo, EnemyGroup, TileContent};
+use crate::game::model::{AreaKind, EncounterEnemy, EncounterInfo, EnemyGroup, TileContent};
+
+const MONSTER_DIRS: &[&str] = &[
+    "monsters",
+    "dlc/580100_crimson_court/features/crimson_court/monsters",
+    "dlc/702540_shieldbreaker/monsters",
+    "dlc/735730_color_of_madness/monsters",
+];
+
+/// Map a mash ID to the base monster directory, including legacy Warrens IDs.
+pub fn canonical_monster_sprite_id(raw_id: &str) -> String {
+    match strip_tier_suffix(raw_id) {
+        "carrion_eater_large" => "carrion_eater_big",
+        base => base,
+    }
+    .to_owned()
+}
+
+/// Official multi-rank monsters for demo mode and missing monster definitions.
+fn fallback_monster_size(sprite_id: &str) -> u8 {
+    match sprite_id {
+        "ancestor_heart" | "ancestor_pod" | "countess" | "countess_F" | "galaxy" => 4,
+        "cyst" | "drowned_captain" | "shuffler" | "swine_prince" => 3,
+        "brigand_blood" | "carrion_eater_big" | "cauldron_empty" | "cauldron_full"
+        | "corpse_large" | "crow" | "ectoplasm_large" | "fanatic" | "fishman_crabby" | "ghoul"
+        | "hag" | "miller" | "nest" | "plowhorse" | "pyre_empty" | "pyre_full" | "shambler"
+        | "siren" | "skeleton_captain" | "snake_big_adder" | "statue_head" | "swinetaur"
+        | "templar_melee" | "templar_melee_mb" | "templar_ranged" | "templar_ranged_mb"
+        | "thing" | "unclean_giant" => 2,
+        _ => 1,
+    }
+}
+
+fn parse_monster_size(text: &str) -> Option<u8> {
+    text.lines().find_map(|line| {
+        let line = line.split("//").next()?.trim();
+        let mut fields = line.strip_prefix("display:")?.split_whitespace();
+        fields.find(|&field| field == ".size")?;
+        fields
+            .next()?
+            .parse()
+            .ok()
+            .filter(|size| (1..=4).contains(size))
+    })
+}
 
 /// Base game dungeons that ship `dungeons/<id>/<id>.<diff>.mash.darkest`.
 const BASE_DUNGEONS: &[&str] = &[
@@ -32,10 +76,11 @@ pub struct MashCatalog {
     loaded_files: Vec<PathBuf>,
     tables: HashMap<(String, i32), DungeonMashTable>,
     named_global: HashMap<String, Vec<Vec<String>>>,
+    monster_sizes: HashMap<String, u8>,
 }
 
 impl MashCatalog {
-    /// Load all base-game and official DLC encounter tables from `game_dir`.
+    /// Load base-game and official DLC encounter tables and monster sizes from `game_dir`.
     /// When `game_dir` is `None`, returns an empty catalog without touching the filesystem.
     pub fn from_game_dir(game_dir: Option<&Path>) -> Self {
         let mut catalog = Self::default();
@@ -108,7 +153,40 @@ impl MashCatalog {
             catalog.loaded_files.push(farm_path);
         }
 
+        for dir in MONSTER_DIRS {
+            catalog.load_monster_sizes(&root.join(dir));
+        }
         catalog
+    }
+
+    fn load_monster_sizes(&mut self, dir: &Path) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        // Use a consistent tier as the fallback if definitions disagree.
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_cached_key(|entry| entry.file_name());
+        for entry in entries {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                self.load_monster_sizes(&entry.path());
+            } else if kind.is_file()
+                && let Some(id) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.strip_suffix(".info.darkest"))
+                && let Ok(text) = fs::read_to_string(entry.path())
+                && let Some(size) = parse_monster_size(&text)
+            {
+                // Prefer exact tier definitions, with a base lookup for aliases and missing tiers.
+                self.monster_sizes.insert(id.to_owned(), size);
+                self.monster_sizes
+                    .entry(canonical_monster_sprite_id(id))
+                    .or_insert(size);
+            }
+        }
     }
 
     /// Empty catalog with zero filesystem access (useful for deterministic tests and demo mode).
@@ -194,12 +272,13 @@ impl MashCatalog {
                     .and_then(|idx| list.get(idx))
                     .or_else(|| list.first());
                 if let Some(monster_ids) = picked {
-                    return Some(build_encounter_info(
+                    return Some(build_encounter_info_with_sizes(
                         "named",
                         mash_index.filter(|&i| i >= 0),
                         Some(name.to_string()),
                         monster_ids,
                         loc,
+                        &self.monster_sizes,
                     ));
                 }
             }
@@ -227,12 +306,13 @@ impl MashCatalog {
             };
 
             if let Some((kind_label, monster_ids)) = resolved {
-                return Some(build_encounter_info(
+                return Some(build_encounter_info_with_sizes(
                     kind_label,
                     Some(raw_idx),
                     None,
                     monster_ids,
                     loc,
+                    &self.monster_sizes,
                 ));
             }
         }
@@ -242,12 +322,13 @@ impl MashCatalog {
             && let Some(table) = table
             && let Some((boss_idx, monster_ids)) = find_boss_by_goals(table, goal_ids)
         {
-            return Some(build_encounter_info(
+            return Some(build_encounter_info_with_sizes(
                 "boss",
                 Some(boss_idx as i32),
                 None,
                 monster_ids,
                 loc,
+                &self.monster_sizes,
             ));
         }
 
@@ -279,7 +360,7 @@ impl MashCatalog {
     }
 }
 
-/// Build an [`EncounterInfo`] with localized, first-seen aggregated enemy groups.
+/// Build a localized encounter using the built-in monster sizes.
 pub fn build_encounter_info(
     mash_type: &str,
     mash_index: Option<i32>,
@@ -287,7 +368,27 @@ pub fn build_encounter_info(
     monster_ids: &[String],
     loc: &GameLocalization,
 ) -> EncounterInfo {
+    build_encounter_info_with_sizes(
+        mash_type,
+        mash_index,
+        mash_name,
+        monster_ids,
+        loc,
+        &HashMap::new(),
+    )
+}
+
+fn build_encounter_info_with_sizes(
+    mash_type: &str,
+    mash_index: Option<i32>,
+    mash_name: Option<String>,
+    monster_ids: &[String],
+    loc: &GameLocalization,
+    monster_sizes: &HashMap<String, u8>,
+) -> EncounterInfo {
     let mut enemies: Vec<EnemyGroup> = Vec::new();
+    let mut formation = Vec::new();
+    let mut rank_start = 1;
     for raw_id in monster_ids {
         let name = loc.monster_name(raw_id);
         if let Some(existing) = enemies.iter_mut().find(|g| g.name == name) {
@@ -295,10 +396,33 @@ pub fn build_encounter_info(
         } else {
             enemies.push(EnemyGroup {
                 id: raw_id.clone(),
-                name,
+                name: name.clone(),
                 count: 1,
             });
         }
+
+        // Keep aggregating the full summary even if a malformed mash exceeds four ranks.
+        if rank_start > 4 {
+            continue;
+        }
+        let sprite_id = canonical_monster_sprite_id(raw_id);
+        let size = monster_sizes
+            .get(raw_id)
+            .or_else(|| monster_sizes.get(&sprite_id))
+            .copied()
+            .unwrap_or_else(|| fallback_monster_size(&sprite_id));
+        let rank_end = rank_start + size - 1;
+        if rank_end <= 4 {
+            formation.push(EncounterEnemy {
+                id: raw_id.clone(),
+                sprite_id,
+                name,
+                rank_start,
+                rank_end,
+                size,
+            });
+        }
+        rank_start = rank_end + 1;
     }
 
     let summary = enemies
@@ -318,6 +442,7 @@ pub fn build_encounter_info(
         mash_index,
         mash_name,
         monster_ids: monster_ids.to_vec(),
+        formation,
         enemies,
         summary,
     }
@@ -441,6 +566,119 @@ boss: .chance 1 .types brigand_cutthroat_B brigand_cannon_B brigand_fuseman_B br
 named: .name crow_1 .types nest_B crow_B
 "#;
 
+    fn ranks(enc: &EncounterInfo) -> Vec<(&str, u8, u8, u8)> {
+        enc.formation
+            .iter()
+            .map(|e| (e.sprite_id.as_str(), e.rank_start, e.rank_end, e.size))
+            .collect()
+    }
+
+    #[test]
+    fn canonicalizes_only_known_tiers_and_legacy_aliases() {
+        for suffix in ["", "_A", "_B", "_C", "_D", "_E"] {
+            assert_eq!(
+                canonical_monster_sprite_id(&format!("carrion_eater_large{suffix}")),
+                "carrion_eater_big"
+            );
+        }
+        assert_eq!(
+            canonical_monster_sprite_id("ectoplasm_large_C"),
+            "ectoplasm_large"
+        );
+        assert_eq!(
+            canonical_monster_sprite_id("mod_A_guard_F"),
+            "mod_A_guard_F"
+        );
+    }
+
+    #[test]
+    fn fallback_sizes_cover_partial_and_full_formations() {
+        let loc = GameLocalization::fallback_only();
+        let encounter = |ids: &[&str]| {
+            let ids: Vec<_> = ids.iter().map(|id| id.to_string()).collect();
+            build_encounter_info("room", None, None, &ids, &loc)
+        };
+        let partial = encounter(&["unknown_A", "carrion_eater_large_B"]);
+        assert_eq!(
+            ranks(&partial),
+            [("unknown", 1, 1, 1), ("carrion_eater_big", 2, 3, 2)]
+        );
+        assert_eq!(partial.formation[1].id, "carrion_eater_large_B");
+        assert_eq!(
+            ranks(&encounter(&["swine_prince_C", "swine_piglet_C"])),
+            [("swine_prince", 1, 3, 3), ("swine_piglet", 4, 4, 1)]
+        );
+        assert_eq!(ranks(&encounter(&["countess_E"])), [("countess", 1, 4, 4)]);
+
+        let overfull = encounter(&["ghoul_B", "cyst_D", "gargoyle_B"]);
+        assert_eq!(ranks(&overfull), [("ghoul", 1, 2, 2)]);
+        assert_eq!(overfull.monster_ids.len(), 3);
+        assert_eq!(overfull.enemies.len(), 3);
+    }
+
+    #[test]
+    fn monster_info_overrides_fallback_sizes_in_base_game_and_dlc() {
+        let root = std::env::temp_dir().join(format!(
+            "dd-map-peeker-mash-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        for (dir, id, size) in [
+            ("monsters", "ghoul_B", 1),
+            (
+                "dlc/580100_crimson_court/features/crimson_court/monsters",
+                "fanatic_A",
+                3,
+            ),
+            ("dlc/702540_shieldbreaker/monsters", "snake_big_adder_A", 4),
+            ("dlc/735730_color_of_madness/monsters", "thing_C", 1),
+        ] {
+            let path = root.join(dir).join(strip_tier_suffix(id)).join(id);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(
+                path.join(format!("{id}.info.darkest")),
+                format!(
+                    "// display: .size 2\nstats: .size 2\ndisplay: .foo 9 .size {size} // test\r\n"
+                ),
+            )
+            .unwrap();
+        }
+        let mut catalog = MashCatalog::from_game_dir(Some(&root));
+        fs::remove_dir_all(root).unwrap();
+        catalog.load_table_str(
+            "weald",
+            3,
+            "room: .types ghoul_B fanatic_A\nroom: .types snake_big_adder_A\nroom: .types thing_C",
+        );
+        let resolve = |index| {
+            catalog
+                .resolve_tile_encounter(
+                    "weald",
+                    3,
+                    AreaKind::Room,
+                    TileContent::Battle,
+                    Some(1),
+                    Some(index),
+                    None,
+                    &[],
+                    &GameLocalization::fallback_only(),
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            ranks(&resolve(0)),
+            [("ghoul", 1, 1, 1), ("fanatic", 2, 4, 3)]
+        );
+        assert_eq!(ranks(&resolve(1)), [("snake_big_adder", 1, 4, 4)]);
+        assert_eq!(ranks(&resolve(2)), [("thing", 1, 1, 1)]);
+        assert_eq!(parse_monster_size("display: .size 0"), None);
+        assert_eq!(parse_monster_size("display: .size 5"), None);
+    }
+
     #[test]
     fn parses_mash_entries_and_resolves_by_type_index_and_name() {
         let mut catalog = MashCatalog::empty();
@@ -479,6 +717,16 @@ named: .name crow_1 .types nest_B crow_B
         assert_eq!(room_enc.summary, "真菌撕扯者 ×2、真菌炮台、老巫妪");
         assert_eq!(room_enc.enemies.len(), 3);
         assert_eq!(room_enc.enemies[0].count, 2);
+        assert_eq!(room_enc.formation[1].name, "真菌撕扯者");
+        assert_eq!(
+            ranks(&room_enc),
+            [
+                ("fungal_bloat", 1, 1, 1),
+                ("fungal_bloat", 2, 2, 1),
+                ("fungal_artillery", 3, 3, 1),
+                ("crone", 4, 4, 1),
+            ]
+        );
 
         // Corridor battle (mash_type = 0, mash_index = 1)
         let hall_enc = catalog
@@ -514,6 +762,7 @@ named: .name crow_1 .types nest_B crow_B
         assert_eq!(named_enc.mash_type, "named");
         assert_eq!(named_enc.mash_name.as_deref(), Some("crow_1"));
         assert_eq!(named_enc.summary, "尖叫魔鸟巢、尖叫魔");
+        assert_eq!(ranks(&named_enc), [("nest", 1, 2, 2), ("crow", 3, 4, 2)]);
 
         // Boss fallback via goal_ids when mash_index is unset
         let boss_enc = catalog
@@ -531,6 +780,10 @@ named: .name crow_1 .types nest_B crow_B
             .expect("boss goal fallback");
         assert_eq!(boss_enc.mash_type, "boss");
         assert_eq!(boss_enc.summary, "大锅、女巫");
+        assert_eq!(
+            ranks(&boss_enc),
+            [("cauldron_empty", 1, 2, 2), ("hag", 3, 4, 2)]
+        );
 
         // Cleared / non-battle tile must NOT produce an encounter even if stale mash_index exists
         let cleared = catalog.resolve_tile_encounter(
