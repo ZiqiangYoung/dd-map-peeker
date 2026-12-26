@@ -396,6 +396,31 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     assert_eq!(bg_resp.status(), StatusCode::OK);
 
+    for (id, expected) in [
+        ("ghoul_B", StatusCode::OK),
+        ("ghoul", StatusCode::OK),
+        ("bad%20id", StatusCode::NOT_FOUND),
+        ("..%2F..%2Fetc%2Fpasswd", StatusCode::NOT_FOUND),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/assets/monster/{id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected, "{id}");
+        if expected == StatusCode::OK {
+            assert!(matches!(
+                resp.headers()["content-type"].to_str().unwrap(),
+                "image/png" | "image/svg+xml; charset=utf-8"
+            ));
+        }
+    }
+
     // 6. Reject path traversal on assets
     let resp = app
         .oneshot(

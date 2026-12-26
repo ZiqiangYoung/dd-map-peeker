@@ -1,12 +1,17 @@
+mod monster;
+
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 /// Read-only resolver for original Darkest Dungeon game assets with built-in
 /// atmospheric SVG fallbacks when the local game install is unavailable.
 #[derive(Debug, Clone)]
 pub struct AssetResolver {
     game_dir: Option<PathBuf>,
+    monster_cache: Arc<RwLock<HashMap<String, ResolvedAsset>>>,
 }
 
 /// Resolved HTTP-ready binary asset payload.
@@ -20,7 +25,10 @@ pub struct ResolvedAsset {
 impl AssetResolver {
     pub fn discover(explicit: Option<&Path>) -> Self {
         let game_dir = discover_game_dir(explicit);
-        Self { game_dir }
+        Self {
+            game_dir,
+            monster_cache: Default::default(),
+        }
     }
 
     pub fn game_dir(&self) -> Option<&Path> {

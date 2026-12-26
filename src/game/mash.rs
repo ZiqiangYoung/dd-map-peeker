@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::game::localization::GameLocalization;
 use crate::game::model::{AreaKind, EncounterEnemy, EncounterInfo, EnemyGroup, TileContent};
 
-const MONSTER_DIRS: &[&str] = &[
+pub(super) const MONSTER_DIRS: &[&str] = &[
     "monsters",
     "dlc/580100_crimson_court/features/crimson_court/monsters",
     "dlc/702540_shieldbreaker/monsters",

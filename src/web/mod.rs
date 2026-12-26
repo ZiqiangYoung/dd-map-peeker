@@ -45,6 +45,7 @@ pub fn build_router(state: Arc<WebAppState>) -> Router {
         .route("/assets/supply/{id}", get(asset_supply_handler))
         .route("/assets/loot/{item_type}/{id}", get(asset_loot_handler))
         .route("/assets/hero/{class_id}/{variant}", get(asset_hero_handler))
+        .route("/assets/monster/{id}", get(asset_monster_handler))
         .route("/assets/bg/{dungeon_id}", get(asset_bg_handler))
         .with_state(state)
 }
@@ -357,6 +358,16 @@ async fn asset_hero_handler(
     Path((class_id, variant)): Path<(String, u8)>,
 ) -> Response {
     asset_response(state.assets().hero_portrait(&class_id, variant))
+}
+
+async fn asset_monster_handler(
+    State(state): State<Arc<WebAppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    // Decoding and resizing an uncached atlas can occupy a runtime worker.
+    tokio::task::spawn_blocking(move || asset_response(state.assets().monster_sprite(&id)))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn asset_bg_handler(
