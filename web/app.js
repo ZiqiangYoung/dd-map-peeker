@@ -1647,7 +1647,7 @@
     fastest_quest: {
       icon: "⚡",
       name: "速通撤离",
-      tagline: "直奔任务目标，沿途只搜刮必出战利品的奇物，只计祖产和金币宝石",
+      tagline: "直奔任务目标，沿途只搜刮无副作用的祖产与金币宝石",
       forwardStroke: "rgba(248, 206, 86, 0.96)",
       backtrackStroke: "rgba(255, 162, 74, 0.95)",
       turnFill: "rgba(56, 30, 10, 0.96)",
@@ -1658,7 +1658,7 @@
     safe_max_profit: {
       icon: "🛡",
       name: "潜行搜刮",
-      tagline: "不增加战斗，只搜刮必出战利品的奇物，优先祖产，其次金币宝石",
+      tagline: "不增加战斗，只搜刮无副作用的祖产与金币宝石，优先祖产",
       forwardStroke: "rgba(86, 224, 170, 0.96)",
       backtrackStroke: "rgba(116, 208, 255, 0.95)",
       turnFill: "rgba(18, 46, 58, 0.96)",
@@ -1669,7 +1669,7 @@
     bounty_raid: {
       icon: "⚔",
       name: "赏金攻坚",
-      tagline: "只搜刮必出战利品的奇物，祖产优先于金币宝石，每多打 1 场至少多拿 1 处房间或 2 处走廊战利品",
+      tagline: "只搜刮无副作用的祖产与金币宝石（祖产优先），每多打 1 场至少多拿 1 处房间或 2 处走廊战利品",
       forwardStroke: "rgba(255, 120, 74, 0.97)",
       backtrackStroke: "rgba(244, 170, 255, 0.95)",
       turnFill: "rgba(54, 20, 38, 0.96)",
