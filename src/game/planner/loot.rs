@@ -100,8 +100,8 @@ impl LootTables {
             None => return Profile::EMPTY,
         };
 
-        // Only interactions with a guaranteed loot result qualify. The
-        // individual draws within that result can still be mixed tables.
+        // Only include interactions with no negative outcomes. Weight loot
+        // by its probability, counting all non-loot outcomes as zero.
         let mut profile = match id {
             "secret_stash" => Profile::bare(w.draws(3))
                 .with("skeleton_key", Outcome::secret_key_items(w.draws(3)))
@@ -120,6 +120,7 @@ impl LootTables {
                 .treasure(),
             "locked_strongbox" => Profile::EMPTY
                 .with_items("skeleton_key", a.draws(3))
+                .with_items("shovel", a.draws(4).scaled(1, 3))
                 .treasure(),
             "trinket_chest" => Profile::EMPTY
                 .with_items("skeleton_key", h.draws(2).add(a))
@@ -137,6 +138,11 @@ impl LootTables {
             "giant_fish_carcass" => Profile::EMPTY
                 .with_items("medicinal_herbs", gt.draws(2).add(w))
                 .treasure(),
+            "crate" => Profile::bare(h.scaled(3, 4)),
+            "sack" => Profile::bare(w.scaled(3, 4)),
+            "discarded_pack" => Profile::bare(w.draws(2).scaled(3, 5)),
+            "ancient_coffin" => Profile::bare(ch), // 50% of 2 CH
+            "holy_fountain" => Profile::bare(w),   // 50% of 2 B
             "ancestors_knapsack" => Profile::bare(w.draws(5)),
             "decorative_urn" => {
                 Profile::EMPTY.with_items("holy_water", gt.draws(2).add(w.draws(2)))

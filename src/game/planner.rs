@@ -32,10 +32,10 @@ impl PlanMode {
 
     pub fn tagline_zh(self) -> &'static str {
         match self {
-            Self::FastestQuest => "直奔任务目标，沿途只搜刮必出战利品的奇物，只计祖产和金币宝石",
-            Self::SafeMaxProfit => "不增加战斗，只搜刮必出战利品的奇物，优先祖产，其次金币宝石",
+            Self::FastestQuest => "直奔任务目标，沿途只搜刮无副作用的祖产与金币宝石",
+            Self::SafeMaxProfit => "不增加战斗，只搜刮无副作用的祖产与金币宝石，优先祖产",
             Self::BountyRaid => {
-                "只搜刮必出战利品的奇物，祖产优先于金币宝石，每多打 1 场至少多拿 1 处房间或 2 处走廊战利品"
+                "只搜刮无副作用的祖产与金币宝石（祖产优先），每多打 1 场至少多拿 1 处房间或 2 处走廊战利品"
             }
         }
     }
@@ -69,7 +69,7 @@ pub enum WaypointKind {
     Curio,
 }
 
-/// Expected quantities from guaranteed loot interactions.
+/// Expected quantities from loot interactions with no negative outcomes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct LootExpectation {
     pub heirloom: f64,

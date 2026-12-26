@@ -6,7 +6,7 @@ use tower::ServiceExt;
 
 use dd_map_peeker::dson::dd_hash_i32;
 use dd_map_peeker::game::assets::AssetResolver;
-use dd_map_peeker::game::catalog::{CURIO_DEFS, CurioRisk};
+use dd_map_peeker::game::catalog::{CURIO_DEFS, CurioRisk, OutcomeTone};
 use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_with_loc};
 use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::game::mash::MashCatalog;
@@ -271,7 +271,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(!plan["summary"].as_str().unwrap().contains('$'));
     assert_eq!(
         plan["expected_loot"],
-        serde_json::json!({"heirloom": 18.21, "wealth": 1.01})
+        serde_json::json!({"heirloom": 21.21, "wealth": 1.01})
     );
     assert!(plan["turnaround_count"].as_u64().unwrap() >= 1);
     let wp_areas: Vec<&str> = plan["waypoints"]
@@ -359,6 +359,8 @@ fn planner_fastest_quest_gather_and_mid_corridor_backtrack() {
     assert!(plan.feasible);
     assert!(!plan.completed);
     assert_eq!(plan.waypoints.len(), 3);
+    assert_eq!(plan.expected_loot.heirloom, 19.0); // Keyed chest and crate
+    assert_eq!(plan.expected_loot.wealth, 0.0);
     assert!(plan.total_steps > 0);
 
     // Starting at rm_f: optimal fastest route dips into cr_e[5->4] for holy_relic,
@@ -415,6 +417,17 @@ fn planner_fastest_quest_explore_and_cleanse_and_boss() {
     snap.quest_type = "cleanse".into();
     let cleanse_plan = compute_auto_plan(&snap, PlanMode::FastestQuest).expect("cleanse plan");
     assert_eq!(cleanse_plan.waypoints.len(), 6);
+    let fountain = cleanse_plan
+        .waypoints
+        .iter()
+        .find(|wp| wp.area_id == "rm_c")
+        .unwrap();
+    assert_eq!(
+        fountain.planned_curio_action,
+        Some(PlannedCurioAction::Bare)
+    );
+    assert_eq!(fountain.expected_loot.heirloom, 0.0);
+    assert_eq!(fountain.expected_loot.wealth, 1.0);
 
     // Kill Boss: set rm_g to BossBattle and verify direct boss path
     snap.quest_type = "kill_boss".into();
@@ -440,9 +453,20 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
         plan
     );
     assert_eq!(plan.extra_battles, 0);
-    // Crypts L3: 4 H from the keyed chest and 2 A from the iron maiden.
-    assert_eq!(plan.expected_loot.heirloom, 18.21);
+    // Crypts L3: 4 H from the keyed chest, 2 A from the iron maiden and 0.75 H from the crate.
+    assert_eq!(plan.expected_loot.heirloom, 21.21);
     assert_eq!(plan.expected_loot.wealth, 1.01);
+    let crate_wp = plan
+        .waypoints
+        .iter()
+        .find(|wp| wp.area_id == "cr_m" && wp.tile_index == 3)
+        .unwrap();
+    assert_eq!(
+        crate_wp.planned_curio_action,
+        Some(PlannedCurioAction::Bare)
+    );
+    assert_eq!(crate_wp.expected_loot.heirloom, 3.0);
+    assert_eq!(crate_wp.expected_loot.wealth, 0.0);
     assert!(plan.turnaround_count >= 1);
     assert!(plan.backtrack_steps > 0);
     // All 3 quest targets must be completed
@@ -494,6 +518,11 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
         compute_auto_plan(&boss_snap, PlanMode::SafeMaxProfit).expect("boss safe profit plan");
     assert_eq!(boss_plan.battles, 3);
     assert_eq!(boss_plan.extra_battles, 0);
+    assert_eq!(boss_plan.expected_loot.heirloom, 5.41);
+    assert_eq!(boss_plan.expected_loot.wealth, 12.91);
+    assert!(boss_plan.waypoints.iter().any(
+        |wp| wp.area_id == "rm_c" && wp.planned_curio_action == Some(PlannedCurioAction::Bare)
+    ));
     assert!(boss_plan.waypoints.iter().any(|w| w.area_id == "sec0"));
     assert_eq!(
         boss_plan.waypoints.last().map(|w| w.area_id.as_str()),
@@ -514,7 +543,7 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
         compute_auto_plan(&done_snap, PlanMode::SafeMaxProfit).expect("post-quest profit plan");
     assert!(done_plan.completed);
     assert_eq!(done_plan.battles, 0, "post-quest sweep must have 0 battles");
-    // The iron maiden is now the only reachable guaranteed pickup.
+    // The iron maiden is the only pickup reachable without a battle.
     assert_eq!(done_plan.waypoints.len(), 1);
     assert_eq!(done_plan.turnaround_count, 0);
     let last = done_plan.steps.last().unwrap();
@@ -1100,6 +1129,8 @@ fn planner_bounty_raid_opens_guarded_chests_and_skips_unneeded_battles() {
     assert!(bounty_plan.feasible);
     assert!(!bounty_plan.completed);
     assert!(bounty_plan.extra_battles >= 1);
+    assert_eq!(bounty_plan.expected_loot.heirloom, 26.01);
+    assert_eq!(bounty_plan.expected_loot.wealth, 14.61);
     assert!(
         bounty_plan.expected_loot.total() > safe_plan.expected_loot.total(),
         "bounty_raid expected loot ({:?}) should exceed safe_max_profit ({:?})",
@@ -1162,7 +1193,7 @@ fn planner_bounty_raid_opens_guarded_chests_and_skips_unneeded_battles() {
     );
     assert!(bounty_gated.extra_battles >= 1);
 
-    // Neither chest has a guaranteed interaction without keys, antivenom or shovels.
+    // Neither chest can be opened safely without keys, antivenom or shovels.
     let mut no_key_snap = build_demo_expedition();
     no_key_snap.supplies.remove("skeleton_key");
     no_key_snap.supplies.remove("antivenom");
@@ -1259,29 +1290,110 @@ fn assert_ignored_on_boss_path(ids: &[&str], supplies: &[&str]) {
 }
 
 #[test]
-fn probabilistic_interactions_are_ignored_even_on_the_quest_path() {
+fn safe_probabilistic_curios_are_routed_at_their_expected_yields() {
+    // Crypts L3: H = 4 heirlooms, CH = 2/5 H + 3/5 wealth,
+    // A = (48 H + 88 wealth) / 174. The shovel yields 2 A with probability 2/3.
+    for (id, heirloom, wealth, action) in [
+        ("crate", 3.0, 0.0, PlannedCurioAction::Bare),
+        ("sack", 0.0, 0.75, PlannedCurioAction::Bare),
+        ("discarded_pack", 0.0, 1.2, PlannedCurioAction::Bare),
+        ("ancient_coffin", 1.6, 0.6, PlannedCurioAction::Bare),
+        ("holy_fountain", 0.0, 1.0, PlannedCurioAction::Bare),
+        (
+            "locked_strongbox",
+            1.47,
+            0.67,
+            PlannedCurioAction::Supply {
+                supply_id: "shovel".into(),
+            },
+        ),
+    ] {
+        let mut snap = bounty_corridor();
+        snap.supplies.remove("skeleton_key");
+        put_curio(&mut snap, "cr_a", 2, id);
+        for mode in [PlanMode::SafeMaxProfit, PlanMode::BountyRaid] {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            assert_eq!(plan.waypoints.len(), 1, "{mode:?} {id}");
+            let wp = &plan.waypoints[0];
+            assert_eq!((wp.area_id.as_str(), wp.tile_index), ("cr_a", 2));
+            assert_eq!(
+                wp.planned_curio_action.as_ref(),
+                Some(&action),
+                "{mode:?} {id}"
+            );
+            assert_eq!(wp.expected_loot.heirloom, heirloom, "{mode:?} {id}");
+            assert_eq!(wp.expected_loot.wealth, wealth, "{mode:?} {id}");
+            assert_eq!(plan.expected_loot, wp.expected_loot);
+            if action == PlannedCurioAction::Bare {
+                assert!(plan.supplies_needed.is_empty(), "{mode:?} {id}");
+            }
+        }
+    }
+}
+
+#[test]
+fn planner_never_selects_a_catalog_interaction_with_negative_outcomes() {
+    // A required boss waypoint exposes the chosen action even in FastestQuest.
+    let mut snap = bounty_corridor();
+    snap.quest_type = "kill_boss".into();
+    for def in CURIO_DEFS.iter().filter(|def| def.risk != CurioRisk::Quest) {
+        put_curio(&mut snap, "rm_b", 0, def.id);
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::BossBattle;
+        for row in def.interactions {
+            snap.supplies.clear();
+            if let Some(id) = row.supply_id {
+                set_supply_stock(&mut snap, id, id, 1);
+            }
+            for mode in PLAN_MODES {
+                let plan = compute_auto_plan(&snap, mode).unwrap();
+                assert_eq!(plan.waypoints.len(), 1, "{mode:?} {}", def.id);
+                let wp = &plan.waypoints[0];
+                assert_eq!(wp.kind, WaypointKind::Boss);
+                let selected = match &wp.planned_curio_action {
+                    None => {
+                        assert_eq!(plan.curios_collected, 0);
+                        continue;
+                    }
+                    Some(PlannedCurioAction::Bare) => None,
+                    Some(PlannedCurioAction::Supply { supply_id }) => Some(supply_id.as_str()),
+                };
+                let interaction = def
+                    .interactions
+                    .iter()
+                    .find(|r| r.supply_id == selected && r.trigger_label.is_none())
+                    .unwrap_or_else(|| panic!("unknown interaction {} {selected:?}", def.id));
+                assert!(
+                    interaction
+                        .outcomes
+                        .iter()
+                        .all(|o| o.tone != OutcomeTone::Negative),
+                    "{mode:?} selected unsafe interaction {} {selected:?}",
+                    def.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn risky_bare_interactions_are_ignored_even_on_the_quest_path() {
     assert_ignored_on_boss_path(
         &[
-            "crate",
-            "sack",
             "unlocked_strongbox",
             "heirloom_chest",
             "locked_strongbox",
             "lost_luggage",
-            "ancient_coffin",
-            "discarded_pack",
-            "holy_fountain",
+            "sarcophagus",
+            "travellers_tent",
         ],
         &[],
     );
-    assert_ignored_on_boss_path(&["locked_strongbox"], &["shovel"]);
 }
 
 #[test]
 fn utility_food_and_trinket_interactions_are_ignored_even_with_supplies() {
     assert_ignored_on_boss_path(
         &[
-            "holy_fountain",
             "confession_booth",
             "pristine_fountain",
             "altar_of_light",
@@ -1394,7 +1506,8 @@ fn room_objectives_only_mark_an_actually_selected_curio() {
         snap.quest_type = quest.into();
         for (id, action) in [
             (None, None),
-            (Some("holy_fountain"), None),
+            (Some("confession_booth"), None),
+            (Some("holy_fountain"), Some(PlannedCurioAction::Bare)),
             (Some("ancestors_knapsack"), Some(PlannedCurioAction::Bare)),
             (
                 Some("heirloom_chest"),
@@ -1437,7 +1550,7 @@ fn bounty_counts_only_new_material_loot_and_does_not_charge_for_combat() {
     snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::Battle;
     put_curio(&mut snap, "cr_a", 3, "locked_strongbox");
     put_curio(&mut snap, "cr_a", 4, "sconce");
-    put_curio(&mut snap, "rm_b", 0, "holy_fountain");
+    put_curio(&mut snap, "rm_b", 0, "altar_of_light");
     let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
     assert_eq!(plan.extra_battles, 0);
     assert_eq!(plan.waypoints.len(), 1);
@@ -1640,6 +1753,44 @@ fn set_supply_stock(snap: &mut ExpeditionSnapshot, id: &str, name_zh: &str, amou
 }
 
 #[test]
+fn supply_dp_prefers_a_key_for_strongboxes_and_saves_a_lone_shovel_for_a_grave() {
+    let mut snap = bounty_corridor();
+    snap.supplies.clear();
+    set_supply_stock(&mut snap, "shovel", "铁铲", 1);
+    put_curio(&mut snap, "cr_a", 1, "locked_strongbox");
+
+    for (keys, supply, heirloom, wealth) in
+        [(1, "skeleton_key", 3.31, 1.52), (0, "shovel", 1.47, 0.67)]
+    {
+        let mut strongbox = snap.clone();
+        set_supply_stock(&mut strongbox, "skeleton_key", "万能钥匙", keys);
+        let plan = compute_auto_plan(&strongbox, PlanMode::SafeMaxProfit).unwrap();
+        assert_eq!(
+            plan.waypoints[0].planned_curio_action,
+            Some(PlannedCurioAction::Supply {
+                supply_id: supply.into(),
+            })
+        );
+        assert_eq!(plan.expected_loot.heirloom, heirloom);
+        assert_eq!(plan.expected_loot.wealth, wealth);
+        assert_eq!(plan.supplies_needed.len(), 1);
+        assert_eq!(plan.supplies_needed[0].id, supply);
+        assert_eq!(plan.supplies_needed[0].needed, 1);
+    }
+
+    put_curio(&mut snap, "cr_a", 3, "shallow_grave");
+    let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+    assert_eq!(plan.waypoints.len(), 1);
+    assert_eq!(plan.waypoints[0].tile_index, 3);
+    assert_eq!(
+        plan.waypoints[0].recommended_supply.as_deref(),
+        Some("shovel")
+    );
+    assert_eq!(plan.expected_loot.heirloom, 4.8);
+    assert_eq!(plan.expected_loot.wealth, 1.8);
+}
+
+#[test]
 fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios() {
     // 1. Multi-supply DP reassignment:
     //    heirloom_chest (key / antivenom) + locked_display_cabinet (key / shovel)
@@ -1670,7 +1821,7 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
         vec![("skeleton_key", 1, 1), ("antivenom", 1, 1)]
     );
 
-    // 4 H beats 3 H + 3 A. A shovel cannot open the strongbox reliably.
+    // 4 H + 4/3 A beats 3 H + 3 A. Save the key for the heirloom chest.
     let mut snap2 = bounty_corridor();
     snap2.supplies.clear();
     set_supply_stock(&mut snap2, "skeleton_key", "万能钥匙", 1);
@@ -1680,8 +1831,16 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
     put_curio(&mut snap2, "rm_b", 0, "heirloom_chest");
 
     let plan2 = compute_auto_plan(&snap2, PlanMode::SafeMaxProfit).unwrap();
-    assert_eq!(plan2.waypoints.len(), 1);
-    let wp_heir = plan2.waypoints.iter().find(|w| w.area_id == "rm_b").unwrap();
+    assert_eq!(plan2.waypoints.len(), 2);
+    assert_eq!(
+        plan2.waypoints[0].recommended_supply.as_deref(),
+        Some("shovel")
+    );
+    let wp_heir = plan2
+        .waypoints
+        .iter()
+        .find(|w| w.area_id == "rm_b")
+        .unwrap();
     assert_eq!(wp_heir.recommended_supply.as_deref(), Some("skeleton_key"));
     assert_eq!(
         plan2
@@ -1689,7 +1848,7 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
             .iter()
             .map(|s| (s.id.as_str(), s.needed))
             .collect::<Vec<_>>(),
-        vec![("skeleton_key", 1)]
+        vec![("skeleton_key", 1), ("shovel", 1)]
     );
 
     // A shovel goes to the grave for heirlooms. Dog treats give no loot.
