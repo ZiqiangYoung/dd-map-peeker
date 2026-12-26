@@ -453,9 +453,9 @@ pub const CURIO_DEFS: &[CurioDef] = &[
     CurioDef {
         id: "cc_bloodflower",
         fallback_name_zh: "血之花",
-        tip: "铁铲(战利品) / 圣水(少量压力恢复)",
+        tip: "铁铲(祖产+战利品) / 勿用圣水(加压)",
         recommended_supply: Some("shovel"),
-        alt_supply: Some("holy_water"),
+        alt_supply: None,
         risk: CurioRisk::Caution,
     },
     CurioDef {
@@ -493,7 +493,7 @@ pub const CURIO_DEFS: &[CurioDef] = &[
     CurioDef {
         id: "cc_egg_cluster",
         fallback_name_zh: "悸动的虫茧",
-        tip: "火把(安全战利品) / 徒手易流血或染病",
+        tip: "火把(大幅减压 -30) / 徒手易召唤虫群",
         recommended_supply: Some("torch"),
         alt_supply: None,
         risk: CurioRisk::Caution,

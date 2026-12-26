@@ -224,6 +224,7 @@
     planStrategyName: document.getElementById("planStrategyName"),
     planMinSummary: document.getElementById("planMinSummary"),
     planMetrics: document.getElementById("planMetrics"),
+    planSupplies: document.getElementById("planSupplies"),
     planBody: document.getElementById("planBody"),
     planToggleSteps: document.getElementById("planToggleSteps"),
     planMinimize: document.getElementById("planMinimize"),
@@ -1832,6 +1833,31 @@
     wakeRenderer();
   }
 
+  const LOOT_EXPECTATION_CATEGORIES = [
+    { key: "heirloom", label: "祖产", cls: "heirloom" },
+    { key: "wealth", label: "财物", cls: "wealth" },
+    { key: "food", label: "食物", cls: "food" },
+    { key: "other", label: "其他", cls: "other" },
+  ];
+
+  function formatExpectedQty(val) {
+    if (!Number.isFinite(val) || val <= 0) return null;
+    const rounded = Math.round(val * 100) / 100;
+    return rounded > 0 ? String(rounded) : null;
+  }
+
+  function getLootExpectationItems(expectedLoot) {
+    if (!expectedLoot) return [];
+    const items = [];
+    for (const cat of LOOT_EXPECTATION_CATEGORIES) {
+      const text = formatExpectedQty(expectedLoot[cat.key]);
+      if (text) {
+        items.push({ ...cat, text });
+      }
+    }
+    return items;
+  }
+
   function renderAutoPlanCard() {
     const plan = state.autoPlan;
     const snap = state.snapshot;
@@ -1852,12 +1878,15 @@
     el.planStrategyIcon.textContent = meta.icon;
     el.planStrategyName.textContent = plan.mode_name || meta.name;
 
+    const totalLootItems = getLootExpectationItems(plan.expected_loot);
+
     // Concise 1-line summary when minimized into a slim floating bar
-    const minParts = [`${plan.total_steps}步`];
-    if (plan.battles > 0) minParts.push(`${plan.battles}战`);
-    else minParts.push("0战");
-    if ((isProfit || isBounty) && plan.estimated_profit > 0) {
-      minParts.push(`+${plan.estimated_profit}`);
+    const minParts = [`${plan.total_steps}步`, `${plan.battles}战`];
+    for (const item of totalLootItems) {
+      minParts.push(`${item.label}${item.text}`);
+    }
+    if (plan.backtrack_steps > 0) {
+      minParts.push(`折返${plan.backtrack_steps}步`);
     }
     el.planMinSummary.textContent = minParts.join(" · ");
     el.planMinSummary.classList.toggle("hidden", !state.planMinimized);
@@ -1865,80 +1894,71 @@
 
     const metrics = [];
     if (plan.completed && plan.total_steps === 0) {
-      metrics.push(`<span class="route-pill ok">✓ 任务已完成，可立即返回城镇</span>`);
+      metrics.push(`<span class="route-pill ok">可回城</span>`);
     } else if (!plan.feasible) {
-      metrics.push(`<span class="route-pill danger">暂无可行路线</span>`);
+      metrics.push(`<span class="route-pill danger">无可行路线</span>`);
     } else {
       if (plan.completed) {
-        metrics.push(`<span class="route-pill ok">✓ 任务已完成</span>`);
+        metrics.push(`<span class="route-pill ok">已完成</span>`);
       }
       metrics.push(`<span class="route-pill">${plan.total_steps} 步</span>`);
-      if (isProfit) {
-        if (plan.battles === 0) {
-          metrics.push(`<span class="route-pill ok">🛡 全程 0 战</span>`);
-        } else {
-          metrics.push(`<span class="route-pill mandatory">🛡 ${plan.battles} 必经战 · 0 额外战</span>`);
-        }
-        if (plan.estimated_profit > 0) {
-          metrics.push(`<span class="route-pill profit">✦ 预估收益 +${plan.estimated_profit}</span>`);
-        }
-      } else if (isBounty) {
-        if (plan.battles === 0) {
-          metrics.push(`<span class="route-pill ok">🛡 全程 0 战</span>`);
-        } else if (plan.extra_battles > 0) {
-          metrics.push(
-            `<span class="route-pill bounty">⚔ ${plan.battles} 战 (含 ${plan.extra_battles} 场额外夺宝战)</span>`
-          );
-        } else {
-          metrics.push(
-            `<span class="route-pill mandatory">🛡 仅 ${plan.battles} 场必经战</span>`
-          );
-        }
-        if (plan.estimated_profit > 0) {
-          metrics.push(`<span class="route-pill profit">✦ 预估收益 +${plan.estimated_profit}</span>`);
-        }
-      } else if (plan.battles > 0) {
-        metrics.push(`<span class="route-pill danger">⚔ ${plan.battles} 战</span>`);
+      if (plan.battles === 0) {
+        metrics.push(`<span class="route-pill ok">0 战</span>`);
       } else {
-        metrics.push(`<span class="route-pill ok">✓ 0 战</span>`);
+        const battleCls =
+          isProfit || isBounty
+            ? plan.extra_battles > 0
+              ? "bounty"
+              : "mandatory"
+            : "danger";
+        metrics.push(`<span class="route-pill ${battleCls}">${plan.battles} 战</span>`);
       }
-      if (plan.turnaround_count > 0) {
+      for (const item of totalLootItems) {
         metrics.push(
-          `<span class="route-pill backtrack">↩ ${plan.turnaround_count} 次折返 (${plan.backtrack_steps}步)</span>`
+          `<span class="route-pill loot-${item.cls}">${item.label} ${item.text}</span>`
         );
+      }
+      if (plan.backtrack_steps > 0) {
+        metrics.push(`<span class="route-pill backtrack">折返 ${plan.backtrack_steps} 步</span>`);
       }
       if (plan.obstacles > 0) {
         const shovels = supplyStock("shovel");
         const cls = plan.obstacles > shovels ? "danger" : "ok";
-        metrics.push(`<span class="route-pill ${cls}">⛏ ${plan.obstacles} 障</span>`);
+        metrics.push(`<span class="route-pill ${cls}">${plan.obstacles} 障碍</span>`);
       }
       if (plan.traps > 0) {
-        metrics.push(`<span class="route-pill">☠ ${plan.traps} 陷阱</span>`);
+        metrics.push(`<span class="route-pill">${plan.traps} 陷阱</span>`);
       }
       if (plan.hunger_checks > 0) {
-        metrics.push(`<span class="route-pill">🍖 ${plan.hunger_checks} 饥饿</span>`);
+        const food = supplyStock("food");
+        const cls = plan.hunger_checks * 4 > food ? "danger" : "";
+        metrics.push(`<span class="route-pill ${cls}">${plan.hunger_checks} 饥饿</span>`);
       }
     }
     el.planMetrics.innerHTML = metrics.join("");
 
-    const bodyParts = [];
-    if (plan.supplies_needed && plan.supplies_needed.length > 0) {
-      const chips = plan.supplies_needed
+    const hasSupplies =
+      Array.isArray(plan.supplies_needed) && plan.supplies_needed.length > 0;
+    if (hasSupplies) {
+      el.planSupplies.innerHTML = plan.supplies_needed
         .map((s) => {
           const ok = s.in_stock >= s.needed;
-          return `<span class="supply-match-pill ${ok ? "have" : "missing"}">${
-            ok
-              ? `✓ ${escapeHtml(s.name_zh)} 需×${s.needed} (剩${s.in_stock})`
-              : `✗ ${escapeHtml(s.name_zh)} 需×${s.needed} (仅${s.in_stock})`
-          }</span>`;
+          const deficit = s.needed - s.in_stock;
+          const text = ok
+            ? `${escapeHtml(s.name_zh)} ×${s.needed}`
+            : `${escapeHtml(s.name_zh)} ×${s.needed} 缺${deficit}`;
+          return `<span class="supply-match-pill plan-supply-pill ${ok ? "have" : "missing"}" title="需求 ${s.needed} · 背包 ${s.in_stock}"><img class="plan-supply-ico" src="/assets/supply/${encodeURIComponent(s.id)}" alt="" /><span>${text}</span></span>`;
         })
         .join("");
-      bodyParts.push(`<div class="plan-supply-row">${chips}</div>`);
+    } else {
+      el.planSupplies.innerHTML = "";
     }
+    el.planSupplies.classList.toggle("hidden", !hasSupplies || state.planMinimized);
 
+    const bodyParts = [];
     if (plan.warnings && plan.warnings.length > 0) {
       for (const w of plan.warnings) {
-        bodyParts.push(`<div class="plan-warning-box">⚠ ${escapeHtml(w)}</div>`);
+        bodyParts.push(`<div class="plan-warning-box">${escapeHtml(w)}</div>`);
       }
     }
 
@@ -1948,27 +1968,36 @@
           const area = snap.map.areas[wp.area_id];
           const locText = area
             ? area.kind === "corridor"
-              ? `${areaDisplayName(area)} · 第${wp.tile_index + 1}格`
-              : areaDisplayName(area)
+              ? area.endpoints && area.endpoints.length === 2
+                ? `${shortRoomId(area.endpoints[0])}↔${shortRoomId(area.endpoints[1])} · ${wp.tile_index + 1}格`
+                : `${areaDisplayName(area)} · ${wp.tile_index + 1}格`
+              : area.is_secret
+                ? "隐藏房"
+                : `房间 ${shortRoomId(area.id)}`
             : wp.area_id;
           const isQuestStop =
             wp.kind === "quest" ||
             wp.kind === "boss" ||
             wp.kind === "explore_room" ||
             wp.kind === "cleanse_battle";
-          const roleBadge = isQuestStop
-            ? `<span class="plan-role-tag quest">★ 任务</span>`
-            : wp.value_score > 0
-              ? wp.has_battle
-                ? `<span class="plan-role-tag bounty">⚔ 破敌 +${wp.value_score}</span>`
-                : `<span class="plan-role-tag loot">✦ +${wp.value_score}</span>`
+          const roleTags = [];
+          if (isQuestStop) {
+            roleTags.push(`<span class="plan-role-tag quest">任务</span>`);
+          } else if (wp.has_battle) {
+            roleTags.push(`<span class="plan-role-tag bounty">战斗</span>`);
+          }
+          for (const item of getLootExpectationItems(wp.expected_loot)) {
+            roleTags.push(
+              `<span class="plan-role-tag loot-${item.cls}">${item.label} ${item.text}</span>`
+            );
+          }
+          const roleBadge = roleTags.join("");
+          const retRoom =
+            wp.return_room_id && snap.map.areas[wp.return_room_id]
+              ? `房${shortRoomId(wp.return_room_id)}`
               : "";
           const backTag = wp.will_backtrack_after
-            ? `<span class="plan-backtrack-tag">↩ 拿完原路后退${
-                wp.return_room_id && snap.map.areas[wp.return_room_id]
-                  ? `回 ${escapeHtml(areaDisplayName(snap.map.areas[wp.return_room_id]))}`
-                  : ""
-              }</span>`
+            ? `<span class="plan-backtrack-tag">折返${escapeHtml(retRoom)}</span>`
             : "";
           return `
             <button class="plan-waypoint-row" type="button" data-wp-area="${escapeHtml(wp.area_id)}" data-wp-tile="${wp.tile_index}">
@@ -1999,8 +2028,8 @@
     el.planToggleSteps.classList.toggle("hidden", !hasBody || state.planMinimized);
     el.planBody.classList.toggle("hidden", !state.planExpanded || state.planMinimized || !hasBody);
     el.planToggleSteps.textContent = state.planExpanded
-      ? "收起步骤 ▴"
-      : `步骤 (${plan.waypoints.length}) ▾`;
+      ? "收起 ▴"
+      : `步骤 ${plan.waypoints.length} ▾`;
     el.planToggleSteps.setAttribute("aria-expanded", String(state.planExpanded));
 
     el.planBody.querySelectorAll(".plan-waypoint-row").forEach((btn) => {

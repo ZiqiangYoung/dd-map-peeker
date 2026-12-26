@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +66,29 @@ pub enum WaypointKind {
     Curio,
 }
 
+/// Expected item yield (`item quantity * probability`) grouped into the 4 reward categories.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct LootExpectation {
+    /// 祖产 (Heirlooms: busts, portraits, deeds, crests, blueprints).
+    pub heirloom: f64,
+    /// 财物 (Valuables: gold stacks, gems, trinkets, antiques).
+    pub wealth: f64,
+    /// 食物 (Food provisions).
+    pub food: f64,
+    /// 其他 (Other items: torches, firewood, other supplies, The Blood, journal pages).
+    pub other: f64,
+}
+
+impl LootExpectation {
+    pub fn is_empty(&self) -> bool {
+        self.heirloom <= 0.0 && self.wealth <= 0.0 && self.food <= 0.0 && self.other <= 0.0
+    }
+
+    pub fn total(&self) -> f64 {
+        self.heirloom + self.wealth + self.food + self.other
+    }
+}
+
 /// An actionable stop along the planned optimal route.
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanWaypoint {
@@ -78,7 +101,7 @@ pub struct PlanWaypoint {
     pub kind: WaypointKind,
     pub title: String,
     pub detail: String,
-    pub value_score: i32,
+    pub expected_loot: LootExpectation,
     pub recommended_supply: Option<String>,
     pub recommended_supply_name: Option<String>,
     /// True when claiming this waypoint requires fighting an encounter on this tile.
@@ -122,8 +145,7 @@ pub struct AutoRoutePlan {
     pub traps: usize,
     pub hunger_checks: usize,
     pub curios_collected: usize,
-    pub estimated_profit: i32,
-    pub net_score: i32,
+    pub expected_loot: LootExpectation,
     pub supplies_needed: Vec<SupplyUsage>,
     pub warnings: Vec<String>,
 }
@@ -380,7 +402,8 @@ struct TargetSpec {
     kind: WaypointKind,
     title: String,
     detail: String,
-    value_score: i32,
+    expected_loot: LootUnits,
+    routing_weight: i32,
     recommended_supply: Option<String>,
     recommended_supply_name: Option<String>,
 }
@@ -391,7 +414,7 @@ fn plan_fastest_quest(
     start_node: usize,
     loc: &GameLocalization,
 ) -> AutoRoutePlan {
-    let (mut candidates, required_count, quest_desc) = identify_quest_targets(snap, graph);
+    let (mut candidates, required_count, quest_desc) = identify_quest_targets(snap, graph, loc);
 
     if required_count == 0 {
         return empty_plan(
@@ -400,7 +423,7 @@ fn plan_fastest_quest(
             start_node,
             true,
             true,
-            format!("{quest_desc}：任务目标已全部达成，可立即返回城镇！"),
+            format!("{quest_desc}：已完成"),
             Vec::new(),
         );
     }
@@ -511,16 +534,19 @@ fn plan_fastest_quest(
     };
 
     // Stitch & evaluate candidate orders with exact one-time hazard deduplication
+    let quest_map: HashMap<usize, TargetSpec> =
+        candidates.iter().map(|t| (t.node, t.clone())).collect();
     let mut best_plan: Option<(i64, AutoRoutePlan)> = None;
     for order in candidate_orders {
         let stitched = stitch_node_path(start_node, &order, &point_nodes, &dijks);
-        let plan = build_auto_plan_from_path(
+        let (plan, _) = build_auto_plan_from_path(
             snap,
             graph,
             PlanMode::FastestQuest,
             &stitched,
-            &candidates,
-            &order,
+            &quest_map,
+            false,
+            None,
             &quest_desc,
             warnings.clone(),
             loc,
@@ -575,6 +601,7 @@ fn score_fastest_plan(snap: &ExpeditionSnapshot, plan: &AutoRoutePlan) -> i64 {
 fn identify_quest_targets(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
+    loc: &GameLocalization,
 ) -> (Vec<TargetSpec>, usize, String) {
     let mut targets = Vec::new();
 
@@ -584,44 +611,44 @@ fn identify_quest_targets(
                 if n.content.is_boss() {
                     let detail = n
                         .encounter_summary
-                        .as_deref()
-                        .map(|s| format!("敌方阵容: {s}"))
-                        .unwrap_or_else(|| "抵达 Boss 房并击败区域 Boss 即可完成任务".into());
+                        .clone()
+                        .unwrap_or_else(|| "Boss 战".into());
                     targets.push(TargetSpec {
                         node: idx,
                         kind: WaypointKind::Boss,
-                        title: format!("击杀 Boss · {}", area_short_label(snap, &n.area_id)),
+                        title: format!("Boss · {}", area_short_label(snap, &n.area_id)),
                         detail,
-                        value_score: 0,
+                        expected_loot: LootUnits::ZERO,
+                        routing_weight: 0,
                         recommended_supply: None,
                         recommended_supply_name: None,
                     });
                 }
             }
             let req = targets.len();
-            (targets, req, "击杀区域 Boss".into())
+            (targets, req, "击杀 Boss".into())
         }
         "cleanse" => {
             for (idx, n) in graph.nodes.iter().enumerate() {
                 if n.is_room && !n.is_secret && n.content.has_battle() {
                     let detail = n
                         .encounter_summary
-                        .as_deref()
-                        .map(|s| format!("{} · {}", n.content.label_zh(), s))
+                        .clone()
                         .unwrap_or_else(|| n.content.label_zh().into());
                     targets.push(TargetSpec {
                         node: idx,
                         kind: WaypointKind::CleanseBattle,
-                        title: format!("清理房间战斗 · {}", area_short_label(snap, &n.area_id)),
+                        title: format!("清剿 · {}", area_short_label(snap, &n.area_id)),
                         detail,
-                        value_score: 0,
+                        expected_loot: LootUnits::ZERO,
+                        routing_weight: 0,
                         recommended_supply: None,
                         recommended_supply_name: None,
                     });
                 }
             }
             let req = targets.len();
-            (targets, req, format!("清理剩余 {} 处房间战斗", req))
+            (targets, req, format!("清理 {} 处房间战斗", req))
         }
         "gather" | "activate" => {
             for (idx, n) in graph.nodes.iter().enumerate() {
@@ -632,28 +659,36 @@ fn identify_quest_targets(
                         .curio
                         .as_ref()
                         .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "★任务目标".into());
-                    let detail = n
+                        .unwrap_or_else(|| "任务目标".into());
+                    let rec_sup = n
                         .curio
                         .as_ref()
-                        .map(|c| c.tip.clone())
-                        .unwrap_or_else(|| n.content.label_zh().into());
+                        .and_then(|c| c.recommended_supply.clone());
+                    let rec_sup_name = rec_sup.as_deref().map(|s| loc.supply_name(s));
+                    let detail = if let Some(ref sname) = rec_sup_name {
+                        format!("用{sname}")
+                    } else if snap.quest_type == "activate" {
+                        "激活".into()
+                    } else {
+                        "拾取".into()
+                    };
                     targets.push(TargetSpec {
                         node: idx,
                         kind: WaypointKind::Quest,
                         title,
                         detail,
-                        value_score: 0,
-                        recommended_supply: None,
-                        recommended_supply_name: None,
+                        expected_loot: LootUnits::ZERO,
+                        routing_weight: 0,
+                        recommended_supply: rec_sup,
+                        recommended_supply_name: rec_sup_name,
                     });
                 }
             }
             let req = targets.len();
             let desc = if snap.quest_type == "activate" {
-                format!("激活剩余 {} 处任务奇物", req)
+                format!("激活 {} 处任务奇物", req)
             } else {
-                format!("收集剩余 {} 处任务物品", req)
+                format!("收集 {} 处任务物品", req)
             };
             (targets, req, desc)
         }
@@ -673,7 +708,8 @@ fn identify_quest_targets(
                             kind: WaypointKind::ExploreRoom,
                             title: format!("探索 {}", area_short_label(snap, &n.area_id)),
                             detail: n.content.label_zh().into(),
-                            value_score: 0,
+                            expected_loot: LootUnits::ZERO,
+                            routing_weight: 0,
                             recommended_supply: None,
                             recommended_supply_name: None,
                         });
@@ -683,9 +719,7 @@ fn identify_quest_targets(
             // Darkest Dungeon 90% exploration threshold: ceil(0.9 * total_rooms)
             let required_total = (total_rooms * 9).div_ceil(10);
             let needed = required_total.saturating_sub(visited_rooms);
-            let desc = format!(
-                "探索 90% 房间 (已探 {visited_rooms}/{total_rooms}，还需 {needed} 间)"
-            );
+            let desc = format!("探索 90% 房间 ({visited_rooms}/{total_rooms})");
             (targets, needed, desc)
         }
         _ => {
@@ -694,15 +728,15 @@ fn identify_quest_targets(
                 if n.content.is_boss() {
                     let detail = n
                         .encounter_summary
-                        .as_deref()
-                        .map(|s| format!("剧情 Boss · {s}"))
-                        .unwrap_or_else(|| "剧情 Boss 目标".into());
+                        .clone()
+                        .unwrap_or_else(|| "剧情 Boss".into());
                     targets.push(TargetSpec {
                         node: idx,
                         kind: WaypointKind::Boss,
                         title: format!("Boss · {}", area_short_label(snap, &n.area_id)),
                         detail,
-                        value_score: 0,
+                        expected_loot: LootUnits::ZERO,
+                        routing_weight: 0,
                         recommended_supply: None,
                         recommended_supply_name: None,
                     });
@@ -715,6 +749,15 @@ fn identify_quest_targets(
 
             for (idx, n) in graph.nodes.iter().enumerate() {
                 if n.content.is_quest_content() || n.curio.as_ref().is_some_and(|c| c.is_quest) {
+                    let rec_sup = n
+                        .curio
+                        .as_ref()
+                        .and_then(|c| c.recommended_supply.clone());
+                    let rec_sup_name = rec_sup.as_deref().map(|s| loc.supply_name(s));
+                    let detail = rec_sup_name
+                        .as_ref()
+                        .map(|sname| format!("用{sname}"))
+                        .unwrap_or_else(|| n.content.label_zh().into());
                     targets.push(TargetSpec {
                         node: idx,
                         kind: WaypointKind::Quest,
@@ -722,11 +765,12 @@ fn identify_quest_targets(
                             .curio
                             .as_ref()
                             .map(|c| c.name.clone())
-                            .unwrap_or_else(|| "★任务目标".into()),
-                        detail: n.content.label_zh().into(),
-                        value_score: 0,
-                        recommended_supply: None,
-                        recommended_supply_name: None,
+                            .unwrap_or_else(|| "任务目标".into()),
+                        detail,
+                        expected_loot: LootUnits::ZERO,
+                        routing_weight: 0,
+                        recommended_supply: rec_sup,
+                        recommended_supply_name: rec_sup_name,
                     });
                 }
             }
@@ -749,7 +793,8 @@ fn identify_quest_targets(
                             kind: WaypointKind::ExploreRoom,
                             title: format!("探索 {}", area_short_label(snap, &n.area_id)),
                             detail: n.content.label_zh().into(),
-                            value_score: 0,
+                            expected_loot: LootUnits::ZERO,
+                            routing_weight: 0,
                             recommended_supply: None,
                             recommended_supply_name: None,
                         });
@@ -935,414 +980,670 @@ fn two_opt_improve(order: &mut [usize], pair_dist: &[Vec<i64>]) {
 }
 
 // ============================================================================
-// Mode 2: Combat-Avoidance Maximum Profit Route
+// Curio Expected Item Yield (`物品数量 * 概率期望`: 祖产 / 财物 / 食物 / 其他) & Exact Supply DP
 // ============================================================================
 
-#[derive(Debug, Clone, Copy)]
-struct CurioProfitProfile {
-    bare_value: i32,
-    rec_supply: Option<&'static str>,
-    rec_value: i32,
-    alt_supply: Option<&'static str>,
-    alt_value: i32,
-    is_treasure: bool,
+/// Fixed-point expected item counts scaled by 100 (`100` == `1.00` expected item).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LootUnits {
+    /// 祖产 (Heirlooms: busts, portraits, deeds, crests, blueprints).
+    heirloom: i32,
+    /// 财物 (Valuables: gold stacks, gems, trinkets, antiques).
+    wealth: i32,
+    /// 食物 (Food provisions).
+    food: i32,
+    /// 其他 (Other items: torches, firewood, other supplies, The Blood, journal pages).
+    other: i32,
 }
 
-impl CurioProfitProfile {
-    fn best_interaction(&self, stock: impl Fn(&str) -> i32) -> (i32, Option<&'static str>) {
-        for (supply, value) in [
-            (self.rec_supply, self.rec_value),
-            (self.alt_supply, self.alt_value),
+impl LootUnits {
+    const ZERO: Self = Self {
+        heirloom: 0,
+        wealth: 0,
+        food: 0,
+        other: 0,
+    };
+
+    const fn new(heirloom: i32, wealth: i32, food: i32, other: i32) -> Self {
+        Self {
+            heirloom,
+            wealth,
+            food,
+            other,
+        }
+    }
+
+    const fn heirlooms(x100: i32) -> Self {
+        Self::new(x100, 0, 0, 0)
+    }
+
+    const fn wealth(x100: i32) -> Self {
+        Self::new(0, x100, 0, 0)
+    }
+
+    const fn food(x100: i32) -> Self {
+        Self::new(0, 0, x100, 0)
+    }
+
+    const fn other(x100: i32) -> Self {
+        Self::new(0, 0, 0, x100)
+    }
+
+    /// Standard master loot table (`Table A`: `C:50, H:48, G:38, S:28, J:2`, total 166)
+    /// decomposed into exact expected hundredths summing to `draws_x100`.
+    const fn any_loot(draws_x100: i32) -> Self {
+        let heirloom = (draws_x100 * 29 + 50) / 100;
+        let wealth = (draws_x100 * 53 + 50) / 100;
+        let food = (draws_x100 * 7 + 50) / 100;
+        let other = draws_x100 - heirloom - wealth - food;
+        Self::new(heirloom, wealth, food, other)
+    }
+
+    /// Equal 50/50 Heirloom + Gold/Gem loot pool (`draws_x100` total expected items).
+    const fn heirloom_and_wealth(draws_x100: i32) -> Self {
+        let heirloom = draws_x100 / 2;
+        let wealth = draws_x100 - heirloom;
+        Self::new(heirloom, wealth, 0, 0)
+    }
+
+    fn is_zero(self) -> bool {
+        self.heirloom <= 0 && self.wealth <= 0 && self.food <= 0 && self.other <= 0
+    }
+
+    fn total_hundredths(self) -> i32 {
+        self.heirloom + self.wealth + self.food + self.other
+    }
+
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            heirloom: self.heirloom + rhs.heirloom,
+            wealth: self.wealth + rhs.wealth,
+            food: self.food + rhs.food,
+            other: self.other + rhs.other,
+        }
+    }
+
+    fn to_expectation(self) -> LootExpectation {
+        LootExpectation {
+            heirloom: f64::from(self.heirloom) / 100.0,
+            wealth: f64::from(self.wealth) / 100.0,
+            food: f64::from(self.food) / 100.0,
+            other: f64::from(self.other) / 100.0,
+        }
+    }
+
+    fn format_hundredths(v: i32) -> String {
+        if v % 100 == 0 {
+            format!("{}", v / 100)
+        } else if v % 10 == 0 {
+            format!("{}.{}", v / 100, (v % 100) / 10)
+        } else {
+            format!("{}.{:02}", v / 100, v % 100)
+        }
+    }
+
+    fn summary_parts(self) -> Vec<String> {
+        let mut parts = Vec::new();
+        for (label, val) in [
+            ("祖产", self.heirloom),
+            ("财物", self.wealth),
+            ("食物", self.food),
+            ("其他", self.other),
         ] {
-            if let Some(id) = supply
-                && value > self.bare_value
-                && stock(id) > 0
-            {
-                return (value, Some(id));
+            if val > 0 {
+                parts.push(format!("{label} {}", Self::format_hundredths(val)));
             }
         }
-        (self.bare_value, None)
+        parts
     }
 }
 
-fn curio_profit_profile(node: &TileNode, include_quest_value: bool) -> CurioProfitProfile {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CurioOutcome {
+    loot: LootUnits,
+    /// True for safe non-item tactical benefits (stress relief, HP heal, quirk purge, buffs, light).
+    has_utility: bool,
+    /// True for unlocking a Secret Room Ancient Artifact (`secret_stash`) with `skeleton_key`.
+    is_secret_key: bool,
+}
+
+impl CurioOutcome {
+    const NONE: Self = Self {
+        loot: LootUnits::ZERO,
+        has_utility: false,
+        is_secret_key: false,
+    };
+
+    const fn items(loot: LootUnits) -> Self {
+        Self {
+            loot,
+            has_utility: false,
+            is_secret_key: false,
+        }
+    }
+
+    const fn secret_key_items(loot: LootUnits) -> Self {
+        Self {
+            loot,
+            has_utility: false,
+            is_secret_key: true,
+        }
+    }
+
+    const fn items_and_util(loot: LootUnits) -> Self {
+        Self {
+            loot,
+            has_utility: true,
+            is_secret_key: false,
+        }
+    }
+
+    const fn util() -> Self {
+        Self {
+            loot: LootUnits::ZERO,
+            has_utility: true,
+            is_secret_key: false,
+        }
+    }
+
+    fn is_actionable(self) -> bool {
+        !self.loot.is_zero() || self.has_utility
+    }
+
+    /// Internal pathfinding attraction weight used solely to trade off optional detours against
+    /// tile distance and corridor hazards (never exposed as monetary profit).
+    fn routing_weight(self) -> i32 {
+        let item_w = (self.loot.heirloom * 12) / 10
+            + self.loot.wealth
+            + self.loot.food
+            + self.loot.other
+            + if self.is_secret_key { 120 } else { 0 };
+        if item_w > 0 {
+            item_w
+        } else if self.has_utility {
+            24
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CurioYieldProfile {
+    bare: CurioOutcome,
+    rec: Option<(&'static str, CurioOutcome)>,
+    alt: Option<(&'static str, CurioOutcome)>,
+    is_treasure: bool,
+}
+
+impl CurioYieldProfile {
+    const EMPTY: Self = Self {
+        bare: CurioOutcome::NONE,
+        rec: None,
+        alt: None,
+        is_treasure: false,
+    };
+
+    fn has_any_action(&self) -> bool {
+        self.bare.is_actionable()
+            || self.rec.is_some_and(|(_, o)| o.is_actionable())
+            || self.alt.is_some_and(|(_, o)| o.is_actionable())
+    }
+
+    fn max_routing_weight(&self) -> i32 {
+        self.bare
+            .routing_weight()
+            .max(self.rec.map_or(0, |(_, o)| o.routing_weight()))
+            .max(self.alt.map_or(0, |(_, o)| o.routing_weight()))
+    }
+
+    fn outcome_for(&self, supply: Option<&str>) -> CurioOutcome {
+        if let Some(s) = supply {
+            if let Some((rec_id, out)) = self.rec
+                && rec_id == s
+            {
+                return out;
+            }
+            if let Some((alt_id, out)) = self.alt
+                && alt_id == s
+            {
+                return out;
+            }
+        }
+        self.bare
+    }
+
+    fn best_interaction(&self, stock: impl Fn(&str) -> i32) -> (CurioOutcome, Option<&'static str>) {
+        let rank_of = |out: CurioOutcome, uses_supply: bool| {
+            let pure_util_upgrade = uses_supply && out.loot.is_zero() && out.has_utility;
+            (
+                out.is_secret_key,
+                out.loot.total_hundredths(),
+                out.loot.heirloom,
+                out.loot.wealth,
+                out.loot.food,
+                out.loot.other,
+                pure_util_upgrade,
+                out.has_utility,
+            )
+        };
+
+        let mut best_out = self.bare;
+        let mut best_rank = rank_of(self.bare, false);
+        let mut best_sup = None;
+
+        for (id, out) in [self.rec, self.alt].into_iter().flatten() {
+            if stock(id) <= 0 || !out.is_actionable() {
+                continue;
+            }
+            let cand_rank = rank_of(out, true);
+            // Allow `holy_fountain`-style explicit recommended cleanse when in stock
+            let overrides_bare_fountain = best_sup.is_none()
+                && out.loot.is_zero()
+                && out.has_utility
+                && self.bare.has_utility;
+            if cand_rank > best_rank || overrides_bare_fountain {
+                best_rank = cand_rank;
+                best_out = out;
+                best_sup = Some(id);
+            }
+        }
+        (best_out, best_sup)
+    }
+}
+
+fn curio_yield_profile(node: &TileNode, include_quest_pickup: bool) -> CurioYieldProfile {
     if node.content == TileContent::SecretTreasure {
-        return CurioProfitProfile {
-            bare_value: 260,
-            rec_supply: Some("skeleton_key"),
-            rec_value: 1000,
-            alt_supply: None,
-            alt_value: 0,
+        return CurioYieldProfile {
+            // Bare: 100% Any Loot x2; Skeleton Key: 100% 3x Puzzling Trapezohedrons / Collector Heads
+            bare: CurioOutcome::items(LootUnits::any_loot(200)),
+            rec: Some((
+                "skeleton_key",
+                CurioOutcome::secret_key_items(LootUnits::wealth(300)),
+            )),
+            alt: None,
             is_treasure: true,
         };
     }
 
     let Some(curio) = &node.curio else {
-        if include_quest_value && node.content.is_quest_content() {
-            return CurioProfitProfile {
-                bare_value: 350,
-                rec_supply: None,
-                rec_value: 0,
-                alt_supply: None,
-                alt_value: 0,
+        if node.content == TileContent::BattleAndTreasure {
+            return CurioYieldProfile {
+                // Room treasure chest: 75% Any Loot x2
+                bare: CurioOutcome::items(LootUnits::any_loot(150)),
+                rec: None,
+                alt: None,
+                is_treasure: true,
+            };
+        }
+        if include_quest_pickup && node.content.is_quest_content() {
+            return CurioYieldProfile {
+                bare: CurioOutcome::util(),
+                rec: None,
+                alt: None,
                 is_treasure: false,
             };
         }
-        return CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        };
+        return CurioYieldProfile::EMPTY;
     };
 
     if curio.is_quest {
-        return CurioProfitProfile {
-            bare_value: if include_quest_value { 350 } else { 0 },
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
+        return CurioYieldProfile {
+            bare: if include_quest_pickup && curio.recommended_supply.is_none() {
+                CurioOutcome::util()
+            } else {
+                CurioOutcome::NONE
+            },
+            rec: None,
+            alt: None,
             is_treasure: false,
         };
     }
 
-    match curio.id.as_deref().map(canonical_curio_id) {
-        Some("secret_stash") => CurioProfitProfile {
-            bare_value: 260,
-            rec_supply: Some("skeleton_key"),
-            rec_value: 1000,
-            alt_supply: None,
-            alt_value: 0,
+    let is_battle_treasure = node.content == TileContent::BattleAndTreasure;
+    let mut profile = match curio.id.as_deref().map(canonical_curio_id) {
+        Some("secret_stash") => CurioYieldProfile {
+            bare: CurioOutcome::items(LootUnits::any_loot(200)),
+            rec: Some((
+                "skeleton_key",
+                CurioOutcome::secret_key_items(LootUnits::wealth(300)),
+            )),
+            alt: None,
             is_treasure: true,
         },
-        // Tier A: Treasure chests & cabinets
-        Some("heirloom_chest") => CurioProfitProfile {
-            bare_value: 110,
-            rec_supply: Some("skeleton_key"),
-            rec_value: 280,
-            alt_supply: Some("antivenom"),
-            alt_value: 180,
+        // Treasure chests, cabinets & containers (exact draws * probability)
+        Some("heirloom_chest") => CurioYieldProfile {
+            // Bare: 75% Any Loot x2 (12.5% Bleed, 12.5% Blight); Key: 100% Heirlooms x3; Antivenom: 100% Heirlooms x2
+            bare: CurioOutcome::items(LootUnits::any_loot(150)),
+            rec: Some(("skeleton_key", CurioOutcome::items(LootUnits::heirlooms(300)))),
+            alt: Some(("antivenom", CurioOutcome::items(LootUnits::heirlooms(200)))),
             is_treasure: true,
         },
-        Some("locked_display_cabinet") | Some("cc_treasure_chest") => CurioProfitProfile {
-            bare_value: 100,
-            rec_supply: Some("skeleton_key"),
-            rec_value: 260,
-            alt_supply: Some("shovel"),
-            alt_value: 175,
+        Some("locked_display_cabinet") => CurioYieldProfile {
+            // Bare: 100% trapped (0% loot); Key: 100% Gold/Heirlooms x2.5; Shovel: 100% Gold/Heirlooms x1.5
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "skeleton_key",
+                CurioOutcome::items(LootUnits::heirloom_and_wealth(250)),
+            )),
+            alt: Some((
+                "shovel",
+                CurioOutcome::items(LootUnits::heirloom_and_wealth(150)),
+            )),
             is_treasure: true,
         },
-        Some("locked_strongbox") => CurioProfitProfile {
-            bare_value: 95,
-            rec_supply: Some("skeleton_key"),
-            rec_value: 250,
-            alt_supply: Some("shovel"),
-            alt_value: 170,
+        Some("locked_sarcophagus") => CurioYieldProfile {
+            // Bare: 100% trapped (0% loot); Key: 100% Gold/Heirlooms x2; Shovel: 100% Gold/Heirlooms x1
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "skeleton_key",
+                CurioOutcome::items(LootUnits::heirloom_and_wealth(200)),
+            )),
+            alt: Some((
+                "shovel",
+                CurioOutcome::items(LootUnits::heirloom_and_wealth(100)),
+            )),
             is_treasure: true,
         },
-        Some("locked_sarcophagus") => CurioProfitProfile {
-            bare_value: 90,
-            rec_supply: Some("skeleton_key"),
-            rec_value: 240,
-            alt_supply: Some("shovel"),
-            alt_value: 165,
+        Some("locked_strongbox") => CurioYieldProfile {
+            // Bare: 50% Gold/Gems x2; Key: 100% Gold/Gems x2.5; Shovel: ~75% Gold/Gems x2
+            bare: CurioOutcome::items(LootUnits::wealth(100)),
+            rec: Some(("skeleton_key", CurioOutcome::items(LootUnits::wealth(250)))),
+            alt: Some(("shovel", CurioOutcome::items(LootUnits::wealth(150)))),
             is_treasure: true,
         },
-        Some("lost_luggage") => CurioProfitProfile {
-            bare_value: 105,
-            rec_supply: Some("skeleton_key"),
-            rec_value: 260,
-            alt_supply: Some("antivenom"),
-            alt_value: 175,
+        Some("unlocked_strongbox") => CurioYieldProfile {
+            // Bare: 75% Any Loot x2
+            bare: CurioOutcome::items(LootUnits::any_loot(150)),
+            rec: None,
+            alt: None,
             is_treasure: true,
         },
-        Some("barnacle_crusted_chest") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("shovel"),
-            rec_value: 240,
-            alt_supply: None,
-            alt_value: 0,
+        Some("cc_treasure_chest") => CurioYieldProfile {
+            // Bare: 75% Any Loot x2; Key: 100% Any Loot x3; Shovel: 100% Any Loot x2
+            bare: CurioOutcome::items(LootUnits::any_loot(150)),
+            rec: Some(("skeleton_key", CurioOutcome::items(LootUnits::any_loot(300)))),
+            alt: Some(("shovel", CurioOutcome::items(LootUnits::any_loot(200)))),
             is_treasure: true,
         },
-        Some("giant_oyster") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("shovel"),
-            rec_value: 260,
-            alt_supply: Some("dog_treats"),
-            alt_value: 120,
+        Some("lost_luggage") => CurioYieldProfile {
+            // Bare: 50% Any Loot x1.5; Key / Antivenom: 100% Any Loot x3
+            bare: CurioOutcome::items(LootUnits::any_loot(75)),
+            rec: Some(("skeleton_key", CurioOutcome::items(LootUnits::any_loot(300)))),
+            alt: Some(("antivenom", CurioOutcome::items(LootUnits::any_loot(300)))),
             is_treasure: true,
         },
-        Some("shallow_grave") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("shovel"),
-            rec_value: 230,
-            alt_supply: None,
-            alt_value: 0,
+        Some("shallow_grave") => CurioYieldProfile {
+            // Bare: 50% Blight / 50% Disease; Shovel: 100% Gems/Heirlooms x3
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "shovel",
+                CurioOutcome::items(LootUnits::heirloom_and_wealth(300)),
+            )),
+            alt: None,
             is_treasure: true,
         },
-        Some("giant_fish_carcass") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("medicinal_herbs"),
-            rec_value: 240,
-            alt_supply: None,
-            alt_value: 0,
+        Some("barnacle_crusted_chest") => CurioYieldProfile {
+            // Shovel: 100% Any Loot x3
+            bare: CurioOutcome::NONE,
+            rec: Some(("shovel", CurioOutcome::items(LootUnits::any_loot(300)))),
+            alt: None,
             is_treasure: true,
         },
-        // Tier B: Safe & supply-cleansed loot curios
-        Some("unlocked_strongbox") => CurioProfitProfile {
-            bare_value: 165,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
+        Some("giant_oyster") => CurioYieldProfile {
+            // Shovel: 100% Gold/Trinkets x2; Dog Treats: +25 DODGE buff
+            bare: CurioOutcome::NONE,
+            rec: Some(("shovel", CurioOutcome::items(LootUnits::wealth(200)))),
+            alt: Some(("dog_treats", CurioOutcome::util())),
             is_treasure: true,
         },
-        Some("ancestors_knapsack") => CurioProfitProfile {
-            bare_value: 155,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
+        Some("giant_fish_carcass") => CurioYieldProfile {
+            // Medicinal Herbs: 100% Gems/Trinkets x2 + Gold x1 + Supplies x2
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "medicinal_herbs",
+                CurioOutcome::items(LootUnits::new(0, 300, 80, 120)),
+            )),
+            alt: None,
+            is_treasure: true,
+        },
+        // Corridor & Room Safe / Cleansed Loot Curios
+        Some("ancestors_knapsack") => CurioYieldProfile {
+            // 100% Ancestral Trinket x1 + Gold/Gems x2
+            bare: CurioOutcome::items(LootUnits::wealth(300)),
+            rec: None,
+            alt: None,
             is_treasure: false,
         },
-        Some("discarded_pack") => CurioProfitProfile {
-            bare_value: 145,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
+        Some("discarded_pack") => CurioYieldProfile {
+            // 60% (Supplies x1 + Gold/Gems x2), 20% Scouting, 20% Nothing
+            bare: CurioOutcome::items(LootUnits::new(0, 120, 24, 36)),
+            rec: None,
+            alt: None,
             is_treasure: false,
         },
-        Some("ancient_coffin") => CurioProfitProfile {
-            bare_value: 140,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
+        Some("ancient_coffin") => CurioYieldProfile {
+            // 50% Gold/Heirlooms x2, 16.7% Positive Quirk, 33.3% Nothing
+            bare: CurioOutcome::items(LootUnits::heirloom_and_wealth(100)),
+            rec: None,
+            alt: None,
             is_treasure: false,
         },
-        Some("decorative_urn") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("holy_water"),
-            rec_value: 190,
-            alt_supply: None,
-            alt_value: 0,
+        Some("decorative_urn") => CurioYieldProfile {
+            // Holy Water: 100% Gems/Trinket x1 + Gems x2
+            bare: CurioOutcome::NONE,
+            rec: Some(("holy_water", CurioOutcome::items(LootUnits::wealth(300)))),
+            alt: None,
             is_treasure: false,
         },
-        Some("old_tree") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("antivenom"),
-            rec_value: 185,
-            alt_supply: None,
-            alt_value: 0,
+        Some("old_tree") => CurioYieldProfile {
+            // Antivenom: 100% Any Loot x3
+            bare: CurioOutcome::NONE,
+            rec: Some(("antivenom", CurioOutcome::items(LootUnits::any_loot(300)))),
+            alt: None,
             is_treasure: false,
         },
-        Some("cc_hive") | Some("cc_egg_cluster") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("torch"),
-            rec_value: 180,
-            alt_supply: None,
-            alt_value: 0,
+        Some("cc_hive") => CurioYieldProfile {
+            // Torch: 100% Any Loot x2 + 50% The Blood x1
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "torch",
+                CurioOutcome::items(LootUnits::new(58, 106, 14, 72)),
+            )),
+            alt: None,
             is_treasure: false,
         },
-        Some("iron_maiden") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("medicinal_herbs"),
-            rec_value: 175,
-            alt_supply: None,
-            alt_value: 0,
+        Some("iron_maiden") => CurioYieldProfile {
+            // Medicinal Herbs: 100% Any Loot x2
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "medicinal_herbs",
+                CurioOutcome::items(LootUnits::any_loot(200)),
+            )),
+            alt: None,
             is_treasure: false,
         },
-        Some("mummified_remains") | Some("knife_rack") | Some("cc_bone_pile") => {
-            CurioProfitProfile {
-                bare_value: 0,
-                rec_supply: Some("bandage"),
-                rec_value: 175,
-                alt_supply: None,
-                alt_value: 0,
+        Some("mummified_remains") => CurioYieldProfile {
+            // Bandage: 100% Gold/Trinkets x2
+            bare: CurioOutcome::NONE,
+            rec: Some(("bandage", CurioOutcome::items(LootUnits::wealth(200)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("knife_rack") => CurioYieldProfile {
+            // Bandage: 100% Gold/Gems/Food x1.5
+            bare: CurioOutcome::NONE,
+            rec: Some(("bandage", CurioOutcome::items(LootUnits::new(0, 100, 50, 0)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("cc_bone_pile") => CurioYieldProfile {
+            // Bandage: 100% Any Loot x2
+            bare: CurioOutcome::NONE,
+            rec: Some(("bandage", CurioOutcome::items(LootUnits::any_loot(200)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("cosmic_spiderweb") => CurioYieldProfile {
+            // Bandage: 100% Gold/Gems/Trinket x1.5
+            bare: CurioOutcome::NONE,
+            rec: Some(("bandage", CurioOutcome::items(LootUnits::wealth(150)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("pile_of_bones") => CurioYieldProfile {
+            // Holy Water: 100% Any Loot x2
+            bare: CurioOutcome::NONE,
+            rec: Some(("holy_water", CurioOutcome::items(LootUnits::any_loot(200)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("cc_bloodflower") => CurioYieldProfile {
+            // Shovel: 100% Heirlooms x2 + Any Loot x1 (do NOT use Holy Water: +15 stress!)
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "shovel",
+                CurioOutcome::items(LootUnits::new(229, 53, 7, 11)),
+            )),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("cc_hammer_game") => CurioYieldProfile {
+            // Shovel: 100% Heirlooms x3
+            bare: CurioOutcome::NONE,
+            rec: Some(("shovel", CurioOutcome::items(LootUnits::heirlooms(300)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("cc_shrew_elder") => CurioYieldProfile {
+            // The Blood: 100% Trinkets/Gems x2.5
+            bare: CurioOutcome::NONE,
+            rec: Some(("the_blood", CurioOutcome::items(LootUnits::wealth(250)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("cc_shrew_hooded") => CurioYieldProfile {
+            // The Blood: 100% Any Loot x2
+            bare: CurioOutcome::NONE,
+            rec: Some(("the_blood", CurioOutcome::items(LootUnits::any_loot(200)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("alchemy_table") => CurioYieldProfile {
+            // Medicinal Herbs: 100% Gold/Gems x2; Torch: Light to 100
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "medicinal_herbs",
+                CurioOutcome::items(LootUnits::wealth(200)),
+            )),
+            alt: Some(("torch", CurioOutcome::util())),
+            is_treasure: false,
+        },
+        Some("cc_wine_crate") => CurioYieldProfile {
+            // Shovel: 100% Firewood x1; Antivenom: -30 Stress
+            bare: CurioOutcome::NONE,
+            rec: Some(("shovel", CurioOutcome::items(LootUnits::other(100)))),
+            alt: Some(("antivenom", CurioOutcome::util())),
+            is_treasure: false,
+        },
+        Some("dinner_cart") => CurioYieldProfile {
+            // Medicinal Herbs: 100% Food x3 + Gold/Trinket x1
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "medicinal_herbs",
+                CurioOutcome::items(LootUnits::new(0, 100, 300, 0)),
+            )),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("cc_food_cart") | Some("makeshift_dining_table") => CurioYieldProfile {
+            // Medicinal Herbs: 100% Food x2 + Gold/Supplies x1
+            bare: CurioOutcome::NONE,
+            rec: Some((
+                "medicinal_herbs",
+                CurioOutcome::items(LootUnits::new(0, 50, 220, 30)),
+            )),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("beast_carcass") => CurioYieldProfile {
+            // Medicinal Herbs: 100% Food x2
+            bare: CurioOutcome::NONE,
+            rec: Some(("medicinal_herbs", CurioOutcome::items(LootUnits::food(200)))),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("crate") => CurioYieldProfile {
+            // Bare: 75% Heirlooms x1, 25% Nothing
+            bare: CurioOutcome::items(LootUnits::heirlooms(75)),
+            rec: None,
+            alt: None,
+            is_treasure: false,
+        },
+        Some("sack") => CurioYieldProfile {
+            // Bare: 75% Gold x1, 25% Nothing
+            bare: CurioOutcome::items(LootUnits::wealth(75)),
+            rec: None,
+            alt: None,
+            is_treasure: false,
+        },
+        Some("sconce") => CurioYieldProfile {
+            // Bare: 100% Torch x1
+            bare: CurioOutcome::items(LootUnits::other(100)),
+            rec: None,
+            alt: None,
+            is_treasure: false,
+        },
+        // Non-item tactical utility curios (stress relief, healing, quirk purge, buffs -> 0 items)
+        Some("holy_fountain") => CurioYieldProfile {
+            // Bare: 50% Gold/Gems x2 + 50% Heal/Stress-10; Holy Water: 100% Heal 12 + Stress-20 + Cure
+            bare: CurioOutcome::items_and_util(LootUnits::wealth(100)),
+            rec: Some(("holy_water", CurioOutcome::util())),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("eerie_coral") | Some("moonshine_barrel") => CurioYieldProfile {
+            bare: CurioOutcome::NONE,
+            rec: Some(("medicinal_herbs", CurioOutcome::util())),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("eldritch_altar")
+        | Some("troubling_effigy")
+        | Some("confession_booth")
+        | Some("cc_damned_fountain")
+        | Some("fish_idol") => CurioYieldProfile {
+            bare: CurioOutcome::NONE,
+            rec: Some(("holy_water", CurioOutcome::util())),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("pile_of_scrolls") | Some("cc_egg_cluster") => CurioYieldProfile {
+            bare: CurioOutcome::NONE,
+            rec: Some(("torch", CurioOutcome::util())),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("pristine_fountain") | Some("altar_of_light") => CurioYieldProfile {
+            bare: CurioOutcome::util(),
+            rec: Some(("holy_water", CurioOutcome::util())),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("brackish_tidepool") => CurioYieldProfile {
+            bare: CurioOutcome::NONE,
+            rec: Some(("antivenom", CurioOutcome::util())),
+            alt: None,
+            is_treasure: false,
+        },
+        Some("skull_altar") | Some("ships_figurehead") | Some("suit_of_armor") => {
+            CurioYieldProfile {
+                bare: CurioOutcome::util(),
+                rec: None,
+                alt: None,
                 is_treasure: false,
             }
         }
-        Some("cosmic_spiderweb") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("bandage"),
-            rec_value: 165,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("pile_of_bones") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("holy_water"),
-            rec_value: 175,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("cc_wine_crate") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("shovel"),
-            rec_value: 175,
-            alt_supply: Some("antivenom"),
-            alt_value: 75,
-            is_treasure: false,
-        },
-        Some("alchemy_table") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("medicinal_herbs"),
-            rec_value: 170,
-            alt_supply: Some("torch"),
-            alt_value: 60,
-            is_treasure: false,
-        },
-        Some("cc_bloodflower") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("shovel"),
-            rec_value: 170,
-            alt_supply: Some("holy_water"),
-            alt_value: 75,
-            is_treasure: false,
-        },
-        Some("dinner_cart") | Some("cc_food_cart") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("medicinal_herbs"),
-            rec_value: 165,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("makeshift_dining_table") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("medicinal_herbs"),
-            rec_value: 160,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("beast_carcass") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("medicinal_herbs"),
-            rec_value: 145,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("crate") | Some("sack") => CurioProfitProfile {
-            bare_value: 95,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("sconce") => CurioProfitProfile {
-            bare_value: 45,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        // Tier C: Beneficial stress-heal / buff / quirk-removal curios
-        Some("eerie_coral") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("medicinal_herbs"),
-            rec_value: 135,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("eldritch_altar") | Some("troubling_effigy") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("holy_water"),
-            rec_value: 130,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("pile_of_scrolls") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("torch"),
-            rec_value: 130,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("holy_fountain") => CurioProfitProfile {
-            bare_value: 80,
-            rec_supply: Some("holy_water"),
-            rec_value: 120,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("skull_altar") => CurioProfitProfile {
-            bare_value: 115,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("pristine_fountain") => CurioProfitProfile {
-            bare_value: 70,
-            rec_supply: Some("holy_water"),
-            rec_value: 105,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("confession_booth") | Some("cc_damned_fountain") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("holy_water"),
-            rec_value: 100,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("altar_of_light") => CurioProfitProfile {
-            bare_value: 65,
-            rec_supply: Some("holy_water"),
-            rec_value: 95,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("ships_figurehead") => CurioProfitProfile {
-            bare_value: 85,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("fish_idol") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("holy_water"),
-            rec_value: 85,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("moonshine_barrel") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: Some("medicinal_herbs"),
-            rec_value: 85,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
-        Some("suit_of_armor") => CurioProfitProfile {
-            bare_value: 70,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
         // Explicit danger / negative-EV gamble curios: never worth detouring
         Some("shamblers_altar")
         | Some("sacrificial_stone")
@@ -1351,38 +1652,548 @@ fn curio_profit_profile(node: &TileNode, include_quest_value: bool) -> CurioProf
         | Some("occult_scrawlings")
         | Some("sarcophagus")
         | Some("travellers_tent")
-        | Some("bas_relief") => CurioProfitProfile {
-            bare_value: 0,
-            rec_supply: None,
-            rec_value: 0,
-            alt_supply: None,
-            alt_value: 0,
-            is_treasure: false,
-        },
+        | Some("bas_relief") => CurioYieldProfile::EMPTY,
         // Unknown curio fallback: conservative
         _ => {
             if curio.risk == CurioRisk::Safe {
-                CurioProfitProfile {
-                    bare_value: 80,
-                    rec_supply: None,
-                    rec_value: 0,
-                    alt_supply: None,
-                    alt_value: 0,
+                CurioYieldProfile {
+                    bare: CurioOutcome::items(LootUnits::any_loot(100)),
+                    rec: None,
+                    alt: None,
                     is_treasure: false,
                 }
             } else {
-                CurioProfitProfile {
-                    bare_value: 0,
-                    rec_supply: None,
-                    rec_value: 0,
-                    alt_supply: None,
-                    alt_value: 0,
-                    is_treasure: false,
-                }
+                CurioYieldProfile::EMPTY
             }
+        }
+    };
+    if is_battle_treasure {
+        profile.is_treasure = true;
+    }
+    profile
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct RewardScore {
+    bounty_gated: i64,
+    secret_key: i64,
+    loot_total: i64,
+    heirloom: i64,
+    wealth: i64,
+    food: i64,
+    other: i64,
+    utility: i64,
+    tie_break: i64,
+}
+
+impl RewardScore {
+    const ZERO: Self = Self {
+        bounty_gated: 0,
+        secret_key: 0,
+        loot_total: 0,
+        heirloom: 0,
+        wealth: 0,
+        food: 0,
+        other: 0,
+        utility: 0,
+        tie_break: 0,
+    };
+
+    fn has_positive_gain(self) -> bool {
+        (
+            self.bounty_gated,
+            self.secret_key,
+            self.loot_total,
+            self.heirloom,
+            self.wealth,
+            self.food,
+            self.other,
+            self.utility,
+        ) > (0, 0, 0, 0, 0, 0, 0, 0)
+    }
+
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            bounty_gated: self.bounty_gated + rhs.bounty_gated,
+            secret_key: self.secret_key + rhs.secret_key,
+            loot_total: self.loot_total + rhs.loot_total,
+            heirloom: self.heirloom + rhs.heirloom,
+            wealth: self.wealth + rhs.wealth,
+            food: self.food + rhs.food,
+            other: self.other + rhs.other,
+            utility: self.utility + rhs.utility,
+            tie_break: self.tie_break + rhs.tie_break,
+        }
+    }
+
+    fn neg(self) -> Self {
+        Self {
+            bounty_gated: -self.bounty_gated,
+            secret_key: -self.secret_key,
+            loot_total: -self.loot_total,
+            heirloom: -self.heirloom,
+            wealth: -self.wealth,
+            food: -self.food,
+            other: -self.other,
+            utility: -self.utility,
+            tie_break: -self.tie_break,
         }
     }
 }
+
+struct SupplyDpItem {
+    node: usize,
+    prof: CurioYieldProfile,
+    gated_flag: bool,
+}
+
+#[derive(Clone)]
+struct ResidualEdge {
+    to: usize,
+    rev: usize,
+    rem_cap: i32,
+    weight: RewardScore,
+    supply_id: Option<&'static str>,
+}
+
+/// Exact augmenting-path dynamic programming solver on the totally unimodular item-to-supply
+/// bipartite network. Globally maximizes expected item yield prioritizing:
+///   1. Battle-justifying gated material loot (in BountyRaid)
+///   2. Secret Room Ancient Artifact key unlock
+///   3. Expected total item drops, tie-broken by 祖产 -> 财物 -> 食物 -> 其他
+///   4. Non-item tactical utility cleanses (stress heal, quirk purge, buffs)
+fn solve_supply_allocation_dp(
+    graph: &TileGraph,
+    items: &[SupplyDpItem],
+    available_supplies: &HashMap<String, i32>,
+) -> Vec<Option<&'static str>> {
+    let k = items.len();
+    if k == 0 {
+        return Vec::new();
+    }
+
+    let mut supply_ids: Vec<&'static str> = Vec::new();
+    let mut supply_idx_of: HashMap<&'static str, usize> = HashMap::new();
+    for item in items {
+        for (sup_id, _) in [item.prof.rec, item.prof.alt].into_iter().flatten() {
+            if !supply_idx_of.contains_key(sup_id) {
+                let idx = supply_ids.len();
+                supply_ids.push(sup_id);
+                supply_idx_of.insert(sup_id, idx);
+            }
+        }
+    }
+    if supply_ids.is_empty() {
+        return vec![None; k];
+    }
+
+    let s_cnt = supply_ids.len();
+    let src = 0usize;
+    let item_base = 1usize;
+    let sup_base = 1 + k;
+    let sink = 1 + k + s_cnt;
+    let num_v = sink + 1;
+
+    let mut adj: Vec<Vec<ResidualEdge>> = vec![Vec::new(); num_v];
+    let add_edge = |adj: &mut [Vec<ResidualEdge>],
+                    u: usize,
+                    v: usize,
+                    cap: i32,
+                    weight: RewardScore,
+                    supply_id: Option<&'static str>| {
+        let u_rev = adj[v].len();
+        let v_rev = adj[u].len();
+        adj[u].push(ResidualEdge {
+            to: v,
+            rev: u_rev,
+            rem_cap: cap,
+            weight,
+            supply_id,
+        });
+        adj[v].push(ResidualEdge {
+            to: u,
+            rev: v_rev,
+            rem_cap: 0,
+            weight: weight.neg(),
+            supply_id: None,
+        });
+    };
+
+    for (i, item) in items.iter().enumerate() {
+        add_edge(&mut adj, src, item_base + i, 1, RewardScore::ZERO, None);
+
+        let node = &graph.nodes[item.node];
+        let base = item.prof.bare;
+        let base_gated = if item.gated_flag && base.is_actionable() {
+            bounty_loot_units(node, None) as i64
+        } else {
+            0
+        };
+
+        let mut added_sup: Option<&'static str> = None;
+        for (is_rec, opt) in [(true, item.prof.rec), (false, item.prof.alt)] {
+            let Some((sup_id, out)) = opt else {
+                continue;
+            };
+            if added_sup == Some(sup_id) {
+                continue;
+            }
+            added_sup = Some(sup_id);
+
+            let opt_gated = if item.gated_flag && out.is_actionable() {
+                bounty_loot_units(node, Some(sup_id)) as i64
+            } else {
+                0
+            };
+            let is_pure_util_upgrade = out.loot.is_zero() && out.has_utility;
+            let delta = if is_pure_util_upgrade {
+                RewardScore {
+                    bounty_gated: opt_gated - base_gated,
+                    secret_key: 0,
+                    loot_total: 0,
+                    heirloom: 0,
+                    wealth: 0,
+                    food: 0,
+                    other: 0,
+                    utility: 1,
+                    tie_break: ((k - i) * 2 + usize::from(is_rec)) as i64,
+                }
+            } else {
+                RewardScore {
+                    bounty_gated: opt_gated - base_gated,
+                    secret_key: i64::from(out.is_secret_key) - i64::from(base.is_secret_key),
+                    loot_total: out.loot.total_hundredths() as i64
+                        - base.loot.total_hundredths() as i64,
+                    heirloom: out.loot.heirloom as i64 - base.loot.heirloom as i64,
+                    wealth: out.loot.wealth as i64 - base.loot.wealth as i64,
+                    food: out.loot.food as i64 - base.loot.food as i64,
+                    other: out.loot.other as i64 - base.loot.other as i64,
+                    utility: i64::from(out.has_utility) - i64::from(base.has_utility),
+                    tie_break: ((k - i) * 2 + usize::from(is_rec)) as i64,
+                }
+            };
+            if delta.has_positive_gain() {
+                let s_idx = supply_idx_of[sup_id];
+                add_edge(
+                    &mut adj,
+                    item_base + i,
+                    sup_base + s_idx,
+                    1,
+                    delta,
+                    Some(sup_id),
+                );
+            }
+        }
+    }
+
+    for (s_idx, &sup_id) in supply_ids.iter().enumerate() {
+        let stock = available_supplies.get(sup_id).copied().unwrap_or(0).max(0);
+        if stock > 0 {
+            add_edge(
+                &mut adj,
+                sup_base + s_idx,
+                sink,
+                stock,
+                RewardScore::ZERO,
+                None,
+            );
+        }
+    }
+
+    // Successive maximum-gain augmenting paths via Bellman-Ford DP
+    for _ in 0..k {
+        let mut best: Vec<Option<RewardScore>> = vec![None; num_v];
+        let mut prev: Vec<Option<(usize, usize)>> = vec![None; num_v];
+        best[src] = Some(RewardScore::ZERO);
+
+        for _round in 0..num_v.saturating_sub(1) {
+            let mut changed = false;
+            for u in 0..num_v {
+                let Some(cur_score) = best[u] else {
+                    continue;
+                };
+                for (ei, edge) in adj[u].iter().enumerate() {
+                    if edge.rem_cap <= 0 {
+                        continue;
+                    }
+                    let cand = cur_score.add(edge.weight);
+                    if best[edge.to].is_none_or(|b| cand > b) {
+                        best[edge.to] = Some(cand);
+                        prev[edge.to] = Some((u, ei));
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let Some(sink_gain) = best[sink] else {
+            break;
+        };
+        if !sink_gain.has_positive_gain() {
+            break;
+        }
+
+        let mut cur = sink;
+        while let Some((u, ei)) = prev[cur] {
+            let rev = adj[u][ei].rev;
+            adj[u][ei].rem_cap -= 1;
+            adj[cur][rev].rem_cap += 1;
+            cur = u;
+        }
+    }
+
+    let mut assigned = vec![None; k];
+    for i in 0..k {
+        for edge in &adj[item_base + i] {
+            if let Some(sup_id) = edge.supply_id
+                && edge.rem_cap == 0
+            {
+                assigned[i] = Some(sup_id);
+                break;
+            }
+        }
+    }
+    assigned
+}
+
+fn supply_display_order(id: &str) -> usize {
+    match id {
+        "skeleton_key" => 0,
+        "shovel" => 1,
+        "holy_water" => 2,
+        "medicinal_herbs" => 3,
+        "antivenom" => 4,
+        "bandage" => 5,
+        "torch" => 6,
+        "the_blood" => 7,
+        "dog_treats" => 8,
+        "laudanum" => 9,
+        "the_cure" => 10,
+        "aegis_scale" | "snake_scale" => 11,
+        "firewood" => 12,
+        "food" => 13,
+        _ => 99,
+    }
+}
+
+struct PathInteractionAllocation {
+    waypoint_specs: Vec<TargetSpec>,
+    expected_units: LootUnits,
+    total_routing_weight: i32,
+    curios_collected: usize,
+    supplies_needed: Vec<SupplyUsage>,
+    skipped_on_path: usize,
+    chosen_by_node: HashMap<usize, (CurioOutcome, Option<&'static str>)>,
+}
+
+/// Allocate inventory supplies optimally across all obstacles, quest curios, and interactive
+/// curios along `node_path`, computing exact supply demands, expected item yields, and waypoint details.
+#[allow(clippy::too_many_arguments)]
+fn allocate_path_interactions(
+    snap: &ExpeditionSnapshot,
+    graph: &TileGraph,
+    mode: PlanMode,
+    node_path: &[usize],
+    quest_map: &HashMap<usize, TargetSpec>,
+    include_quest_pickup: bool,
+    gated_loot: Option<&[usize]>,
+    loc: &GameLocalization,
+) -> PathInteractionAllocation {
+    let mut unique_visited: Vec<usize> = Vec::new();
+    let mut seen_visit = HashSet::new();
+    let mut obstacles_on_path = 0usize;
+
+    for (step_idx, &nid) in node_path.iter().enumerate() {
+        if seen_visit.insert(nid) {
+            unique_visited.push(nid);
+            if step_idx > 0 && graph.nodes[nid].content == TileContent::Obstacle {
+                obstacles_on_path += 1;
+            }
+        }
+    }
+
+    let mut remaining_supplies: HashMap<String, i32> = snap
+        .supplies
+        .iter()
+        .map(|(k, v)| (k.clone(), v.amount))
+        .collect();
+    let mut supply_demand: HashMap<String, usize> = HashMap::new();
+
+    // 1. Reserve mandatory quest interaction supplies first (e.g. torch for cc_hive_quest)
+    for &nid in &unique_visited {
+        let node = &graph.nodes[nid];
+        let is_quest_curio =
+            quest_map.contains_key(&nid) || node.curio.as_ref().is_some_and(|c| c.is_quest);
+        if is_quest_curio
+            && let Some(req_sup) = node
+                .curio
+                .as_ref()
+                .filter(|c| c.is_quest)
+                .and_then(|c| c.recommended_supply.as_deref())
+        {
+            *supply_demand.entry(req_sup.to_string()).or_insert(0) += 1;
+            if let Some(cnt) = remaining_supplies.get_mut(req_sup) {
+                *cnt = (*cnt - 1).max(0);
+            }
+        }
+    }
+
+    // 2. Reserve shovels for corridor obstacles crossed along the path
+    if obstacles_on_path > 0 {
+        *supply_demand.entry("shovel".to_string()).or_insert(0) += obstacles_on_path;
+        if let Some(shovels) = remaining_supplies.get_mut("shovel") {
+            let reserved = (obstacles_on_path as i32).min(*shovels).max(0);
+            *shovels -= reserved;
+        }
+    }
+
+    // 3. Collect all non-quest interactive curios along `unique_visited` and run exact DP
+    let mut dp_items = Vec::new();
+    for &nid in &unique_visited {
+        let prof = curio_yield_profile(&graph.nodes[nid], include_quest_pickup);
+        if prof.has_any_action() {
+            let gated_flag = gated_loot.is_some_and(|g| g.get(nid).copied().unwrap_or(0) > 0);
+            dp_items.push(SupplyDpItem {
+                node: nid,
+                prof,
+                gated_flag,
+            });
+        }
+    }
+
+    let assigned_supplies = solve_supply_allocation_dp(graph, &dp_items, &remaining_supplies);
+
+    let mut chosen_by_node: HashMap<usize, (CurioOutcome, Option<&'static str>)> = HashMap::new();
+    let mut prof_by_node: HashMap<usize, CurioYieldProfile> = HashMap::new();
+    let mut expected_units = LootUnits::ZERO;
+    let mut total_routing_weight = 0_i32;
+    let mut curios_collected = 0usize;
+    let mut skipped_on_path = 0usize;
+
+    for (item, assigned) in dp_items.iter().zip(assigned_supplies.into_iter()) {
+        let out = item.prof.outcome_for(assigned);
+
+        if let Some(sup_id) = assigned {
+            *supply_demand.entry(sup_id.to_string()).or_insert(0) += 1;
+        } else if let Some((rec_sup, _)) = item.prof.rec {
+            // Backpack had 0 remaining compatible supplies for this item on the path;
+            // count its primary recommended supply toward total route supply demand.
+            *supply_demand.entry(rec_sup.to_string()).or_insert(0) += 1;
+        }
+
+        if out.is_actionable() {
+            expected_units = expected_units.add(out.loot);
+            total_routing_weight += out.routing_weight();
+            curios_collected += 1;
+            chosen_by_node.insert(item.node, (out, assigned));
+            prof_by_node.insert(item.node, item.prof);
+        } else if item.prof.rec.is_some() || item.prof.alt.is_some() {
+            skipped_on_path += 1;
+        }
+    }
+
+    // 4. Materialize ordered waypoint specs along `unique_visited`
+    let mut waypoint_specs = Vec::new();
+    for &nid in &unique_visited {
+        let node = &graph.nodes[nid];
+        if let Some(qt_base) = quest_map.get(&nid) {
+            let mut qt = qt_base.clone();
+            if let Some(&(out, chosen_supply)) = chosen_by_node.get(&nid) {
+                qt.expected_loot = qt.expected_loot.add(out.loot);
+                qt.routing_weight += out.routing_weight();
+                if qt.recommended_supply.is_none() {
+                    qt.recommended_supply = chosen_supply.map(str::to_string);
+                    qt.recommended_supply_name = chosen_supply.map(|s| loc.supply_name(s));
+                }
+                let loot_note = if let Some(sup) = chosen_supply {
+                    format!("用{}", loc.supply_name(sup))
+                } else {
+                    "顺路搜刮".into()
+                };
+                qt.detail = format!("{} · {}", qt.detail, loot_note);
+            }
+            waypoint_specs.push(qt);
+        } else if mode != PlanMode::FastestQuest
+            && let Some(&(out, chosen_supply)) = chosen_by_node.get(&nid)
+        {
+            let prof = prof_by_node[&nid];
+            let kind = if node.content == TileContent::SecretTreasure || node.is_secret {
+                WaypointKind::SecretTreasure
+            } else if node.curio.as_ref().is_some_and(|c| c.is_quest)
+                || node.content.is_quest_content()
+            {
+                WaypointKind::Quest
+            } else if prof.is_treasure {
+                WaypointKind::Treasure
+            } else {
+                WaypointKind::Curio
+            };
+
+            let title = node
+                .curio
+                .as_ref()
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| node.content.label_zh().into());
+
+            let detail = if let Some(sup) = chosen_supply {
+                format!("用{}", loc.supply_name(sup))
+            } else if node.curio.as_ref().is_some_and(|c| c.is_quest) {
+                "任务拾取".into()
+            } else if node.content == TileContent::BattleAndTreasure && node.curio.is_none() {
+                "宝库战利品".into()
+            } else {
+                "徒手".into()
+            };
+
+            waypoint_specs.push(TargetSpec {
+                node: nid,
+                kind,
+                title,
+                detail,
+                expected_loot: out.loot,
+                routing_weight: out.routing_weight(),
+                recommended_supply: chosen_supply.map(str::to_string),
+                recommended_supply_name: chosen_supply.map(|s| loc.supply_name(s)),
+            });
+        }
+    }
+
+    let mut supplies_needed: Vec<SupplyUsage> = supply_demand
+        .into_iter()
+        .filter(|(_, needed)| *needed > 0)
+        .map(|(id, needed)| {
+            let in_stock = snap.supply_count(&id);
+            SupplyUsage {
+                name_zh: loc.supply_name(&id),
+                id,
+                needed,
+                in_stock,
+            }
+        })
+        .collect();
+    supplies_needed.sort_by(|a, b| {
+        supply_display_order(&a.id)
+            .cmp(&supply_display_order(&b.id))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    PathInteractionAllocation {
+        waypoint_specs,
+        expected_units,
+        total_routing_weight,
+        curios_collected,
+        supplies_needed,
+        skipped_on_path,
+        chosen_by_node,
+    }
+}
+
+// ============================================================================
+// Mode 2: Combat-Avoidance Safe Scavenging Route
+// ============================================================================
 
 const BATTLE_AVOID_WEIGHT: i64 = 1_000_000;
 
@@ -1392,9 +2203,9 @@ fn plan_safe_max_profit(
     start_node: usize,
     loc: &GameLocalization,
 ) -> AutoRoutePlan {
-    let (quest_targets, required_count, quest_desc) = identify_quest_targets(snap, graph);
+    let (quest_targets, required_count, quest_desc) = identify_quest_targets(snap, graph, loc);
 
-    // If the quest is already completed, plan a strictly 0-battle max-profit sweep before returning.
+    // If the quest is already completed, plan a strictly 0-battle sweep before returning.
     if required_count == 0 {
         return plan_post_quest_safe_profit(snap, graph, start_node, &quest_desc, loc);
     }
@@ -1527,10 +2338,10 @@ fn plan_safe_max_profit(
     }
 
     // Stage 2: For each distinct B_min battle backbone, allow ONLY its mandatory battles (hard-blocking
-    // every other battle tile in the dungeon!) and solve the joint Quest + Max-Profit route.
-    let mut best_plan: Option<AutoRoutePlan> = None;
+    // every other battle tile in the dungeon!) and solve the joint Quest + Safe Scavenging route.
+    let mut best_plan: Option<(AutoRoutePlan, i32)> = None;
     for allowed_battles in &backbone_battle_sets {
-        if let Some(plan) = solve_joint_quest_and_profit_on_allowed_battles(
+        if let Some((plan, rank)) = solve_joint_quest_and_profit_on_allowed_battles(
             snap,
             graph,
             start_node,
@@ -1543,34 +2354,33 @@ fn plan_safe_max_profit(
         ) {
             let is_better = match &best_plan {
                 None => true,
-                Some(best) => {
+                Some((best, best_rank)) => {
                     plan.battles < best.battles
                         || (plan.battles == best.battles
-                            && (plan.net_score > best.net_score
-                                || (plan.net_score == best.net_score
-                                    && plan.total_steps < best.total_steps)))
+                            && (rank > *best_rank
+                                || (rank == *best_rank && plan.total_steps < best.total_steps)))
                 }
             };
             if is_better {
-                best_plan = Some(plan);
+                best_plan = Some((plan, rank));
             }
         }
     }
 
-    best_plan.unwrap_or_else(|| {
+    best_plan.map(|(plan, _)| plan).unwrap_or_else(|| {
         empty_plan(
             PlanMode::SafeMaxProfit,
             graph,
             start_node,
             false,
             false,
-            "未能生成避战任务收益路线。".into(),
+            "未能生成潜行搜刮路线。".into(),
             warnings,
         )
     })
 }
 
-/// Post-quest 0-battle maximum profit sweep (when all quest objectives are already completed).
+/// Post-quest 0-battle safe curio sweep (when all quest objectives are already completed).
 fn plan_post_quest_safe_profit(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
@@ -1598,16 +2408,9 @@ fn plan_post_quest_safe_profit(
 
     let start_dijk = run_dijkstra(graph, start_node, safe_edge_cost);
     let empty_allowed = BTreeSet::new();
-    let (all_candidates, skipped_no_supply) =
-        collect_profit_candidates(snap, graph, &start_dijk, &empty_allowed, true, loc);
-
-    let mut warnings = Vec::new();
-    if skipped_no_supply > 0 {
-        warnings.push(format!(
-            "已自动跳过 {} 处缺少对应安全补给的高风险奇物（避免徒手染病/流血/加压）。",
-            skipped_no_supply
-        ));
-    }
+    let all_candidates =
+        collect_profit_candidates(snap, graph, start_node, &start_dijk, &empty_allowed, true, loc);
+    let warnings = Vec::new();
 
     if all_candidates.is_empty() {
         return empty_plan(
@@ -1616,7 +2419,7 @@ fn plan_post_quest_safe_profit(
             start_node,
             true,
             true,
-            format!("{quest_desc}：任务目标已全部达成，周边无额外零战斗收益点，可直接返回城镇！"),
+            format!("{quest_desc}：已完成，周边无零战搜刮点"),
             warnings,
         );
     }
@@ -1645,8 +2448,8 @@ fn plan_post_quest_safe_profit(
     let mut dp_indices: Vec<usize> = (0..m_all).collect();
     if dp_indices.len() > 14 {
         dp_indices.sort_by(|&a, &b| {
-            let net_a = all_candidates[a].value_score as i64 - pair_dist[0][a + 1];
-            let net_b = all_candidates[b].value_score as i64 - pair_dist[0][b + 1];
+            let net_a = all_candidates[a].routing_weight as i64 - pair_dist[0][a + 1];
+            let net_b = all_candidates[b].routing_weight as i64 - pair_dist[0][b + 1];
             net_b.cmp(&net_a)
         });
         dp_indices.truncate(14);
@@ -1666,42 +2469,43 @@ fn plan_post_quest_safe_profit(
         }
     }
 
-    let mut best_plan: Option<AutoRoutePlan> = None;
+    let empty_quests = HashMap::new();
+    let mut best_plan: Option<(AutoRoutePlan, i32)> = None;
     for order in candidate_orders {
         if order.is_empty() {
             continue;
         }
         let stitched = stitch_node_path(start_node, &order, &point_nodes, &dijks);
-        let mut plan = build_auto_plan_from_path(
+        let (mut plan, rank) = build_auto_plan_from_path(
             snap,
             graph,
             PlanMode::SafeMaxProfit,
             &stitched,
-            &all_candidates,
-            &order,
+            &empty_quests,
+            true,
+            None,
             quest_desc,
             warnings.clone(),
             loc,
         );
         plan.completed = true;
-        if plan.net_score > 0
-            && best_plan.as_ref().is_none_or(|best| {
-                plan.net_score > best.net_score
-                    || (plan.net_score == best.net_score && plan.total_steps < best.total_steps)
+        if rank > 0
+            && best_plan.as_ref().is_none_or(|(best, best_rank)| {
+                rank > *best_rank || (rank == *best_rank && plan.total_steps < best.total_steps)
             })
         {
-            best_plan = Some(plan);
+            best_plan = Some((plan, rank));
         }
     }
 
-    best_plan.unwrap_or_else(|| {
+    best_plan.map(|(plan, _)| plan).unwrap_or_else(|| {
         empty_plan(
             PlanMode::SafeMaxProfit,
             graph,
             start_node,
             true,
             true,
-            format!("{quest_desc}：任务目标已达成，周边安全点位代价高于收益，可直接返回城镇！"),
+            format!("{quest_desc}：已完成，可直接回城"),
             warnings,
         )
     })
@@ -1757,8 +2561,8 @@ fn build_pairwise_tables(
     (pair_dist, cover_mask)
 }
 
-/// Find non-battle connected components ("Safe Zones") containing valuable curios/treasures,
-/// returning each zone's highest-value anchor node sorted by total zone loot potential descending.
+/// Find non-battle connected components ("Safe Zones") containing lootable curios/treasures,
+/// returning each zone's richest anchor node sorted by total zone loot potential descending.
 fn find_valuable_safe_zones(graph: &TileGraph, start_node: usize) -> Vec<usize> {
     let n = graph.nodes.len();
     let mut visited = vec![false; n];
@@ -1778,8 +2582,8 @@ fn find_valuable_safe_zones(graph: &TileGraph, start_node: usize) -> Vec<usize> 
         while let Some(u) = queue.pop_front() {
             let node = &graph.nodes[u];
             if !node.content.has_battle() {
-                let prof = curio_profit_profile(node, false);
-                let val = prof.bare_value.max(prof.rec_value).max(prof.alt_value);
+                let prof = curio_yield_profile(node, false);
+                let val = prof.max_routing_weight();
                 if val > 0 {
                     total_pot += val;
                     if best_anchor.is_none_or(|(bv, _)| val > bv) {
@@ -1979,73 +2783,62 @@ where
     Some(full)
 }
 
-/// Collect reachable lootable profit candidates with greedy supply allocation (scarce items first).
+/// Collect reachable interactive curio candidates using exact DP supply allocation.
 fn collect_profit_candidates(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
+    start_node: usize,
     start_dijk: &DijkstraResult,
     allowed_battles: &BTreeSet<usize>,
-    include_quest_value: bool,
+    include_quest_pickup: bool,
     loc: &GameLocalization,
-) -> (Vec<TargetSpec>, usize) {
-    struct RawProfitCandidate {
-        node: usize,
-        profile: CurioProfitProfile,
-        start_dist: i64,
-    }
-
-    let mut raw_candidates = Vec::new();
+) -> Vec<TargetSpec> {
+    let mut raw_candidates: Vec<(i64, SupplyDpItem)> = Vec::new();
     for (idx, n) in graph.nodes.iter().enumerate() {
         if start_dijk.dist[idx] == i64::MAX {
             continue;
         }
-        if n.content.has_battle() && !allowed_battles.contains(&idx) {
+        if idx != start_node && n.content.has_battle() && !allowed_battles.contains(&idx) {
             continue;
         }
-        let profile = curio_profit_profile(n, include_quest_value);
-        if profile.bare_value > 0 || profile.rec_value > 0 || profile.alt_value > 0 {
-            raw_candidates.push(RawProfitCandidate {
-                node: idx,
-                profile,
-                start_dist: start_dijk.dist[idx],
-            });
+        let profile = curio_yield_profile(n, include_quest_pickup);
+        if profile.has_any_action() {
+            raw_candidates.push((
+                start_dijk.dist[idx],
+                SupplyDpItem {
+                    node: idx,
+                    prof: profile,
+                    gated_flag: false,
+                },
+            ));
         }
     }
 
-    raw_candidates.sort_by(|a, b| {
-        let gain_a = a.profile.rec_value.max(a.profile.alt_value) - a.profile.bare_value;
-        let gain_b = b.profile.rec_value.max(b.profile.alt_value) - b.profile.bare_value;
-        gain_b
-            .cmp(&gain_a)
-            .then_with(|| b.profile.rec_value.cmp(&a.profile.rec_value))
-            .then_with(|| a.start_dist.cmp(&b.start_dist))
-    });
-
-    let mut remaining_supplies: HashMap<String, i32> = snap
+    raw_candidates.sort_by_key(|(dist, item)| (*dist, item.node));
+    let dp_items: Vec<SupplyDpItem> = raw_candidates.into_iter().map(|(_, item)| item).collect();
+    let available_supplies: HashMap<String, i32> = snap
         .supplies
         .iter()
         .map(|(k, v)| (k.clone(), v.amount))
         .collect();
 
+    let assigned = solve_supply_allocation_dp(graph, &dp_items, &available_supplies);
+    let allow_spatial_alternatives = dp_items.len() <= 14;
+
     let mut candidates = Vec::new();
-    let mut skipped_no_supply = 0usize;
+    for (item, dp_sup) in dp_items.iter().zip(assigned.into_iter()) {
+        let node = &graph.nodes[item.node];
+        let p = item.prof;
 
-    for rc in raw_candidates {
-        let node = &graph.nodes[rc.node];
-        let p = rc.profile;
+        let (chosen_out, chosen_supply) = match dp_sup {
+            Some(s) => (p.outcome_for(Some(s)), Some(s)),
+            None if p.bare.is_actionable() => (p.bare, None),
+            None if allow_spatial_alternatives => p.best_interaction(|s| snap.supply_count(s)),
+            None => (CurioOutcome::NONE, None),
+        };
 
-        let (chosen_val, chosen_supply) =
-            p.best_interaction(|s| remaining_supplies.get(s).copied().unwrap_or(0));
-
-        if chosen_val <= 0 {
-            skipped_no_supply += 1;
+        if !chosen_out.is_actionable() {
             continue;
-        }
-
-        if let Some(sup) = chosen_supply
-            && let Some(cnt) = remaining_supplies.get_mut(sup)
-        {
-            *cnt -= 1;
         }
 
         let kind = if node.content == TileContent::SecretTreasure || node.is_secret {
@@ -2066,29 +2859,30 @@ fn collect_profit_candidates(
             .unwrap_or_else(|| node.content.label_zh().into());
 
         let detail = if let Some(sup) = chosen_supply {
-            format!("使用{} · 预估收益 +{}", loc.supply_name(sup), chosen_val)
+            format!("用{}", loc.supply_name(sup))
         } else if node.curio.as_ref().is_some_and(|c| c.is_quest) {
-            format!("零战斗顺路收集任务物品 · 收益 +{}", chosen_val)
+            "任务拾取".into()
         } else {
-            format!("徒手安全交互 · 预估收益 +{}", chosen_val)
+            "徒手".into()
         };
 
         candidates.push(TargetSpec {
-            node: rc.node,
+            node: item.node,
             kind,
             title,
             detail,
-            value_score: chosen_val,
+            expected_loot: chosen_out.loot,
+            routing_weight: chosen_out.routing_weight(),
             recommended_supply: chosen_supply.map(str::to_string),
             recommended_supply_name: chosen_supply.map(|s| loc.supply_name(s)),
         });
     }
 
-    (candidates, skipped_no_supply)
+    candidates
 }
 
 /// On the restricted graph allowing ONLY `allowed_battles` (zero extra battles!), jointly solve
-/// completing `effective_required` quest targets AND collecting the maximum-profit subset of safe loot.
+/// completing `effective_required` quest targets AND collecting the best subset of safe curios.
 #[allow(clippy::too_many_arguments)]
 fn solve_joint_quest_and_profit_on_allowed_battles(
     snap: &ExpeditionSnapshot,
@@ -2098,9 +2892,9 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
     effective_required: usize,
     quest_desc: &str,
     allowed_battles: &BTreeSet<usize>,
-    mut warnings: Vec<String>,
+    warnings: Vec<String>,
     loc: &GameLocalization,
-) -> Option<AutoRoutePlan> {
+) -> Option<(AutoRoutePlan, i32)> {
     let shovels = snap.supply_count("shovel");
     let food = snap.supply_count("food");
 
@@ -2131,16 +2925,20 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
         return None;
     }
 
-    let (profit_candidates, skipped_no_supply) =
-        collect_profit_candidates(snap, graph, &start_dijk, allowed_battles, false, loc);
-    if skipped_no_supply > 0 {
-        warnings.push(format!(
-            "已自动跳过 {} 处缺少对应安全补给的高风险奇物（避免徒手染病/流血/加压）。",
-            skipped_no_supply
-        ));
-    }
+    let profit_candidates = collect_profit_candidates(
+        snap,
+        graph,
+        start_node,
+        &start_dijk,
+        allowed_battles,
+        false,
+        loc,
+    );
 
-    // Merge loot values onto quest targets that share the same tile (e.g. BattleAndTreasure in cleanse)
+    let base_quest_map: HashMap<usize, TargetSpec> =
+        quest_items.iter().map(|t| (t.node, t.clone())).collect();
+
+    // Merge expected loot onto quest targets that share the same tile (e.g. BattleAndTreasure in cleanse)
     let quest_node_idx: HashMap<usize, usize> = quest_items
         .iter()
         .enumerate()
@@ -2150,13 +2948,11 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
     for p in profit_candidates {
         if let Some(&qi) = quest_node_idx.get(&p.node) {
             let qt = &mut quest_items[qi];
-            qt.value_score += p.value_score;
+            qt.expected_loot = qt.expected_loot.add(p.expected_loot);
+            qt.routing_weight += p.routing_weight;
             if qt.recommended_supply.is_none() {
                 qt.recommended_supply = p.recommended_supply;
                 qt.recommended_supply_name = p.recommended_supply_name;
-            }
-            if p.value_score > 0 {
-                qt.detail = format!("{} · 顺路{}", qt.detail, p.detail);
             }
         } else {
             extra_profits.push(p);
@@ -2205,10 +3001,10 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
         ));
     } else {
         // Hybrid for large maps:
-        // 1) If q <= 13, exact joint DP with all q quests + top (14 - q) highest-value profit spots
+        // 1) If q <= 13, exact joint DP with all q quests + top (14 - q) highest-yield spots
         if q <= 13 {
             let mut p_indices: Vec<usize> = (q..m_all).collect();
-            p_indices.sort_by_key(|&idx| std::cmp::Reverse(all_targets[idx].value_score));
+            p_indices.sort_by_key(|&idx| std::cmp::Reverse(all_targets[idx].routing_weight));
             p_indices.truncate(14 - q);
             let mut subset: Vec<usize> = (0..q).collect();
             subset.extend(p_indices);
@@ -2224,7 +3020,7 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
             ));
         }
 
-        // 2) Full-set quest backbone + greedy best-position insertion of ALL profitable spots
+        // 2) Full-set quest backbone + greedy best-position insertion of ALL worthwhile spots
         if let Some(ins_order) = solve_insertion_quest_profit(
             q,
             effective_required,
@@ -2237,19 +3033,20 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
         }
     }
 
-    let mut best_plan: Option<AutoRoutePlan> = None;
+    let mut best_plan: Option<(AutoRoutePlan, i32)> = None;
     for order in candidate_orders {
         if order.is_empty() {
             continue;
         }
         let stitched = stitch_node_path(start_node, &order, &point_nodes, &dijks);
-        let plan = build_auto_plan_from_path(
+        let (plan, rank) = build_auto_plan_from_path(
             snap,
             graph,
             PlanMode::SafeMaxProfit,
             &stitched,
-            &all_targets,
-            &order,
+            &base_quest_map,
+            false,
+            None,
             quest_desc,
             warnings.clone(),
             loc,
@@ -2257,16 +3054,15 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
         // Verify all required quest targets are covered & zero extra battles
         let is_better = match &best_plan {
             None => true,
-            Some(best) => {
+            Some((best, best_rank)) => {
                 plan.battles < best.battles
                     || (plan.battles == best.battles
-                        && (plan.net_score > best.net_score
-                            || (plan.net_score == best.net_score
-                                && plan.total_steps < best.total_steps)))
+                        && (rank > *best_rank
+                            || (rank == *best_rank && plan.total_steps < best.total_steps)))
             }
         };
         if is_better {
-            best_plan = Some(plan);
+            best_plan = Some((plan, rank));
         }
     }
 
@@ -2331,8 +3127,8 @@ fn solve_exact_joint_quest_profit_dp(
     let mut mask_value = vec![0_i64; num_masks];
     for mask in 1..num_masks {
         let lsb = mask.trailing_zeros() as usize;
-        mask_value[mask] =
-            mask_value[mask ^ (1 << lsb)] + all_targets[subset_indices[lsb]].value_score as i64;
+        mask_value[mask] = mask_value[mask ^ (1 << lsb)]
+            + all_targets[subset_indices[lsb]].routing_weight as i64;
     }
 
     for j in 0..k {
@@ -2409,7 +3205,7 @@ fn solve_exact_joint_quest_profit_dp(
     orders
 }
 
-/// Large-map solver: build optimal quest sequence, then greedily insert profitable zero-extra-battle
+/// Large-map solver: build optimal quest sequence, then greedily insert worthwhile zero-extra-battle
 /// stops at their best position before the final quest target.
 fn solve_insertion_quest_profit(
     q: usize,
@@ -2460,7 +3256,7 @@ fn insert_profit_stops(
         picked[idx] = true;
     }
 
-    // Mark any extra profit targets already passed through on the quest backbone
+    // Mark any extra curio targets already passed through on the quest backbone
     let mut cur_pt = 0usize;
     let node_to_extra: HashMap<usize, usize> = all_targets
         .iter()
@@ -2480,14 +3276,14 @@ fn insert_profit_stops(
         cur_pt = idx + 1;
     }
 
-    // Iteratively insert the remaining extra profit target with maximum positive net gain
+    // Iteratively insert the remaining extra target with maximum positive routing gain
     loop {
         let mut best_ins: Option<(i64, usize, usize)> = None; // (gain, target_idx, insert_pos)
         for cand in q..m_all {
             if picked[cand] {
                 continue;
             }
-            let val = all_targets[cand].value_score as i64;
+            let val = all_targets[cand].routing_weight as i64;
             for pos in 0..seq.len() + usize::from(!fixed_end) {
                 let prev_pt = if pos == 0 { 0 } else { seq[pos - 1] + 1 };
                 let d1 = pair_dist[prev_pt][cand + 1];
@@ -2516,7 +3312,7 @@ fn insert_profit_stops(
     seq
 }
 
-/// Exact bitmask DP over `subset_indices` (len <= 14) finding top `(mask, last)` states by `value(mask) - dp[mask][last]`.
+/// Exact bitmask DP over `subset_indices` (len <= 14) finding top `(mask, last)` states.
 fn solve_exact_profit_dp(
     subset_indices: &[usize],
     all_candidates: &[TargetSpec],
@@ -2569,8 +3365,8 @@ fn solve_exact_profit_dp(
     let mut mask_value = vec![0_i64; num_masks];
     for mask in 1..num_masks {
         let lsb = mask.trailing_zeros() as usize;
-        mask_value[mask] =
-            mask_value[mask ^ (1 << lsb)] + all_candidates[subset_indices[lsb]].value_score as i64;
+        mask_value[mask] = mask_value[mask ^ (1 << lsb)]
+            + all_candidates[subset_indices[lsb]].routing_weight as i64;
     }
 
     for j in 0..k {
@@ -2611,7 +3407,6 @@ fn solve_exact_profit_dp(
         }
     }
 
-    // Collect top candidate subsets by estimated net profit (plus best full/large subsets)
     let mut ranked: Vec<(i64, usize, usize)> = Vec::new();
     for (mask, row) in dp.iter().enumerate().skip(1) {
         let val = mask_value[mask];
@@ -2667,7 +3462,7 @@ fn solve_greedy_profit_order(
             if d == i64::MAX {
                 continue;
             }
-            let gain = all_candidates[j].value_score as i64 - d;
+            let gain = all_candidates[j].routing_weight as i64 - d;
             if gain > best_gain {
                 best_gain = gain;
                 best_j = Some(j);
@@ -2773,33 +3568,6 @@ fn compute_min_mandatory_battles(
 // Mode 3: Bounty Raid
 // ============================================================================
 
-fn bounty_profit_profile(node: &TileNode, include_quest_value: bool) -> CurioProfitProfile {
-    let mut profile = curio_profit_profile(node, include_quest_value);
-    if let Some(curio) = &node.curio
-        && !curio.is_quest
-    {
-        // These Courtyard curios only give loot with the indicated supply.
-        match curio.id.as_deref() {
-            Some("cc_hammer_game") => {
-                profile.rec_supply = Some("shovel");
-                profile.rec_value = 175;
-            }
-            Some("cc_shrew_elder" | "cc_shrew_hooded") => {
-                profile.rec_supply = Some("the_blood");
-                profile.rec_value = 175;
-            }
-            _ => {}
-        }
-    }
-    if node.content == TileContent::BattleAndTreasure {
-        profile.is_treasure = true;
-        if node.curio.is_none() {
-            profile.bare_value = 260;
-        }
-    }
-    profile
-}
-
 // One room or two corridor pickups per encounter. Only count the outcome of the
 // chosen interaction, since a different supply can give a buff instead of loot.
 fn bounty_loot_units(node: &TileNode, supply: Option<&str>) -> usize {
@@ -2808,36 +3576,11 @@ fn bounty_loot_units(node: &TileNode, supply: Option<&str>) -> usize {
         return 0;
     }
     let id = curio.and_then(|c| c.id.as_deref()).map(canonical_curio_id);
-    let material = match id {
-        Some("alchemy_table") => supply == Some("medicinal_herbs"),
-        Some("giant_oyster" | "cc_bloodflower") => supply == Some("shovel"),
-        Some(
-            "cc_hammer_game"
-            | "cc_shrew_elder"
-            | "cc_shrew_hooded"
-            | "ancestors_knapsack"
-            | "discarded_pack"
-            | "ancient_coffin"
-            | "decorative_urn"
-            | "old_tree"
-            | "cc_hive"
-            | "cc_egg_cluster"
-            | "iron_maiden"
-            | "mummified_remains"
-            | "knife_rack"
-            | "cc_bone_pile"
-            | "cosmic_spiderweb"
-            | "pile_of_bones"
-            | "dinner_cart"
-            | "cc_food_cart"
-            | "makeshift_dining_table"
-            | "beast_carcass"
-            | "crate"
-            | "sack",
-        ) => true,
-        _ => bounty_profit_profile(node, false).is_treasure,
-    };
-    if !material {
+    if matches!(id, Some("sconce" | "cc_wine_crate" | "holy_fountain")) {
+        return 0;
+    }
+    let out = curio_yield_profile(node, false).outcome_for(supply);
+    if out.loot.is_zero() {
         0
     } else if node.is_room || node.is_secret || node.content == TileContent::SecretTreasure {
         2
@@ -2903,7 +3646,7 @@ fn plan_bounty_raid(
     start_node: usize,
     loc: &GameLocalization,
 ) -> AutoRoutePlan {
-    let (quest_targets, required_count, quest_desc) = identify_quest_targets(snap, graph);
+    let (quest_targets, required_count, quest_desc) = identify_quest_targets(snap, graph, loc);
     let completed = required_count == 0;
     let mut warnings = Vec::new();
 
@@ -2950,28 +3693,19 @@ fn plan_bounty_raid(
         .collect();
 
     let mut loot = vec![0; graph.nodes.len()];
-    let mut values = vec![0; graph.nodes.len()];
-    let mut skipped_no_supply = 0;
+    let mut outcomes = vec![CurioOutcome::NONE; graph.nodes.len()];
     for (i, n) in graph.nodes.iter().enumerate() {
         if depth.dist[i] == i64::MAX {
             continue;
         }
-        let p = bounty_profit_profile(n, completed);
-        let (value, supply) = p.best_interaction(|s| snap.supply_count(s));
-        if value > 0 {
-            values[i] = value;
+        let p = curio_yield_profile(n, completed);
+        let (out, supply) = p.best_interaction(|s| snap.supply_count(s));
+        if out.is_actionable() {
+            outcomes[i] = out;
             if depth.dist[i] > 0 {
                 loot[i] = bounty_loot_units(n, supply);
             }
-        } else if p.rec_value > 0 || p.alt_value > 0 {
-            skipped_no_supply += 1;
         }
-    }
-    if skipped_no_supply > 0 {
-        warnings.push(format!(
-            "已自动跳过 {} 处缺少对应安全补给的高风险奇物（避免徒手染病/流血/加压）。",
-            skipped_no_supply
-        ));
     }
 
     // For alternative entrances at equal depth, try closing the one
@@ -2981,43 +3715,50 @@ fn plan_bounty_raid(
     loop {
         let reached = prune_bounty_battles(graph, start_node, &optional, &mut blocked, &loot);
         let mut targets = Vec::new();
-        for (i, &value) in values.iter().enumerate() {
+        for (i, &out) in outcomes.iter().enumerate() {
             if !reached[i] {
                 continue;
             }
             if let Some(q) = quest_map.get(&i) {
                 targets.push(q.clone());
-            } else if value > 0 {
+            } else if out.is_actionable() {
                 targets.push(TargetSpec {
                     node: i,
                     kind: WaypointKind::Curio,
                     title: String::new(),
                     detail: String::new(),
-                    value_score: value,
+                    expected_loot: out.loot,
+                    routing_weight: out.routing_weight(),
                     recommended_supply: None,
                     recommended_supply_name: None,
                 });
             }
         }
-        // Make actual gated loot a required stop. Travel and profit only decide
-        // the order and which incidental pickups to include.
+        // Make actual gated loot a required stop. Travel distance and expected yield
+        // only decide the order and which incidental pickups to include.
         let required = |t: &TargetSpec| quest_map.contains_key(&t.node) || loot[t.node] > 0;
         targets.sort_by_key(|t| (t.kind != WaypointKind::Boss, !required(t)));
         let q = targets.iter().take_while(|t| required(t)).count();
         let paths = bounty_paths(snap, graph, start_node, &blocked, &targets, q);
-        let mut best: Option<AutoRoutePlan> = None;
+        let mut best: Option<(AutoRoutePlan, i32)> = None;
         let mut retry = None;
         for path in paths {
-            let specs = allocate_bounty_targets_on_path(
-                snap, graph, &path, &quest_map, completed, &loot, loc,
+            let alloc = allocate_path_interactions(
+                snap,
+                graph,
+                PlanMode::BountyRaid,
+                &path,
+                &quest_map,
+                completed,
+                Some(&loot),
+                loc,
             );
             // A single supply may have been promised to several interactions,
             // or reserved for an obstacle. Recheck only distinct, collected loot.
             let mut actual = vec![0; graph.nodes.len()];
-            for t in &specs {
-                if loot[t.node] > 0 && t.value_score > 0 {
-                    actual[t.node] =
-                        bounty_loot_units(&graph.nodes[t.node], t.recommended_supply.as_deref());
+            for (&nid, &(out, sup)) in &alloc.chosen_by_node {
+                if loot[nid] > 0 && out.is_actionable() {
+                    actual[nid] = bounty_loot_units(&graph.nodes[nid], sup);
                 }
             }
             if actual
@@ -3039,28 +3780,27 @@ fn plan_bounty_raid(
                     continue;
                 }
             }
-            let mut plan = build_auto_plan_from_path(
+            let (mut plan, rank) = build_auto_plan_from_path(
                 snap,
                 graph,
                 PlanMode::BountyRaid,
                 &path,
-                &specs,
-                &[],
+                &quest_map,
+                completed,
+                Some(&loot),
                 &quest_desc,
                 warnings.clone(),
                 loc,
             );
             plan.completed = completed;
             plan.extra_battles = plan.battles.saturating_sub(mandatory.len());
-            plan.summary = format_bounty_summary(&quest_desc, &plan);
-            if best.as_ref().is_none_or(|prev| {
-                plan.net_score > prev.net_score
-                    || (plan.net_score == prev.net_score && plan.total_steps < prev.total_steps)
+            if best.as_ref().is_none_or(|(prev, prev_rank)| {
+                rank > *prev_rank || (rank == *prev_rank && plan.total_steps < prev.total_steps)
             }) {
-                best = Some(plan);
+                best = Some((plan, rank));
             }
         }
-        if let Some(plan) = best {
+        if let Some((plan, _)) = best {
             if completed && plan.total_steps == 0 && plan.waypoints.is_empty() {
                 return empty_plan(
                     PlanMode::BountyRaid,
@@ -3068,7 +3808,7 @@ fn plan_bounty_raid(
                     start_node,
                     true,
                     true,
-                    format!("{quest_desc}：任务已完成，没有需要继续搜刮的目标，可直接返回城镇！"),
+                    format!("{quest_desc}：已完成，可直接回城"),
                     warnings,
                 );
             }
@@ -3146,7 +3886,7 @@ fn bounty_paths(
     if q <= 14 {
         let mut subset: Vec<_> = (0..m).collect();
         if m > 14 {
-            subset[q..].sort_by_key(|&i| std::cmp::Reverse(targets[i].value_score));
+            subset[q..].sort_by_key(|&i| std::cmp::Reverse(targets[i].routing_weight));
             subset.truncate(14);
         }
         orders = solve_exact_joint_quest_profit_dp(
@@ -3201,193 +3941,6 @@ fn bounty_paths(
     paths
 }
 
-fn format_bounty_summary(quest_desc: &str, plan: &AutoRoutePlan) -> String {
-    let backtrack_note = if plan.turnaround_count > 0 {
-        format!("，含 {} 次走廊中途折返", plan.turnaround_count)
-    } else {
-        String::new()
-    };
-    let profit_stops = plan.waypoints.iter().filter(|w| w.value_score > 0).count();
-    if plan.battles == 0 {
-        format!(
-            "{quest_desc} · 全程零战 / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
-            plan.estimated_profit, plan.total_steps
-        )
-    } else if plan.extra_battles == 0 {
-        format!(
-            "{quest_desc} · 仅 {} 场必经战 / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
-            plan.battles, plan.estimated_profit, plan.total_steps
-        )
-    } else {
-        format!(
-            "{quest_desc} · 共 {} 战(含 {} 场额外夺宝战) / 收割 {profit_stops} 处收益点 (预估 +{}) · 共 {} 步{backtrack_note}",
-            plan.battles, plan.extra_battles, plan.estimated_profit, plan.total_steps
-        )
-    }
-}
-
-/// Allocate actual inventory supplies strictly across obstacles and curios visited on `node_path`.
-fn allocate_bounty_targets_on_path(
-    snap: &ExpeditionSnapshot,
-    graph: &TileGraph,
-    node_path: &[usize],
-    quest_map: &HashMap<usize, TargetSpec>,
-    include_quest_value: bool,
-    gated_loot: &[usize],
-    loc: &GameLocalization,
-) -> Vec<TargetSpec> {
-    let mut unique_visited: Vec<usize> = Vec::new();
-    let mut seen_visit = HashSet::new();
-    let mut obstacles_on_path = 0usize;
-
-    for (step_idx, &nid) in node_path.iter().enumerate() {
-        if seen_visit.insert(nid) {
-            unique_visited.push(nid);
-            if step_idx > 0 && graph.nodes[nid].content == TileContent::Obstacle {
-                obstacles_on_path += 1;
-            }
-        }
-    }
-
-    let mut remaining_supplies: HashMap<String, i32> = snap
-        .supplies
-        .iter()
-        .map(|(k, v)| (k.clone(), v.amount))
-        .collect();
-
-    // Reserve shovels for obstacles crossed along the path first
-    if obstacles_on_path > 0
-        && let Some(shovels) = remaining_supplies.get_mut("shovel")
-    {
-        let reserved = (obstacles_on_path as i32).min(*shovels).max(0);
-        *shovels -= reserved;
-    }
-
-    struct VisitedLootNode {
-        node: usize,
-        order_pos: usize,
-        prof: CurioProfitProfile,
-    }
-
-    let mut loot_nodes: Vec<VisitedLootNode> = unique_visited
-        .iter()
-        .enumerate()
-        .filter_map(|(pos, &nid)| {
-            let prof = bounty_profit_profile(&graph.nodes[nid], include_quest_value);
-            if prof.bare_value > 0 || prof.rec_value > 0 || prof.alt_value > 0 {
-                Some(VisitedLootNode {
-                    node: nid,
-                    order_pos: pos,
-                    prof,
-                })
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    // A supply needed to obtain gated loot takes priority over an upgrade
-    // to a chest that already yields loot bare-handed, or a utility interaction.
-    let priority = |n: &VisitedLootNode| {
-        if n.prof.bare_value == 0 {
-            gated_loot[n.node]
-        } else {
-            0
-        }
-    };
-    loot_nodes.sort_by(|a, b| {
-        let gain_a = a.prof.rec_value.max(a.prof.alt_value) - a.prof.bare_value;
-        let gain_b = b.prof.rec_value.max(b.prof.alt_value) - b.prof.bare_value;
-        priority(b)
-            .cmp(&priority(a))
-            .then_with(|| gain_b.cmp(&gain_a))
-            .then_with(|| b.prof.rec_value.cmp(&a.prof.rec_value))
-            .then_with(|| a.order_pos.cmp(&b.order_pos))
-    });
-
-    let mut allocated_loot: HashMap<usize, (i32, Option<&'static str>, CurioProfitProfile)> =
-        HashMap::new();
-    for ln in loot_nodes {
-        let p = ln.prof;
-        let (chosen_val, chosen_supply) =
-            p.best_interaction(|s| remaining_supplies.get(s).copied().unwrap_or(0));
-
-        if chosen_val > 0 {
-            if let Some(sup) = chosen_supply
-                && let Some(cnt) = remaining_supplies.get_mut(sup)
-            {
-                *cnt -= 1;
-            }
-            allocated_loot.insert(ln.node, (chosen_val, chosen_supply, p));
-        }
-    }
-
-    let mut specs = Vec::new();
-    for &nid in &unique_visited {
-        let node = &graph.nodes[nid];
-        let fought_here = nid != node_path[0] && node.content.has_battle();
-
-        if let Some(qt_base) = quest_map.get(&nid) {
-            let mut qt = qt_base.clone();
-            if let Some(&(val, chosen_supply, _)) = allocated_loot.get(&nid) {
-                qt.value_score += val;
-                if qt.recommended_supply.is_none() {
-                    qt.recommended_supply = chosen_supply.map(str::to_string);
-                    qt.recommended_supply_name = chosen_supply.map(|s| loc.supply_name(s));
-                }
-                let loot_note = if let Some(sup) = chosen_supply {
-                    format!("顺路使用{} · 收益 +{}", loc.supply_name(sup), val)
-                } else {
-                    format!("顺路搜刮 · 收益 +{}", val)
-                };
-                qt.detail = format!("{} · {}", qt.detail, loot_note);
-            }
-            specs.push(qt);
-        } else if let Some(&(val, chosen_supply, prof)) = allocated_loot.get(&nid) {
-            let kind = if node.content == TileContent::SecretTreasure || node.is_secret {
-                WaypointKind::SecretTreasure
-            } else if node.curio.as_ref().is_some_and(|c| c.is_quest)
-                || node.content.is_quest_content()
-            {
-                WaypointKind::Quest
-            } else if prof.is_treasure {
-                WaypointKind::Treasure
-            } else {
-                WaypointKind::Curio
-            };
-
-            let title = node
-                .curio
-                .as_ref()
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| node.content.label_zh().into());
-
-            let prefix = if fought_here { "⚔ 破敌夺宝 · " } else { "" };
-            let action = if let Some(sup) = chosen_supply {
-                format!("使用{} · 预估收益 +{}", loc.supply_name(sup), val)
-            } else if node.curio.as_ref().is_some_and(|c| c.is_quest) {
-                format!("收集任务物品 · 收益 +{}", val)
-            } else if node.content == TileContent::BattleAndTreasure && node.curio.is_none() {
-                format!("清理宝库守军 · 预估收益 +{}", val)
-            } else {
-                format!("徒手安全交互 · 预估收益 +{}", val)
-            };
-
-            specs.push(TargetSpec {
-                node: nid,
-                kind,
-                title,
-                detail: format!("{prefix}{action}"),
-                value_score: val,
-                recommended_supply: chosen_supply.map(str::to_string),
-                recommended_supply_name: chosen_supply.map(|s| loc.supply_name(s)),
-            });
-        }
-    }
-
-    specs
-}
-
 // ============================================================================
 // Path Stitching, Backtracking Annotation & Exact Accounting
 // ============================================================================
@@ -3417,12 +3970,13 @@ fn build_auto_plan_from_path(
     graph: &TileGraph,
     mode: PlanMode,
     node_path: &[usize],
-    candidates: &[TargetSpec],
-    _order: &[usize],
+    quest_map: &HashMap<usize, TargetSpec>,
+    include_quest_pickup: bool,
+    gated_loot: Option<&[usize]>,
     quest_desc: &str,
     mut warnings: Vec<String>,
     loc: &GameLocalization,
-) -> AutoRoutePlan {
+) -> (AutoRoutePlan, i32) {
     // 1. Annotate tile-level steps with mid-corridor backtracking & turnaround markers
     let mut steps: Vec<PlanStep> = node_path
         .iter()
@@ -3496,19 +4050,31 @@ fn build_auto_plan_from_path(
         }
     }
 
-    // 2. Build ordered waypoints for every candidate target touched along the path
-    let cand_by_node: HashMap<usize, &TargetSpec> =
-        candidates.iter().map(|c| (c.node, c)).collect();
+    // 2. Run exact DP supply allocation across all interactive items on `node_path`
+    let path_alloc = allocate_path_interactions(
+        snap,
+        graph,
+        mode,
+        node_path,
+        quest_map,
+        include_quest_pickup,
+        gated_loot,
+        loc,
+    );
+
+    let cand_by_node: HashMap<usize, &TargetSpec> = path_alloc
+        .waypoint_specs
+        .iter()
+        .map(|c| (c.node, c))
+        .collect();
     let mut visited_targets = HashSet::new();
     let mut waypoints = Vec::new();
-    let mut gross_profit = 0_i32;
 
     for (step_idx, &nid) in node_path.iter().enumerate() {
         if let Some(spec) = cand_by_node.get(&nid)
             && visited_targets.insert(nid)
         {
             let (will_backtrack, return_room) = detect_post_stop_backtrack(&steps, step_idx);
-            gross_profit += spec.value_score;
             waypoints.push(PlanWaypoint {
                 order: waypoints.len() + 1,
                 step_index: step_idx,
@@ -3519,7 +4085,7 @@ fn build_auto_plan_from_path(
                 kind: spec.kind,
                 title: spec.title.clone(),
                 detail: spec.detail.clone(),
-                value_score: spec.value_score,
+                expected_loot: spec.expected_loot.to_expectation(),
                 recommended_supply: spec.recommended_supply.clone(),
                 recommended_supply_name: spec.recommended_supply_name.clone(),
                 has_battle: nid != node_path[0] && graph.nodes[nid].content.has_battle(),
@@ -3541,22 +4107,12 @@ fn build_auto_plan_from_path(
     let mut obstacles = 0usize;
     let mut traps = 0usize;
     let mut hunger_checks = 0usize;
-    let mut curios_collected = 0usize;
 
-    for (step_idx, &nid) in node_path.iter().enumerate() {
-        let n = &graph.nodes[nid];
-        // The starting tile stays cleared even if the route returns to it.
-        if step_idx == 0 {
-            if matches!(mode, PlanMode::SafeMaxProfit | PlanMode::BountyRaid)
-                && visited_targets.contains(&nid)
-            {
-                curios_collected += 1;
-            }
-            continue;
-        }
+    for &nid in node_path.iter().skip(1) {
         if !seen_hazard_nodes.insert(nid) {
             continue;
         }
+        let n = &graph.nodes[nid];
         if n.content.has_battle() {
             battles += 1;
         }
@@ -3566,43 +4122,13 @@ fn build_auto_plan_from_path(
             TileContent::HungerCheck => hunger_checks += 1,
             _ => {}
         }
-        if matches!(mode, PlanMode::SafeMaxProfit | PlanMode::BountyRaid) {
-            if cand_by_node.get(&nid).is_some_and(|c| c.value_score > 0) {
-                curios_collected += 1;
-            }
-        } else if n.curio.is_some() {
-            curios_collected += 1;
-        }
     }
 
-    // Supply usage summary
-    let mut supply_counts: BTreeMap<String, usize> = BTreeMap::new();
-    if obstacles > 0 {
-        *supply_counts.entry("shovel".to_string()).or_insert(0) += obstacles;
-    }
-    if hunger_checks > 0 {
-        *supply_counts.entry("food".to_string()).or_insert(0) += hunger_checks * 4;
-    }
-    for wp in &waypoints {
-        if let Some(sup) = &wp.recommended_supply {
-            *supply_counts.entry(sup.clone()).or_insert(0) += 1;
-        }
-    }
+    let expected_units = path_alloc.expected_units;
+    let curios_collected = path_alloc.curios_collected;
+    let supplies_needed = path_alloc.supplies_needed;
 
-    let supplies_needed: Vec<SupplyUsage> = supply_counts
-        .into_iter()
-        .map(|(id, needed)| {
-            let in_stock = snap.supply_count(&id);
-            SupplyUsage {
-                name_zh: loc.supply_name(&id),
-                id,
-                needed,
-                in_stock,
-            }
-        })
-        .collect();
-
-    // Net profit after travel and hazards
+    // Internal travel-vs-detour efficiency rank (strictly internal for candidate ordering)
     let shovels_stock = snap.supply_count("shovel") as usize;
     let food_stock = snap.supply_count("food") as usize;
     let forward_steps = total_steps.saturating_sub(backtrack_steps);
@@ -3613,97 +4139,73 @@ fn build_auto_plan_from_path(
     let covered_hunger = (food_stock / 4).min(hunger_checks);
     let uncovered_hunger = hunger_checks.saturating_sub(covered_hunger);
     let hunger_penalty = (covered_hunger as i32) * 24 + (uncovered_hunger as i32) * 110;
-    let net_score = gross_profit - step_penalty - obstacle_penalty - trap_penalty - hunger_penalty;
+    let route_rank = path_alloc.total_routing_weight
+        - step_penalty
+        - obstacle_penalty
+        - trap_penalty
+        - hunger_penalty;
 
+    if path_alloc.skipped_on_path > 0 {
+        warnings.push(format!(
+            "沿途跳过 {} 处缺道具高风险奇物",
+            path_alloc.skipped_on_path
+        ));
+    }
     if obstacles > shovels_stock {
         let shovel_label = loc.supply_name("shovel");
         warnings.push(format!(
-            "路线含 {} 处障碍物，背包仅有 {} 把{shovel_label}（徒手挖开将掉血加压）。",
-            obstacles, shovels_stock
+            "障碍 ×{obstacles}，背包仅 {shovels_stock} {shovel_label}"
         ));
     }
     if hunger_checks * 4 > food_stock {
         let food_label = loc.supply_name("food");
         warnings.push(format!(
-            "路线含 {} 处饥饿检定（约需 {} {food_label}），背包仅剩 {} 份。",
-            hunger_checks,
-            hunger_checks * 4,
-            food_stock
+            "饥饿 ×{hunger_checks} (需 {} {food_label})，仅剩 {food_stock}",
+            hunger_checks * 4
         ));
     }
 
-    let backtrack_note = if turnaround_count > 0 {
-        format!("，含 {} 次走廊中途折返", turnaround_count)
-    } else {
-        String::new()
-    };
-
-    let profit_stops = waypoints.iter().filter(|w| w.value_score > 0).count();
-    let summary = match mode {
-        PlanMode::FastestQuest => format!(
-            "{} · 共 {} 步 / {} 战 / {} 目标{}",
-            quest_desc,
-            total_steps,
-            battles,
-            waypoints.len(),
-            backtrack_note
-        ),
-        PlanMode::SafeMaxProfit => {
-            if battles == 0 {
-                format!(
-                    "{} · 全程零战斗 / 顺路收割 {} 处收益点 (预估 +{}) · 共 {} 步{}",
-                    quest_desc,
-                    profit_stops,
-                    gross_profit,
-                    total_steps,
-                    backtrack_note
-                )
-            } else {
-                format!(
-                    "{} · 仅 {} 场必经战(零额外战斗) / 顺路收割 {} 处收益点 (预估 +{}) · 共 {} 步{}",
-                    quest_desc,
-                    battles,
-                    profit_stops,
-                    gross_profit,
-                    total_steps,
-                    backtrack_note
-                )
-            }
-        }
-        PlanMode::BountyRaid => format!(
-            "{} · 共 {} 战 / 收割 {} 处收益点 (预估 +{}) · 共 {} 步{}",
-            quest_desc, battles, profit_stops, gross_profit, total_steps, backtrack_note
-        ),
-    };
+    let mut summary_parts = vec![
+        quest_desc.to_string(),
+        format!("{total_steps} 步"),
+        format!("{battles} 战"),
+    ];
+    summary_parts.extend(expected_units.summary_parts());
+    if backtrack_steps > 0 {
+        summary_parts.push(format!("折返 {backtrack_steps} 步"));
+    }
+    let summary = summary_parts.join(" · ");
 
     let start = &steps[0];
-    AutoRoutePlan {
-        mode,
-        mode_name: mode.name_zh().into(),
-        mode_tagline: mode.tagline_zh().into(),
-        summary,
-        completed: false,
-        feasible: true,
-        start_area: start.area_id.clone(),
-        start_tile_index: start.tile_index,
-        steps,
-        waypoints,
-        total_steps,
-        corridor_steps,
-        backtrack_steps,
-        turnaround_count,
-        rooms_entered,
-        battles,
-        extra_battles: 0,
-        obstacles,
-        traps,
-        hunger_checks,
-        curios_collected,
-        estimated_profit: gross_profit,
-        net_score,
-        supplies_needed,
-        warnings,
-    }
+    (
+        AutoRoutePlan {
+            mode,
+            mode_name: mode.name_zh().into(),
+            mode_tagline: mode.tagline_zh().into(),
+            summary,
+            completed: false,
+            feasible: true,
+            start_area: start.area_id.clone(),
+            start_tile_index: start.tile_index,
+            steps,
+            waypoints,
+            total_steps,
+            corridor_steps,
+            backtrack_steps,
+            turnaround_count,
+            rooms_entered,
+            battles,
+            extra_battles: 0,
+            obstacles,
+            traps,
+            hunger_checks,
+            curios_collected,
+            expected_loot: expected_units.to_expectation(),
+            supplies_needed,
+            warnings,
+        },
+        route_rank,
+    )
 }
 
 /// Infer corridor origin room and forward index direction (`+1` or `-1`) when planning starts inside a corridor.
@@ -3835,8 +4337,7 @@ fn empty_plan(
         traps: 0,
         hunger_checks: 0,
         curios_collected: 0,
-        estimated_profit: 0,
-        net_score: 0,
+        expected_loot: LootExpectation::default(),
         supplies_needed: Vec::new(),
         warnings,
     }
