@@ -11,7 +11,7 @@ use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::game::mash::MashCatalog;
 use dd_map_peeker::game::model::{AreaKind, ExpeditionSnapshot, Knowledge, TileContent};
 use dd_map_peeker::game::pathfinder::{compute_route, compute_route_from_tile};
-use dd_map_peeker::game::planner::{PlanMode, compute_auto_plan};
+use dd_map_peeker::game::planner::{PlanMode, PlannedCurioAction, WaypointKind, compute_auto_plan};
 use dd_map_peeker::web::build_router;
 use dd_map_peeker::web::state::WebAppState;
 
@@ -245,8 +245,10 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(plan.get("estimated_profit").is_none());
     assert!(plan.get("net_score").is_none());
     assert!(!plan["summary"].as_str().unwrap().contains('$'));
-    assert_eq!(plan["expected_loot"]["heirloom"], 21.21);
-    assert_eq!(plan["expected_loot"]["wealth"], 1.1);
+    assert_eq!(
+        plan["expected_loot"],
+        serde_json::json!({"heirloom": 18.21, "wealth": 1.01})
+    );
     assert!(plan["turnaround_count"].as_u64().unwrap() >= 1);
     let wp_areas: Vec<&str> = plan["waypoints"]
         .as_array()
@@ -414,10 +416,9 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
         plan
     );
     assert_eq!(plan.extra_battles, 0);
-    // Crypts L3: 4 H draws from the chest, 0.75 H from the crate,
-    // and 2 draws of A from the iron maiden. Each H averages four items.
-    assert_eq!(plan.expected_loot.heirloom, 21.21);
-    assert_eq!(plan.expected_loot.wealth, 1.10);
+    // Crypts L3: 4 H from the keyed chest and 2 A from the iron maiden.
+    assert_eq!(plan.expected_loot.heirloom, 18.21);
+    assert_eq!(plan.expected_loot.wealth, 1.01);
     assert!(plan.turnaround_count >= 1);
     assert!(plan.backtrack_steps > 0);
     // All 3 quest targets must be completed
@@ -489,11 +490,11 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
         compute_auto_plan(&done_snap, PlanMode::SafeMaxProfit).expect("post-quest profit plan");
     assert!(done_plan.completed);
     assert_eq!(done_plan.battles, 0, "post-quest sweep must have 0 battles");
-    assert!(done_plan.turnaround_count >= 1);
-    assert!(
-        done_plan.waypoints.iter().any(|w| w.area_id == "cr_h" && w.tile_index == 2),
-        "should collect iron_maiden in cr_h[2] with medicinal_herbs and backtrack before cr_h[4] battle"
-    );
+    // The iron maiden is now the only reachable guaranteed pickup.
+    assert_eq!(done_plan.waypoints.len(), 1);
+    assert_eq!(done_plan.turnaround_count, 0);
+    let last = done_plan.steps.last().unwrap();
+    assert_eq!((last.area_id.as_str(), last.tile_index), ("cr_h", 2));
 
     // Supply-awareness: removing medicinal_herbs makes iron_maiden unsafe bare-handed -> skipped!
     done_snap.supplies.remove("medicinal_herbs");
@@ -520,7 +521,7 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
     assert!(plan_i.waypoints.iter().any(|w| w.area_id == "cr_j" && w.tile_index == 3));
     assert!(plan_i.expected_loot.wealth >= 4.0 && plan_i.expected_loot.heirloom >= 1.0);
 
-    // Starting mid-corridor in cr_h[1] (quest already done): grab iron_maiden & backtrack to rm_b
+    // Starting mid-corridor in cr_h[1] (quest already done): stop at the iron maiden
     let mut done_mid = build_demo_expedition();
     done_mid.map.areas.get_mut("rm_d").unwrap().tiles[0].curio = None;
     done_mid.map.areas.get_mut("rm_d").unwrap().tiles[0].content = TileContent::Battle;
@@ -912,22 +913,15 @@ fn planner_bounty_raid_opens_guarded_chests_and_skips_unneeded_battles() {
     );
     assert!(bounty_gated.extra_battles >= 1);
 
-    // 3. Without key, antivenom, or shovel:
-    //    - rm_e (`heirloom_chest`) still yields 75% x 2 H draws bare-handed, so BountyRaid raids rm_e;
-    //    - rm_j (`locked_display_cabinet`) is 100% trapped (0% loot) bare-handed, so BountyRaid skips rm_j.
+    // Neither chest has a guaranteed interaction without keys, antivenom or shovels.
     let mut no_key_snap = build_demo_expedition();
     no_key_snap.supplies.remove("skeleton_key");
     no_key_snap.supplies.remove("antivenom");
     no_key_snap.supplies.remove("shovel");
     let bounty_no_key =
         compute_auto_plan(&no_key_snap, PlanMode::BountyRaid).expect("bounty without keys");
-    assert_eq!(bounty_no_key.extra_battles, 1);
-    assert!(
-        bounty_no_key
-            .waypoints
-            .iter()
-            .any(|w| w.area_id == "rm_e" && w.has_battle && w.recommended_supply.is_none())
-    );
+    assert_eq!(bounty_no_key.extra_battles, 0);
+    assert!(!bounty_no_key.waypoints.iter().any(|w| w.area_id == "rm_e"));
     assert!(!bounty_no_key.steps.iter().any(|s| s.area_id == "rm_j"));
     assert!(!bounty_no_key.steps.iter().any(|s| s.area_id == "rm_h"));
 
@@ -975,7 +969,14 @@ fn bounty_corridor() -> ExpeditionSnapshot {
 }
 
 fn put_curio(snap: &mut ExpeditionSnapshot, area: &str, pos: usize, id: &str) {
-    let def = dd_map_peeker::game::catalog::curio_tactic_by_id(id).unwrap();
+    // The catalog does not yet have a trinket_chest entry. Only the ID
+    // matters to the planner for non-quest curios.
+    let template = if id == "trinket_chest" {
+        "locked_strongbox"
+    } else {
+        id
+    };
+    let def = dd_map_peeker::game::catalog::curio_tactic_by_id(template).unwrap();
     let curio = dd_map_peeker::game::model::CurioInfo {
         id: Some(id.into()),
         hash: dd_hash_i32(id),
@@ -986,7 +987,7 @@ fn put_curio(snap: &mut ExpeditionSnapshot, area: &str, pos: usize, id: &str) {
         recommended_supply_name: None,
         alt_supply: def.alt_supply.map(str::to_owned),
         alt_supply_name: None,
-        is_quest: false,
+        is_quest: def.risk == dd_map_peeker::game::catalog::CurioRisk::Quest,
         risk: def.risk,
     };
     let tile = &mut snap.map.areas.get_mut(area).unwrap().tiles[pos];
@@ -994,10 +995,215 @@ fn put_curio(snap: &mut ExpeditionSnapshot, area: &str, pos: usize, id: &str) {
     tile.curio = Some(curio);
 }
 
+const PLAN_MODES: [PlanMode; 3] = [
+    PlanMode::FastestQuest,
+    PlanMode::SafeMaxProfit,
+    PlanMode::BountyRaid,
+];
+
+fn assert_ignored_on_boss_path(ids: &[&str], supplies: &[&str]) {
+    let mut snap = bounty_corridor();
+    snap.quest_type = "kill_boss".into();
+    snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::BossBattle;
+    snap.supplies.clear();
+    for supply in supplies {
+        set_supply_stock(&mut snap, supply, supply, 1);
+    }
+    for id in ids {
+        put_curio(&mut snap, "cr_a", 2, id);
+        for mode in PLAN_MODES {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            assert!(
+                plan.steps
+                    .iter()
+                    .any(|s| s.area_id == "cr_a" && s.tile_index == 2)
+            );
+            assert_eq!(plan.waypoints.len(), 1, "{mode:?} {id}");
+            assert_eq!(plan.waypoints[0].kind, WaypointKind::Boss);
+            assert!(plan.expected_loot.is_empty(), "{mode:?} {id}");
+            assert_eq!(plan.curios_collected, 0, "{mode:?} {id}");
+            assert!(plan.supplies_needed.is_empty(), "{mode:?} {id}");
+            assert!(plan.warnings.is_empty(), "{mode:?} {id}");
+        }
+    }
+}
+
+#[test]
+fn probabilistic_interactions_are_ignored_even_on_the_quest_path() {
+    assert_ignored_on_boss_path(
+        &[
+            "crate",
+            "sack",
+            "unlocked_strongbox",
+            "heirloom_chest",
+            "locked_strongbox",
+            "lost_luggage",
+            "ancient_coffin",
+            "discarded_pack",
+            "holy_fountain",
+        ],
+        &[],
+    );
+    assert_ignored_on_boss_path(&["locked_strongbox"], &["shovel"]);
+}
+
+#[test]
+fn utility_food_and_trinket_interactions_are_ignored_even_with_supplies() {
+    assert_ignored_on_boss_path(
+        &[
+            "holy_fountain",
+            "confession_booth",
+            "pristine_fountain",
+            "altar_of_light",
+            "suit_of_armor",
+            "beast_carcass",
+            "sconce",
+            "cc_shrew_elder",
+            "cc_shrew_hooded",
+            "cc_wine_crate",
+            "trinket_chest",
+            "eerie_coral",
+            "moonshine_barrel",
+            "eldritch_altar",
+            "troubling_effigy",
+            "cc_damned_fountain",
+            "fish_idol",
+            "pile_of_scrolls",
+            "cc_egg_cluster",
+            "brackish_tidepool",
+            "skull_altar",
+            "ships_figurehead",
+        ],
+        &[
+            "holy_water",
+            "medicinal_herbs",
+            "the_blood",
+            "shovel",
+            "antivenom",
+            "torch",
+        ],
+    );
+    assert_ignored_on_boss_path(&["giant_oyster", "alchemy_table"], &["dog_treats", "torch"]);
+}
+
+#[test]
+fn secret_stash_counts_three_gems_with_or_without_a_key() {
+    let mut snap = bounty_corridor();
+    snap.supplies.clear();
+    put_curio(&mut snap, "rm_b", 0, "secret_stash");
+    snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::SecretTreasure;
+    for keys in [0, 1] {
+        set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", keys);
+        let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+        assert_eq!(plan.expected_loot.wealth, 3.0);
+        assert_eq!(plan.expected_loot.heirloom, 0.0);
+        assert_eq!(plan.supplies_needed.len(), keys as usize);
+        assert_eq!(plan.waypoints.len(), 1);
+        let wp = &plan.waypoints[0];
+        assert_eq!(wp.kind, WaypointKind::SecretTreasure);
+        let action = if keys == 0 {
+            serde_json::json!({"type": "bare"})
+        } else {
+            serde_json::json!({"type": "supply", "supply_id": "skeleton_key"})
+        };
+        assert_eq!(
+            serde_json::to_value(wp).unwrap()["planned_curio_action"],
+            action
+        );
+    }
+}
+
+#[test]
+fn quest_actions_reserve_supplies_before_optional_loot() {
+    let mut snap = bounty_corridor();
+    snap.quest_type = "activate".into();
+    snap.supplies.clear();
+    set_supply_stock(&mut snap, "torch", "火把", 1);
+    put_curio(&mut snap, "cr_a", 1, "cc_hive");
+    put_curio(&mut snap, "cr_a", 3, "reliquary");
+    put_curio(&mut snap, "rm_b", 0, "cc_hive_quest");
+    for mode in PLAN_MODES {
+        let plan = compute_auto_plan(&snap, mode).unwrap();
+        assert_eq!(plan.waypoints.len(), 2);
+        assert!(
+            plan.waypoints
+                .iter()
+                .all(|wp| wp.kind == WaypointKind::Quest)
+        );
+        assert_eq!(
+            plan.waypoints[0].planned_curio_action,
+            Some(PlannedCurioAction::Bare)
+        );
+        assert_eq!(
+            plan.waypoints[1].planned_curio_action,
+            Some(PlannedCurioAction::Supply {
+                supply_id: "torch".into()
+            })
+        );
+        assert_eq!(plan.supplies_needed.len(), 1);
+        assert_eq!(plan.supplies_needed[0].id, "torch");
+        assert_eq!(plan.supplies_needed[0].needed, 1);
+        assert!(plan.expected_loot.is_empty());
+        assert_eq!(plan.curios_collected, 0);
+        assert!(plan.warnings.is_empty());
+    }
+}
+
+#[test]
+fn room_objectives_only_mark_an_actually_selected_curio() {
+    for (quest, content, kind) in [
+        (
+            "cleanse",
+            TileContent::BattleAndTreasure,
+            WaypointKind::CleanseBattle,
+        ),
+        ("explore", TileContent::Curio, WaypointKind::ExploreRoom),
+        ("kill_boss", TileContent::BossBattle, WaypointKind::Boss),
+    ] {
+        let mut snap = bounty_corridor();
+        snap.quest_type = quest.into();
+        for (id, action) in [
+            (None, None),
+            (Some("holy_fountain"), None),
+            (Some("ancestors_knapsack"), Some(PlannedCurioAction::Bare)),
+            (
+                Some("heirloom_chest"),
+                Some(PlannedCurioAction::Supply {
+                    supply_id: "skeleton_key".into(),
+                }),
+            ),
+        ] {
+            if let Some(id) = id {
+                put_curio(&mut snap, "rm_b", 0, id);
+            }
+            let room = &mut snap.map.areas.get_mut("rm_b").unwrap().tiles[0];
+            room.content = content;
+            room.knowledge = Knowledge::Scouted;
+            for mode in PLAN_MODES {
+                let plan = compute_auto_plan(&snap, mode).unwrap();
+                assert_eq!(plan.waypoints.len(), 1, "{quest} {id:?} {mode:?}");
+                let wp = &plan.waypoints[0];
+                assert_eq!(wp.kind, kind);
+                assert_eq!(wp.planned_curio_action, action, "{quest} {id:?} {mode:?}");
+                assert_eq!(wp.expected_loot.is_empty(), action.is_none());
+                if action.is_none() {
+                    assert!(
+                        serde_json::to_value(wp)
+                            .unwrap()
+                            .get("planned_curio_action")
+                            .is_none()
+                    );
+                    assert!(plan.supplies_needed.is_empty());
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn bounty_counts_only_new_material_loot_and_does_not_charge_for_combat() {
     let mut snap = bounty_corridor();
-    put_curio(&mut snap, "cr_a", 1, "crate");
+    put_curio(&mut snap, "cr_a", 1, "ancestors_knapsack");
     snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::Battle;
     put_curio(&mut snap, "cr_a", 3, "locked_strongbox");
     put_curio(&mut snap, "cr_a", 4, "sconce");
@@ -1007,13 +1213,13 @@ fn bounty_counts_only_new_material_loot_and_does_not_charge_for_combat() {
     assert_eq!(plan.waypoints.len(), 1);
     assert_eq!(plan.waypoints[0].tile_index, 1);
 
-    put_curio(&mut snap, "cr_a", 3, "crate");
-    put_curio(&mut snap, "cr_a", 4, "sack");
+    put_curio(&mut snap, "cr_a", 3, "ancestors_knapsack");
+    put_curio(&mut snap, "cr_a", 4, "heirloom_chest");
     let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
     assert_eq!(plan.extra_battles, 1);
-    assert_eq!(plan.waypoints.len(), 4);
-    assert_eq!(plan.expected_loot.heirloom, 6.0); // 2 crates * 0.75 * 4
-    assert_eq!(plan.expected_loot.wealth, 1.75); // sack + bare fountain
+    assert_eq!(plan.waypoints.len(), 3);
+    assert_eq!(plan.expected_loot.heirloom, 16.0);
+    assert_eq!(plan.expected_loot.wealth, 10.0);
 
     snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::Empty;
     let free = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
@@ -1026,18 +1232,19 @@ fn bounty_counts_only_new_material_loot_and_does_not_charge_for_combat() {
 fn bounty_requires_separate_loot_for_each_serial_battle() {
     let mut snap = bounty_corridor();
     snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Battle;
+    put_curio(&mut snap, "rm_b", 0, "heirloom_chest");
     snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::BattleAndTreasure;
     let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
     assert_eq!((plan.battles, plan.total_steps), (0, 0));
 
-    put_curio(&mut snap, "cr_a", 2, "sack");
+    put_curio(&mut snap, "cr_a", 2, "ancestors_knapsack");
     assert_eq!(
         compute_auto_plan(&snap, PlanMode::BountyRaid)
             .unwrap()
             .battles,
         0
     );
-    put_curio(&mut snap, "cr_a", 3, "crate");
+    put_curio(&mut snap, "cr_a", 3, "ancestors_knapsack");
     let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
     assert_eq!(plan.extra_battles, 2);
     assert_eq!(plan.waypoints.len(), 3);
@@ -1057,7 +1264,7 @@ fn bounty_requires_separate_loot_for_each_serial_battle() {
 fn bounty_respects_actual_interactions_and_limited_supplies() {
     let mut snap = bounty_corridor();
     snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Battle;
-    put_curio(&mut snap, "cr_a", 2, "beast_carcass");
+    put_curio(&mut snap, "cr_a", 2, "dinner_cart");
     put_curio(&mut snap, "cr_a", 3, "alchemy_table");
     put_curio(&mut snap, "cr_a", 4, "altar_of_light");
     put_curio(&mut snap, "rm_b", 0, "suit_of_armor");
@@ -1075,7 +1282,7 @@ fn bounty_respects_actual_interactions_and_limited_supplies() {
         0
     );
 
-    put_curio(&mut snap, "cr_a", 2, "sack");
+    put_curio(&mut snap, "cr_a", 2, "ancestors_knapsack");
     snap.supplies.remove("medicinal_herbs");
     assert_eq!(
         compute_auto_plan(&snap, PlanMode::BountyRaid)
@@ -1085,12 +1292,9 @@ fn bounty_respects_actual_interactions_and_limited_supplies() {
     );
     snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Empty;
     let free = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
-    assert!(
-        free.waypoints
-            .iter()
-            .any(|w| w.recommended_supply.as_deref() == Some("torch"))
-    );
-    assert!(free.waypoints.iter().any(|w| w.area_id == "rm_b"));
+    assert_eq!(free.waypoints.len(), 1);
+    assert_eq!(free.waypoints[0].tile_index, 2);
+    assert!(free.supplies_needed.is_empty());
 }
 
 #[test]
@@ -1100,11 +1304,11 @@ fn bounty_room_loot_qualifies_even_on_a_long_detour_but_never_needs_a_shortcut()
     tiles[1].content = TileContent::Battle;
     tiles[2].content = TileContent::Obstacle;
     snap.supplies.remove("shovel");
-    put_curio(&mut snap, "rm_b", 0, "crate");
+    put_curio(&mut snap, "rm_b", 0, "heirloom_chest");
     let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
     assert_eq!(plan.extra_battles, 1);
     assert_eq!(plan.obstacles, 1);
-    assert_eq!(plan.expected_loot.heirloom, 3.0);
+    assert_eq!(plan.expected_loot.heirloom, 16.0);
 
     let mut bypass = snap.map.areas["cr_a"].clone();
     bypass.id = "bypass".into();
@@ -1127,10 +1331,10 @@ fn bounty_cannot_spend_surplus_loot_on_a_different_branch() {
     // rm_e provides just one and cannot borrow the spare pickup from rm_a.
     snap.map.areas.get_mut("cr_a").unwrap().tiles[4].content = TileContent::Battle;
     for i in 1..=3 {
-        put_curio(&mut snap, "cr_a", i, "sack");
+        put_curio(&mut snap, "cr_a", i, "ancestors_knapsack");
     }
     snap.map.areas.get_mut("cr_d").unwrap().tiles[1].content = TileContent::Battle;
-    put_curio(&mut snap, "cr_d", 2, "crate");
+    put_curio(&mut snap, "cr_d", 2, "ancestors_knapsack");
     let end = &mut snap.map.areas.get_mut("rm_e").unwrap().tiles[0];
     end.content = TileContent::EmptyRoom;
     end.curio = None;
@@ -1146,7 +1350,7 @@ fn bounty_reserves_supplies_for_material_loot_and_obstacles() {
     snap.supplies.get_mut("medicinal_herbs").unwrap().amount = 1;
     put_curio(&mut snap, "cr_a", 1, "giant_fish_carcass");
     snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::Battle;
-    put_curio(&mut snap, "rm_b", 0, "beast_carcass");
+    put_curio(&mut snap, "rm_b", 0, "dinner_cart");
     let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
     assert_eq!(plan.extra_battles, 1);
     assert_eq!(plan.waypoints.len(), 1);
@@ -1168,9 +1372,10 @@ fn bounty_large_map_keeps_all_guarded_loot_and_finishes_at_the_boss() {
     let mut snap = bounty_corridor();
     snap.quest_type = "kill_boss".into();
     snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::BossBattle;
-    let demo = build_demo_expedition();
+    let mut demo = build_demo_expedition();
     let mut branch = demo.map.areas["cr_d"].clone();
     branch.endpoints = None;
+    put_curio(&mut demo, "cr_m", 3, "ancestors_knapsack");
     let mut pickup = demo.map.areas["cr_m"].tiles[3].clone();
     pickup.door_to = None;
     branch.tiles = vec![pickup; 18];
@@ -1209,7 +1414,7 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
     // 1. Multi-supply DP reassignment:
     //    heirloom_chest (key / antivenom) + locked_display_cabinet (key / shovel)
     //    With key=1, antivenom=1, shovel=0:
-    //    Naive greedy gives key to heirloom_chest and leaves cabinet bare-handed (antivenom wasted).
+    //    Giving the key to the chest would leave the cabinet unopened.
     //    Exact DP shifts heirloom_chest -> antivenom and cabinet -> key for higher total heirlooms & wealth!
     let mut snap = bounty_corridor();
     snap.supplies.clear();
@@ -1235,10 +1440,7 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
         vec![("skeleton_key", 1, 1), ("antivenom", 1, 1)]
     );
 
-    // 2. Prefer the largest marginal increase in heirlooms:
-    //    heirloom_chest (key -> 4 H; antivenom -> 3 H) vs
-    //    locked_strongbox (key -> 3 A; shovel -> 1 A on average)
-    //    With key=1, antivenom=1, shovel=1: key MUST go to heirloom_chest (祖产优先) and shovel to strongbox!
+    // 4 H beats 3 H + 3 A. A shovel cannot open the strongbox reliably.
     let mut snap2 = bounty_corridor();
     snap2.supplies.clear();
     set_supply_stock(&mut snap2, "skeleton_key", "万能钥匙", 1);
@@ -1248,24 +1450,19 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
     put_curio(&mut snap2, "rm_b", 0, "heirloom_chest");
 
     let plan2 = compute_auto_plan(&snap2, PlanMode::SafeMaxProfit).unwrap();
-    let wp_box = plan2
-        .waypoints
-        .iter()
-        .find(|w| w.area_id == "cr_a" && w.tile_index == 2)
-        .unwrap();
+    assert_eq!(plan2.waypoints.len(), 1);
     let wp_heir = plan2.waypoints.iter().find(|w| w.area_id == "rm_b").unwrap();
     assert_eq!(wp_heir.recommended_supply.as_deref(), Some("skeleton_key"));
-    assert_eq!(wp_box.recommended_supply.as_deref(), Some("shovel"));
     assert_eq!(
         plan2
             .supplies_needed
             .iter()
             .map(|s| (s.id.as_str(), s.needed))
             .collect::<Vec<_>>(),
-        vec![("skeleton_key", 1), ("shovel", 1)]
+        vec![("skeleton_key", 1)]
     );
 
-    // 3. Shovel priority: shallow_grave (祖产+宝石) beats giant_oyster (金币宝石, alt dog_treats -> buff)
+    // A shovel goes to the grave for heirlooms. Dog treats give no loot.
     let mut snap3 = bounty_corridor();
     snap3.supplies.clear();
     set_supply_stock(&mut snap3, "shovel", "铁铲", 1);
@@ -1274,16 +1471,12 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
     put_curio(&mut snap3, "rm_b", 0, "shallow_grave");
 
     let plan3 = compute_auto_plan(&snap3, PlanMode::SafeMaxProfit).unwrap();
-    let wp_oyster = plan3
-        .waypoints
-        .iter()
-        .find(|w| w.area_id == "cr_a" && w.tile_index == 2)
-        .unwrap();
+    assert_eq!(plan3.waypoints.len(), 1);
     let wp_grave = plan3.waypoints.iter().find(|w| w.area_id == "rm_b").unwrap();
     assert_eq!(wp_grave.recommended_supply.as_deref(), Some("shovel"));
-    assert_eq!(wp_oyster.recommended_supply.as_deref(), Some("dog_treats"));
+    assert_eq!(plan3.supplies_needed.len(), 1);
 
-    // 4. The later pile of bones (2 A) beats an earlier urn (4 wealth).
+    // 4. The later pile of bones (2 A) beats an earlier urn (3.8 wealth).
     let mut snap4 = bounty_corridor();
     snap4.supplies.clear();
     set_supply_stock(&mut snap4, "holy_water", "圣水", 1);
@@ -1300,24 +1493,20 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
     assert_eq!(bones.recommended_supply.as_deref(), Some("holy_water"));
     assert_eq!(bones.expected_loot.heirloom, 2.21);
     assert!(!plan4.waypoints.iter().any(|wp| wp.tile_index == 3));
-    // Fountain is better bare. The urn and bones compete for one holy water.
+    // Only the assigned holy water is part of the plan.
     let hw = plan4
         .supplies_needed
         .iter()
         .find(|s| s.id == "holy_water")
         .unwrap();
-    assert_eq!((hw.needed, hw.in_stock), (2, 1));
+    assert_eq!((hw.needed, hw.in_stock), (1, 1));
 }
 
 #[test]
 fn fastest_quest_reports_path_interactive_supplies_and_expected_loot_categories() {
     let snap = build_demo_expedition();
 
-    for mode in [
-        PlanMode::FastestQuest,
-        PlanMode::SafeMaxProfit,
-        PlanMode::BountyRaid,
-    ] {
+    for mode in PLAN_MODES {
         let plan = compute_auto_plan(&snap, mode).unwrap();
         assert!(!plan.summary.contains('$'), "summary must never contain `$`: {}", plan.summary);
         assert!(!plan.summary.contains("额外夺宝战"));
@@ -1335,43 +1524,33 @@ fn fastest_quest_reports_path_interactive_supplies_and_expected_loot_categories(
             assert!(plan.summary.contains("祖产 "));
         }
         if plan.expected_loot.wealth > 0.0 {
-            assert!(plan.summary.contains("财物 "));
+            assert!(plan.summary.contains("金币宝石 "));
         }
-        if plan.expected_loot.food > 0.0 {
-            assert!(plan.summary.contains("食物 "));
-        }
-        if plan.expected_loot.other > 0.0 {
-            assert!(plan.summary.contains("其他 "));
-        }
+        assert!(!plan.summary.contains("食物 "));
+        assert!(!plan.summary.contains("其他 "));
     }
+}
 
-    // Verify all 4 categories (`祖产`, `财物`, `食物`, `其他`) record exact `quantity * probability`
-    // while non-item buffs/heals contribute 0 items.
-    let mut cat_snap = bounty_corridor();
-    cat_snap.supplies.clear();
-    set_supply_stock(&mut cat_snap, "medicinal_herbs", "药草", 1);
-    set_supply_stock(&mut cat_snap, "holy_water", "圣水", 1);
-    put_curio(&mut cat_snap, "cr_a", 1, "crate"); // 75% * 4 heirlooms
-    put_curio(&mut cat_snap, "cr_a", 2, "dinner_cart"); // herbs -> 3 P draws + 1 CT
-    put_curio(&mut cat_snap, "cr_a", 3, "sconce"); // 100% * 1 torch = 1 其他
-    put_curio(&mut cat_snap, "rm_b", 0, "confession_booth"); // stress relief only
-
-    let cat_plan = compute_auto_plan(&cat_snap, PlanMode::SafeMaxProfit).unwrap();
-    assert_eq!(cat_plan.expected_loot.heirloom, 3.0);
-    assert_eq!(cat_plan.expected_loot.wealth, 1.0);
-    assert_eq!(cat_plan.expected_loot.food, 12.67);
-    assert_eq!(cat_plan.expected_loot.other, 1.0);
-    let booth_wp = cat_plan
-        .waypoints
-        .iter()
-        .find(|w| w.area_id == "rm_b")
-        .unwrap();
-    assert!(booth_wp.expected_loot.is_empty());
-    assert!(cat_plan.summary.contains("祖产 3"));
-    assert!(cat_plan.summary.contains("财物 1"));
-    assert!(cat_plan.summary.contains("食物 12.67"));
-    assert!(cat_plan.summary.contains("其他 1"));
-    assert!(!cat_plan.summary.contains('$'));
+#[test]
+fn mixed_loot_tables_exclude_food_supplies_trinkets_and_blood() {
+    for (id, supply, heirloom, wealth) in [
+        ("trinket_chest", "skeleton_key", 9.1, 0.51),
+        ("dinner_cart", "medicinal_herbs", 0.0, 0.9),
+        ("makeshift_dining_table", "medicinal_herbs", 0.0, 0.6),
+        ("giant_fish_carcass", "medicinal_herbs", 0.0, 2.8),
+        ("knife_rack", "bandage", 0.0, 2.0),
+        ("locked_sarcophagus", "shovel", 1.6, 1.5),
+        ("cc_bone_pile", "bandage", 1.07, 0.49),
+        ("cc_hive", "torch", 3.21, 1.47),
+    ] {
+        let mut snap = bounty_corridor();
+        snap.supplies.clear();
+        set_supply_stock(&mut snap, supply, supply, 1);
+        put_curio(&mut snap, "cr_a", 1, id);
+        let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+        assert_eq!(plan.expected_loot.heirloom, heirloom, "{id}");
+        assert_eq!(plan.expected_loot.wealth, wealth, "{id}");
+    }
 }
 
 #[test]
@@ -1379,12 +1558,13 @@ fn loot_uses_region_difficulty_and_actual_stack_sizes() {
     let mut snap = bounty_corridor();
     snap.supplies.clear();
     put_curio(&mut snap, "cr_a", 1, "heirloom_chest");
+    set_supply_stock(&mut snap, "antivenom", "解毒剂", 1);
     for (region, difficulty, expected) in [
-        ("crypts", 1, 3.94),  // 1.5 * 21/8
-        ("warrens", 1, 3.56), // 1.5 * 19/8
-        ("weald", 3, 6.0),
-        ("cove", 5, 8.5),
-        ("darkestdungeon", 6, 7.5),
+        ("crypts", 1, 7.88),  // 3 * 21/8
+        ("warrens", 1, 7.13), // 3 * 19/8
+        ("weald", 3, 12.0),
+        ("cove", 5, 17.0),
+        ("darkestdungeon", 6, 15.0),
     ] {
         snap.dungeon_id = region.into();
         snap.difficulty = difficulty;
@@ -1398,7 +1578,6 @@ fn loot_uses_region_difficulty_and_actual_stack_sizes() {
 
     snap.dungeon_id = "crypts".into();
     snap.difficulty = 3;
-    set_supply_stock(&mut snap, "antivenom", "解毒剂", 1);
     let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
     assert_eq!(plan.expected_loot.heirloom, 12.0);
     set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 1);
@@ -1421,39 +1600,18 @@ fn key_goes_to_heirlooms_before_secret_room_upgrade() {
     let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
     assert_eq!(plan.expected_loot.heirloom, 16.0);
     assert_eq!(plan.expected_loot.wealth, 3.0);
-    assert!(plan.waypoints[0].recommended_supply.is_none());
+    assert_eq!(plan.supplies_needed.len(), 1);
+    assert_eq!(plan.supplies_needed[0].needed, 1);
     assert_eq!(
-        plan.waypoints[1].recommended_supply.as_deref(),
-        Some("skeleton_key")
+        plan.waypoints[0].planned_curio_action,
+        Some(PlannedCurioAction::Bare)
     );
-}
-
-#[test]
-fn utility_upgrade_accounts_for_forfeited_bare_loot() {
-    let mut snap = bounty_corridor();
-    snap.quest_type = "kill_boss".into();
-    snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::BossBattle;
-    snap.supplies.clear();
-    set_supply_stock(&mut snap, "holy_water", "圣水", 1);
-    put_curio(&mut snap, "cr_a", 1, "holy_fountain");
-    put_curio(&mut snap, "cr_a", 3, "confession_booth");
-    for mode in [
-        PlanMode::SafeMaxProfit,
-        PlanMode::BountyRaid,
-        PlanMode::FastestQuest,
-    ] {
-        let plan = compute_auto_plan(&snap, mode).unwrap();
-        assert_eq!(plan.expected_loot.wealth, 1.0);
-        assert_eq!(plan.supplies_needed[0].needed, 1);
-        assert_eq!(plan.curios_collected, 2);
-        if mode != PlanMode::FastestQuest {
-            assert!(plan.waypoints[0].recommended_supply.is_none());
-            assert_eq!(
-                plan.waypoints[1].recommended_supply.as_deref(),
-                Some("holy_water")
-            );
-        }
-    }
+    assert_eq!(
+        plan.waypoints[1].planned_curio_action,
+        Some(PlannedCurioAction::Supply {
+            supply_id: "skeleton_key".into()
+        })
+    );
 }
 
 #[test]
@@ -1476,7 +1634,7 @@ fn one_holy_water_does_not_justify_six_urn_detours() {
         let plan = compute_auto_plan(&snap, mode).unwrap();
         assert_eq!(plan.total_steps, 2);
         assert_eq!(plan.waypoints.len(), 1);
-        assert_eq!(plan.expected_loot.wealth, 4.0);
+        assert_eq!(plan.expected_loot.wealth, 3.8);
         assert_eq!(plan.supplies_needed[0].needed, 1);
         assert!(plan.warnings.is_empty());
     }
@@ -1519,9 +1677,9 @@ fn courtyard_uses_blood_overrides_and_only_valid_chest_interactions() {
     let chest = &plan.waypoints[0];
     let flower = &plan.waypoints[1];
     assert!(chest.recommended_supply.is_none());
-    assert_eq!(chest.expected_loot.wealth, 3.54); // 3 + 96/178
+    assert_eq!(chest.expected_loot.wealth, 1.49); // 1 + 88/178
     assert_eq!(flower.recommended_supply.as_deref(), Some("shovel"));
     assert_eq!(flower.expected_loot.heirloom, 9.84); // (2 + 48/178) * 26/6
     assert_eq!(plan.expected_loot.heirloom, 11.0); // round after summing
-    assert_eq!(plan.expected_loot.food, 0.16);
+    assert_eq!(plan.expected_loot.wealth, 1.99); // 1 + 2 * 88/178
 }

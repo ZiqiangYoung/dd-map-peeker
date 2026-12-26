@@ -1077,7 +1077,7 @@ mod tests {
     fn plans_skip_consumed_curios_but_keep_passed_ones() {
         let loc = GameLocalization::fallback_only();
         let quest = dd_hash_i32("test_unknown_quest_item");
-        let loot = dd_hash_i32("crate");
+        let loot = dd_hash_i32("ancestors_knapsack");
         // All tiles were walked over. Only tiles 0 and 1 were interacted with.
         let mut positions = BTreeMap::new();
         let mut events = BTreeMap::new();
