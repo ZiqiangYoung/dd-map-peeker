@@ -2712,6 +2712,59 @@
     el.inspectRoute.classList.remove("hidden");
   }
 
+  function encounterFormation(enc) {
+    if (Array.isArray(enc?.formation) && enc.formation.length) return enc.formation;
+
+    // Older snapshots only grouped enemies by name, without rank sizes.
+    const formation = [];
+    for (const group of enc?.enemies || []) {
+      for (let i = 0; i < (group.count ?? 1) && formation.length < 4; i++) {
+        const rank = formation.length + 1;
+        formation.push({ ...group, rank_start: rank, rank_end: rank, size: 1 });
+      }
+    }
+    return formation;
+  }
+
+  function renderFormationHtml(formation) {
+    const slots = [];
+    for (let rank = 1; rank <= 4; rank++) {
+      const enemy = formation.find((entry) => entry.rank_start === rank);
+      if (
+        !enemy ||
+        !Number.isInteger(enemy.size) ||
+        enemy.size < 1 ||
+        enemy.rank_end !== rank + enemy.size - 1 ||
+        enemy.rank_end > 4
+      ) {
+        slots.push(`
+          <span class="formation-slot formation-empty">
+            <span class="formation-rank">${rank}</span>
+            <span>空位</span>
+          </span>`);
+        continue;
+      }
+      const { size, rank_end: end } = enemy;
+      const badge = size === 1 ? rank : `${rank}-${end}`;
+      const spriteId = enemy.sprite_id || enemy.id;
+      const name = escapeHtml(enemy.name || spriteId);
+      slots.push(`
+        <span class="formation-slot" style="grid-column: span ${size}">
+          <span class="formation-rank">${badge}</span>
+          <img class="formation-sprite" src="/assets/monster/${encodeURIComponent(spriteId)}" alt="${name}" loading="lazy" />
+          <span class="formation-name" title="${name}">${name}</span>
+        </span>`);
+      rank = end;
+    }
+    return `<span class="formation-grid">${slots.join("")}</span>`;
+  }
+
+  function renderEnemyCount(formation) {
+    return formation.length
+      ? `<span class="encounter-count-pill">${formation.length} 敌</span>`
+      : "";
+  }
+
   function renderEncounterCardHtml(tile, area) {
     const isBoss = tile.content === "boss_battle";
     const enc = tile.encounter;
@@ -2721,23 +2774,11 @@
         ? "room_battle"
         : "marker_battle";
     const typeLabel = encounterTypeLabel(enc, area, isBoss);
-    const totalEnemies =
-      enc && Array.isArray(enc.monster_ids) && enc.monster_ids.length > 0
-        ? enc.monster_ids.length
-        : enc && Array.isArray(enc.enemies)
-          ? enc.enemies.reduce((sum, g) => sum + (g.count || 1), 0)
-          : 0;
+    const formation = encounterFormation(enc);
 
     let bodyHtml;
-    if (enc && Array.isArray(enc.enemies) && enc.enemies.length > 0) {
-      const chips = enc.enemies
-        .map((g) => {
-          const countHtml =
-            g.count > 1 ? `<span class="enemy-count">×${g.count}</span>` : "";
-          return `<span class="enemy-chip"><span class="enemy-name">${escapeHtml(g.name)}</span>${countHtml}</span>`;
-        })
-        .join("");
-      bodyHtml = `<div class="enemy-chip-row">${chips}</div>`;
+    if (formation.length) {
+      bodyHtml = renderFormationHtml(formation);
     } else {
       const noMash =
         state.envelope &&
@@ -2749,22 +2790,16 @@
       bodyHtml = `<div class="curio-tip">${escapeHtml(hint)}</div>`;
     }
 
-    const countPill =
-      totalEnemies > 0
-        ? `<span class="encounter-count-pill">${totalEnemies} 敌</span>`
-        : "";
-
     return `
       <div class="curio-card risk-danger encounter-card">
-        <div class="curio-supply-thumb hand-only"><img src="/assets/map/${iconName}" alt="" style="width:28px;height:28px" /></div>
-        <div class="curio-info">
-          <div class="curio-name-row">
-            <span class="curio-name">${isBoss ? "区域 Boss 战阵容" : "预计敌方阵容"}</span>
-            <span class="risk-badge danger">${escapeHtml(typeLabel)}</span>
-            ${countPill}
-          </div>
-          ${bodyHtml}
+        <div class="curio-name-row encounter-header">
+          <img src="/assets/map/${iconName}" alt="" />
+          <span class="curio-name">${isBoss ? "区域 Boss 战阵容" : "预计敌方阵容"}</span>
+          <span class="risk-badge danger">${escapeHtml(typeLabel)}</span>
+          ${renderEnemyCount(formation)}
+          ${formation.length ? '<span class="formation-direction">前排 1 → 4 后排</span>' : ""}
         </div>
+        ${bodyHtml}
       </div>
     `;
   }
@@ -2933,6 +2968,21 @@
                     ? "room_battle"
                     : "marker_battle"
                   : grp.icon;
+          const formation = grp.isBattleGroup || item.category === "boss"
+            ? encounterFormation(tile?.encounter)
+            : [];
+          if (formation.length) {
+            const location = formatBattleTargetSubtitle(area, tile, tileIdx);
+            return `
+              <button class="target-row encounter-target" type="button" data-area="${escapeHtml(item.area_id)}" data-tile="${tileIdx}">
+                <img class="target-row-icon" src="/assets/map/${icon}" alt="" />
+                <span class="target-row-title wrap-lineup">${escapeHtml(location)}</span>
+                ${renderEnemyCount(formation)}
+                <span class="target-row-arrow">定位 ›</span>
+                ${renderFormationHtml(formation)}
+              </button>
+            `;
+          }
           const cleanTitle = grp.isBattleGroup
             ? formatBattleTargetTitle(item, tile)
             : formatTargetTitle(item, area, tile);

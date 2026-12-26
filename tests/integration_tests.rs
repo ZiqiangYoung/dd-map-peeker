@@ -185,6 +185,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(html.find(nosleep).unwrap() < html.find("/static/app.js").unwrap());
     assert!(html.contains("id=\"btnKeepAwake\""));
     assert!(html.contains("id=\"planSupplies\""));
+    assert!(html.contains("/static/style.css"));
 
     let resp = app
         .clone()
@@ -202,9 +203,45 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let js = std::str::from_utf8(&body).unwrap();
     assert!(js.contains("planned_curio_action") && js.contains("plan-highlighted"));
+    for marker in [
+        "enc.formation",
+        "rank_start",
+        "rank_end",
+        "enemy.sprite_id",
+        "/assets/monster/${encodeURIComponent(spriteId)}",
+        "grid-column: span ${size}",
+        "formation-grid",
+        "formation-empty",
+        "encounter-target",
+    ] {
+        assert!(js.contains(marker), "missing formation markup: {marker}");
+    }
     for removed in ["curio.tip", "c.tip", "recommended_supply", "alt_supply"] {
         assert!(!js.contains(removed), "stale curio field: {removed}");
     }
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/static/style.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 128 * 1024)
+        .await
+        .unwrap();
+    let css = std::str::from_utf8(&body).unwrap();
+    assert!(css.split('}').any(|rule| {
+        rule.contains(".formation-grid {")
+            && rule.contains("grid-template-columns: repeat(4, minmax(0, 1fr))")
+    }));
+    assert!(css.contains(".formation-sprite") && css.contains(".formation-empty"));
+    assert!(css.contains(".encounter-card .formation-grid"));
+    assert!(css.contains(".encounter-target .formation-grid"));
 
     let resp = app
         .clone()
