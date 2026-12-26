@@ -342,7 +342,16 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     let plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(plan["mode"], "fastest_quest");
     assert_eq!(plan["mode_name"], "速通撤离");
-    assert_eq!(plan["waypoints"].as_array().unwrap().len(), 3);
+    let stops = plan["waypoints"].as_array().unwrap();
+    assert_eq!(stops.iter().filter(|wp| wp["kind"] == "quest").count(), 3);
+    assert_eq!(stops.len(), 5);
+    assert_eq!(stops[0]["area_id"], "rm_e");
+    assert_eq!(
+        stops[0]["planned_curio_action"],
+        serde_json::json!({"type": "supply", "supply_id": "skeleton_key"})
+    );
+    assert_eq!(stops[3]["area_id"], "cr_m");
+    assert_eq!(stops[3]["planned_curio_action"]["type"], "bare");
 
     let resp = app
         .clone()
@@ -493,7 +502,17 @@ fn planner_fastest_quest_gather_and_mid_corridor_backtrack() {
     let plan = compute_auto_plan(&snap, PlanMode::FastestQuest).expect("fastest quest plan");
     assert!(plan.feasible);
     assert!(!plan.completed);
-    assert_eq!(plan.waypoints.len(), 3);
+    assert_eq!(plan.curios_collected, 2);
+    assert_eq!(
+        plan.waypoints.iter().map(|wp| wp.kind).collect::<Vec<_>>(),
+        [
+            WaypointKind::Treasure,
+            WaypointKind::Quest,
+            WaypointKind::Quest,
+            WaypointKind::Curio,
+            WaypointKind::Quest,
+        ]
+    );
     assert_eq!(plan.expected_loot.heirloom, 19.0); // Keyed chest and crate
     assert_eq!(plan.expected_loot.wealth, 0.0);
     assert!(plan.total_steps > 0);
@@ -504,7 +523,8 @@ fn planner_fastest_quest_gather_and_mid_corridor_backtrack() {
     snap.in_area = "rm_f".into();
     snap.in_tile_index = Some(0);
     let plan_f = compute_auto_plan(&snap, PlanMode::FastestQuest).expect("fastest quest from rm_f");
-    assert_eq!(plan_f.waypoints.len(), 3);
+    assert_eq!(plan_f.waypoints.len(), 4);
+    assert_eq!(plan_f.curios_collected, 1);
     assert_eq!(
         plan_f.battles, 2,
         "backtracking out of cr_e avoids cr_e[2] and rm_e battles: {:?}",
@@ -538,11 +558,12 @@ fn planner_fastest_quest_explore_and_cleanse_and_boss() {
     let plan = compute_auto_plan(&snap, PlanMode::FastestQuest).expect("explore plan");
     assert!(plan.feasible);
     assert!(!plan.completed);
-    assert!(
-        plan.waypoints.len() >= 7 && plan.waypoints.len() <= 8,
-        "explore 90% of 10 rooms (2 visited) needs 7 rooms, got {}",
-        plan.waypoints.len()
-    );
+    let explored = plan
+        .waypoints
+        .iter()
+        .filter(|wp| wp.kind == WaypointKind::ExploreRoom)
+        .count();
+    assert!((7..=8).contains(&explored), "explored {explored} rooms");
     assert!(
         !plan.waypoints.iter().any(|w| w.area_id == "sec0"),
         "secret rooms do not count toward explore 90%"
@@ -551,7 +572,14 @@ fn planner_fastest_quest_explore_and_cleanse_and_boss() {
     // Cleanse: must visit all 6 rooms with battles (rm_c, rm_d, rm_e, rm_g, rm_h, rm_j)
     snap.quest_type = "cleanse".into();
     let cleanse_plan = compute_auto_plan(&snap, PlanMode::FastestQuest).expect("cleanse plan");
-    assert_eq!(cleanse_plan.waypoints.len(), 6);
+    assert_eq!(
+        cleanse_plan
+            .waypoints
+            .iter()
+            .filter(|wp| wp.kind == WaypointKind::CleanseBattle)
+            .count(),
+        6
+    );
     let fountain = cleanse_plan
         .waypoints
         .iter()
@@ -568,8 +596,10 @@ fn planner_fastest_quest_explore_and_cleanse_and_boss() {
     snap.quest_type = "kill_boss".into();
     snap.map.areas.get_mut("rm_g").unwrap().tiles[0].content = TileContent::BossBattle;
     let boss_plan = compute_auto_plan(&snap, PlanMode::FastestQuest).expect("boss plan");
-    assert_eq!(boss_plan.waypoints.len(), 1);
-    assert_eq!(boss_plan.waypoints[0].area_id, "rm_g");
+    let boss = boss_plan.waypoints.last().unwrap();
+    assert_eq!(boss.kind, WaypointKind::Boss);
+    assert_eq!(boss.area_id, "rm_g");
+    assert_eq!(boss.step_index, boss_plan.total_steps);
 }
 
 #[test]
@@ -1468,7 +1498,7 @@ fn safe_probabilistic_curios_are_routed_at_their_expected_yields() {
 
 #[test]
 fn planner_never_selects_a_catalog_interaction_with_negative_outcomes() {
-    // A required boss waypoint exposes the chosen action even in FastestQuest.
+    // Loot on the boss tile shares the required waypoint.
     let mut snap = bounty_corridor();
     snap.quest_type = "kill_boss".into();
     for def in CURIO_DEFS.iter().filter(|def| def.risk != CurioRisk::Quest) {
@@ -2024,6 +2054,59 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
         .find(|s| s.id == "holy_water")
         .unwrap();
     assert_eq!((hw.needed, hw.in_stock), (1, 1));
+}
+
+#[test]
+fn fastest_quest_shares_supplies_across_safe_pickups_without_changing_the_path() {
+    let mut snap = bounty_corridor();
+    snap.quest_type = "kill_boss".into();
+    snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::BossBattle;
+    snap.map.areas.get_mut("cr_a").unwrap().tiles[4].content = TileContent::Obstacle;
+    snap.supplies.clear();
+    set_supply_stock(&mut snap, "shovel", "铁铲", 1);
+    set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 1);
+    set_supply_stock(&mut snap, "antivenom", "解毒剂", 1);
+    let direct = compute_auto_plan(&snap, PlanMode::FastestQuest).unwrap();
+
+    // Upgrading either of the first two chests with the key would leave
+    // the strongbox unopened. The shovel is needed later for the obstacle.
+    put_curio(&mut snap, "cr_a", 1, "cc_treasure_chest");
+    put_curio(&mut snap, "cr_a", 2, "heirloom_chest");
+    put_curio(&mut snap, "cr_a", 3, "locked_strongbox");
+    let plan = compute_auto_plan(&snap, PlanMode::FastestQuest).unwrap();
+    assert_eq!(plan.total_steps, direct.total_steps);
+    assert_eq!(plan.battles, direct.battles);
+    assert_eq!(plan.curios_collected, 3);
+    assert_eq!(plan.waypoints.len(), 4);
+    assert_eq!(plan.waypoints[3].kind, WaypointKind::Boss);
+    assert_eq!(
+        plan.waypoints[0].planned_curio_action,
+        Some(PlannedCurioAction::Bare)
+    );
+    assert_eq!(
+        plan.waypoints[..3]
+            .iter()
+            .map(|wp| (wp.tile_index, wp.recommended_supply.as_deref()))
+            .collect::<Vec<_>>(),
+        [(1, None), (2, Some("antivenom")), (3, Some("skeleton_key"))]
+    );
+    assert_eq!(
+        plan.supplies_needed
+            .iter()
+            .map(|s| (s.id.as_str(), s.needed))
+            .collect::<Vec<_>>(),
+        [("skeleton_key", 1), ("shovel", 1), ("antivenom", 1)]
+    );
+
+    snap.supplies.remove("antivenom");
+    let scarce = compute_auto_plan(&snap, PlanMode::FastestQuest).unwrap();
+    assert_eq!(scarce.curios_collected, 2);
+    assert_eq!(scarce.waypoints[1].tile_index, 2);
+    assert_eq!(
+        scarce.waypoints[1].recommended_supply.as_deref(),
+        Some("skeleton_key")
+    );
+    assert!(!scarce.waypoints.iter().any(|wp| wp.tile_index == 3));
 }
 
 #[test]

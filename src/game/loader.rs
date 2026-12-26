@@ -1108,15 +1108,15 @@ mod tests {
         assert_eq!(snap.stats.quest_objectives.len(), 2);
         let route = compute_route_from_tile(&snap.map, "coAB", Some(0), "coAB", Some(4)).unwrap();
         assert_eq!(route.curios, 3);
-        for (mode, expected) in [
-            (PlanMode::FastestQuest, vec![2, 4]),
-            (PlanMode::SafeMaxProfit, vec![2, 3, 4]),
-            (PlanMode::BountyRaid, vec![2, 3, 4]),
+        for mode in [
+            PlanMode::FastestQuest,
+            PlanMode::SafeMaxProfit,
+            PlanMode::BountyRaid,
         ] {
             let plan = compute_auto_plan(&snap, mode).unwrap();
             assert!(plan.steps.iter().any(|step| step.tile_index == 1));
             let stops: Vec<_> = plan.waypoints.iter().map(|wp| wp.tile_index).collect();
-            assert_eq!(stops, expected, "{mode:?}");
+            assert_eq!(stops, [2, 3, 4], "{mode:?}");
         }
     }
 

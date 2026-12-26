@@ -1188,11 +1188,11 @@ impl CurioYieldProfile {
     }
 }
 
-// Derived ordering is also used for marginal gains on residual edges. Only
-// bounty quotas outrank loot. A key breaks ties between equal secret-room yields.
+// Derived ordering also ranks marginal gains on residual edges. Coverage
+// counts safe stops for FastestQuest or required loot units for BountyRaid.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct RewardScore {
-    bounty_gated: i64,
+    coverage: i64,
     loot: LootUnits,
     secret_key: i64,
     tie_break: i64,
@@ -1210,7 +1210,7 @@ impl CurioOutcome {
 
 impl RewardScore {
     const ZERO: Self = Self {
-        bounty_gated: 0,
+        coverage: 0,
         loot: LootUnits::ZERO,
         secret_key: 0,
         tie_break: 0,
@@ -1225,7 +1225,7 @@ impl RewardScore {
 
     fn add(self, rhs: Self) -> Self {
         Self {
-            bounty_gated: self.bounty_gated + rhs.bounty_gated,
+            coverage: self.coverage + rhs.coverage,
             loot: self.loot.add(rhs.loot),
             secret_key: self.secret_key + rhs.secret_key,
             tie_break: self.tie_break + rhs.tie_break,
@@ -1234,7 +1234,7 @@ impl RewardScore {
 
     fn neg(self) -> Self {
         Self {
-            bounty_gated: -self.bounty_gated,
+            coverage: -self.coverage,
             loot: self.loot.neg(),
             secret_key: -self.secret_key,
             tie_break: -self.tie_break,
@@ -1245,7 +1245,7 @@ impl RewardScore {
 struct SupplyDpItem {
     node: usize,
     prof: CurioYieldProfile,
-    gated_flag: bool,
+    coverage_weight: i64,
 }
 
 #[derive(Clone)]
@@ -1260,7 +1260,6 @@ struct ResidualEdge {
 /// Maximum-gain matching over the item-to-supply network. Compare each
 /// interaction against the bare outcome, including any loot it would forfeit.
 fn solve_supply_allocation_dp(
-    graph: &TileGraph,
     items: &[SupplyDpItem],
     available_supplies: &HashMap<String, i32>,
 ) -> Vec<Option<&'static str>> {
@@ -1319,14 +1318,7 @@ fn solve_supply_allocation_dp(
     for (i, item) in items.iter().enumerate() {
         add_edge(&mut adj, src, item_base + i, 1, RewardScore::ZERO, None);
 
-        let node = &graph.nodes[item.node];
         let base = item.prof.bare;
-        let base_gated = if item.gated_flag && base.is_actionable() {
-            bounty_loot_units(node) as i64
-        } else {
-            0
-        };
-
         let mut added_sup: Option<&'static str> = None;
         for (is_rec, opt) in [(true, item.prof.rec), (false, item.prof.alt)] {
             let Some((sup_id, out)) = opt else {
@@ -1337,13 +1329,10 @@ fn solve_supply_allocation_dp(
             }
             added_sup = Some(sup_id);
 
-            let opt_gated = if item.gated_flag && out.is_actionable() {
-                bounty_loot_units(node) as i64
-            } else {
-                0
-            };
+            // An upgrade to a safe bare interaction adds loot but no new stop.
+            let extra_stop = i64::from(out.is_actionable()) - i64::from(base.is_actionable());
             let delta = RewardScore {
-                bounty_gated: opt_gated - base_gated,
+                coverage: item.coverage_weight * extra_stop,
                 tie_break: ((k - i) * 2 + usize::from(is_rec)) as i64,
                 ..out.score().add(base.score().neg())
             };
@@ -1522,16 +1511,20 @@ fn allocate_path_interactions(
     for &nid in &unique_visited {
         let prof = graph.nodes[nid].profile;
         if prof.has_any_action() {
-            let gated_flag = gated_loot.is_some_and(|g| g.get(nid).copied().unwrap_or(0) > 0);
+            let coverage_weight = match mode {
+                PlanMode::FastestQuest => 1,
+                PlanMode::SafeMaxProfit => 0,
+                PlanMode::BountyRaid => gated_loot.map_or(0, |loot| loot[nid] as i64),
+            };
             dp_items.push(SupplyDpItem {
                 node: nid,
                 prof,
-                gated_flag,
+                coverage_weight,
             });
         }
     }
 
-    let assigned_supplies = solve_supply_allocation_dp(graph, &dp_items, &remaining_supplies);
+    let assigned_supplies = solve_supply_allocation_dp(&dp_items, &remaining_supplies);
 
     let mut chosen_by_node: HashMap<usize, (CurioOutcome, Option<&'static str>)> = HashMap::new();
     let mut expected_units = LootUnits::ZERO;
@@ -1571,9 +1564,7 @@ fn allocate_path_interactions(
                 qt.detail = format!("{} · {}", qt.detail, loot_note);
             }
             waypoint_specs.push(qt);
-        } else if mode != PlanMode::FastestQuest
-            && let Some(&(out, chosen_supply)) = chosen_by_node.get(&nid)
-        {
+        } else if let Some(&(out, chosen_supply)) = chosen_by_node.get(&nid) {
             waypoint_specs.push(TargetSpec::loot(nid, node, out, chosen_supply, loc));
         }
     }
@@ -2231,7 +2222,7 @@ fn collect_profit_candidates(
                 SupplyDpItem {
                     node: idx,
                     prof: profile,
-                    gated_flag: false,
+                    coverage_weight: 0,
                 },
             ));
         }
@@ -2245,7 +2236,7 @@ fn collect_profit_candidates(
         .map(|(k, v)| (k.clone(), v.amount))
         .collect();
 
-    let assigned = solve_supply_allocation_dp(graph, &dp_items, &available_supplies);
+    let assigned = solve_supply_allocation_dp(&dp_items, &available_supplies);
     let allow_spatial_alternatives = dp_items.len() <= 14;
 
     let mut candidates = Vec::new();
@@ -2526,11 +2517,11 @@ fn subset_routing_weights(
                 items.push(SupplyDpItem {
                     node,
                     prof: graph.nodes[node].profile,
-                    gated_flag: false,
+                    coverage_weight: 0,
                 });
             }
         }
-        let assigned = solve_supply_allocation_dp(graph, &items, &stock);
+        let assigned = solve_supply_allocation_dp(&items, &stock);
         weights[mask] = items
             .iter()
             .zip(assigned)
