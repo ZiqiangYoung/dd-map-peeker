@@ -42,6 +42,21 @@ impl Fixture {
         .unwrap();
     }
 
+    fn skel(&self, bytes: &[u8]) {
+        fs::write(
+            self.anim.join(format!("{}.sprite.combat.skel", self.base)),
+            bytes,
+        )
+        .unwrap();
+    }
+
+    fn single(&self, x: usize, y: usize, w: usize, h: usize, rotated: bool) {
+        self.atlas("combat", &block("body", x, y, w, h, rotated));
+        let mut skel = skeleton(&["body"]);
+        region(&mut skel, 0, "body", 0., w as f32, h as f32);
+        self.skel(&skel);
+    }
+
     fn page(&self, width: u32, pixels: &[[u8; 4]]) {
         let file = fs::File::create(self.anim.join("page.png")).unwrap();
         let mut encoder = png::Encoder::new(file, width, pixels.len() as u32 / width);
@@ -92,6 +107,48 @@ impl Page {
     }
 }
 
+// Build tiny 2.1 exports in memory. No installed game or extracted art needed.
+fn string(out: &mut Vec<u8>, value: &str) {
+    assert!(value.len() < 127);
+    out.push(value.len() as u8 + 1);
+    out.extend(value.as_bytes());
+}
+
+fn floats(out: &mut Vec<u8>, values: &[f32]) {
+    out.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+}
+
+fn skeleton(keys: &[&str]) -> Vec<u8> {
+    let mut out = vec![0]; // null hash
+    string(&mut out, "2.1.27");
+    floats(&mut out, &[0.; 2]);
+    out.extend([0, 2]); // no editor data, two bones
+    for (name, parent, x) in [("root", 0, 0.), ("child", 1, 4.)] {
+        string(&mut out, name);
+        out.push(parent);
+        floats(&mut out, &[x, 0., 1., 1., 0., 1.]);
+        out.extend([0, 0, 1, 1]);
+    }
+    out.extend([0, keys.len() as u8]); // no IK, slot count
+    for key in keys {
+        string(&mut out, key);
+        out.push(0);
+        out.extend([255; 4]);
+        string(&mut out, key);
+        out.push(0);
+    }
+    out.push(keys.len() as u8); // default skin
+    out
+}
+
+fn region(out: &mut Vec<u8>, index: u8, key: &str, x: f32, w: f32, h: f32) {
+    out.extend([index, 1]);
+    string(out, key);
+    out.extend([0, 0, 0]); // implicit name, region, implicit path
+    floats(out, &[x, 0., 1., 1., 0., w, h]);
+    out.extend([255; 4]);
+}
+
 #[test]
 fn crops_offset_region_and_faces_left_with_or_without_spine_rotation() {
     for (rotated, expected) in [
@@ -105,7 +162,7 @@ fn crops_offset_region_and_faces_left_with_or_without_spine_rotation() {
             page[(1 + i / stride) * 6 + 2 + i % stride] = color(i as u8 + 1);
         }
         f.page(6, &page);
-        f.atlas("defend", &block("defend", 2, 1, 3, 2, rotated));
+        f.single(2, 1, 3, 2, rotated);
         let sprite = f.sprite();
         assert_eq!((sprite.width, sprite.height), (7, 6));
         for y in 0..6 {
@@ -122,108 +179,179 @@ fn crops_offset_region_and_faces_left_with_or_without_spine_rotation() {
 }
 
 #[test]
-fn chooses_first_unified_attack_then_prefers_exact_action_name() {
-    let f = Fixture::new("monsters", "ghoul");
-    f.page(3, &[color(1), color(2), color(3)]);
-    f.atlas("defend", &block("defend", 0, 0, 1, 1, false));
-    f.atlas("attack_smash", &block("attack_smash", 1, 0, 1, 1, false));
+fn combat_uses_slot_order_and_premultiplied_alpha_without_ground_shadow() {
+    let f = Fixture::new(MONSTER_DIRS[1], "esquire");
+    f.page(3, &[[0, 0, 200, 255], [100, 0, 0, 128], color(99)]);
+    f.atlas("attack_feed", &block("attack_feed", 2, 0, 1, 1, false));
     f.atlas(
-        "attack_claw",
-        &(block("attack_other", 1, 0, 1, 1, false) + &block("attack_claw", 2, 0, 1, 1, false)),
-    );
-    f.atlas(
-        "attack_bite",
-        &(block("body", 0, 0, 1, 1, false) + &block("attack_bite_fx", 1, 0, 1, 1, false)),
-    );
-    assert_eq!(f.sprite().pixel(2, 2), color(3));
-}
-
-#[test]
-fn multipart_attack_uses_defend_without_shadow_or_effects() {
-    let f = Fixture::new("monsters", "collector_battle");
-    f.page(3, &[color(1), color(2), color(3)]);
-    f.atlas(
-        "attack_melee",
+        "combat",
         &(block("body", 0, 0, 1, 1, false)
-            + &block("eye_glow", 0, 0, 1, 1, false)
-            + &block("attack_shadow", 0, 0, 1, 1, false)),
+            + &block("arm", 1, 0, 1, 1, false)
+            + &block("shadow", 2, 0, 1, 1, false)),
     );
-    f.atlas(
-        "defend",
-        &(block("shadow", 0, 0, 2, 1, false) + &block("defend", 2, 0, 1, 1, false)),
-    );
-    assert_eq!(f.sprite().pixel(2, 2), color(3));
-}
-
-#[test]
-fn selects_largest_non_shadow_defend_region() {
-    let f = Fixture::new(MONSTER_DIRS[1], "pyre_empty");
-    f.page(
-        6,
-        &[color(1), color(2), color(2), color(3), color(3), color(3)],
-    );
-    f.atlas(
-        "defend",
-        &(block("spark", 0, 0, 1, 1, false)
-            + &block("pyre", 1, 0, 2, 1, false)
-            + &block("shadow", 3, 0, 3, 1, false)),
-    );
+    let mut bytes = skeleton(&["shadow", "body", "arm"]);
+    region(&mut bytes, 2, "arm", 1., 1., 1.);
+    region(&mut bytes, 1, "body", 0., 3., 1.);
+    region(&mut bytes, 0, "shadow", 0., 100., 100.);
+    f.skel(&bytes);
     let sprite = f.sprite();
-    assert_eq!((sprite.width, sprite.height), (6, 5));
+    assert_eq!((sprite.width, sprite.height), (7, 5));
+    assert_eq!(sprite.pixel(2, 2), [100, 0, 100, 255]);
+    assert_eq!(sprite.pixel(3, 2), [0, 0, 200, 255]);
+}
+
+#[test]
+fn first_human_frame_hides_other_form_and_rotates_body() {
+    let f = Fixture::new(MONSTER_DIRS[1], "courtesan");
+    f.page(3, &[color(1), color(2), color(3)]);
+    f.atlas(
+        "combat",
+        &(block("body", 0, 0, 2, 1, false) + &block("beast", 2, 0, 1, 1, false)),
+    );
+    let mut bytes = skeleton(&["body", "beast"]);
+    region(&mut bytes, 0, "body", 0., 2., 1.);
+    region(&mut bytes, 1, "beast", 0., 9., 9.);
+    bytes.extend([0, 0, 2]); // skins, events, clips
+    for (name, hidden) in [("combat_beast", 0), ("combat_human", 1)] {
+        string(&mut bytes, name);
+        bytes.extend([1, hidden, 1, 4, 1]); // slot color
+        floats(&mut bytes, &[0.]);
+        bytes.extend([255, 255, 255, 0]);
+        bytes.extend([1, 0, 1, 1, 2]); // root rotation, two keys
+        floats(&mut bytes, &[0., 90.]);
+        bytes.push(0); // linear
+        floats(&mut bytes, &[1., 0.]);
+        bytes.extend([0; 4]); // IK, FFD, draw order, events
+    }
+    f.skel(&bytes);
+    let sprite = f.sprite();
+    assert_eq!((sprite.width, sprite.height), (5, 6));
     assert_eq!(sprite.pixel(2, 2), color(2));
+    assert_eq!(sprite.pixel(2, 3), color(1));
 }
 
 #[test]
-fn alternate_attack_and_defend_names_respect_pose_priority() {
-    for (action, names, expected) in [
-        (
-            "attack_feed",
-            &["attack_feed_fx", "attack_feed_body"][..],
-            "attack_feed_body",
-        ),
-        ("defend", &["defend_human", "defend"], "defend"),
-        ("defend", &["defend_beast", "defend_human"], "defend_human"),
-        (
-            "defend",
-            &["defend_submerged", "defend_land"],
-            "defend_land",
-        ),
-        ("defend", &["spark", "defend_beast"], "defend_beast"),
-    ] {
-        let atlas = format!(
-            "page.png\n{}{}",
-            block(names[0], 0, 0, 2, 2, false),
-            block(names[1], 0, 0, 1, 1, false)
-        );
-        assert_eq!(select_region(&atlas, action).unwrap().name, expected);
-    }
-}
-
-#[test]
-fn trims_then_downscales_with_transparent_margin_and_alpha_weighted_color() {
-    let f = Fixture::new(MONSTER_DIRS[2], "snake_big_adder");
-    let mut pixels = vec![[0; 4]; 450 * 120];
-    for y in 5..113 {
-        for x in 8..440 {
-            pixels[y * 450 + x] = if x % 2 == 0 { color(20) } else { color(40) };
+fn mesh_vertices_use_bone_weights_and_frame_zero_deformation() {
+    let atlas = regions("page.png\nbody\nxy: 0,0\nsize: 1,1");
+    for kind in [2, 3] {
+        let mut bytes = skeleton(&["body"]);
+        bytes.extend([0, 1]);
+        string(&mut bytes, "body");
+        bytes.extend([0, kind, 0, 6]);
+        floats(&mut bytes, &[0., 0., 1., 0., 0., 1.]);
+        bytes.extend([3, 0, 0, 0, 1, 0, 2]);
+        bytes.push(if kind == 2 { 6 } else { 27 });
+        for [x, y] in [[0., 1.], [1., 1.], [0., 0.]] {
+            if kind == 2 {
+                floats(&mut bytes, &[x, y]);
+            } else {
+                floats(&mut bytes, &[2., 0., x, y, 0.25, 1., x, y, 0.75]);
+            }
         }
+        bytes.extend([255; 4]);
+        bytes.extend([3, 0, 0, 1]); // hull, skins, events, clips
+        string(&mut bytes, "combat");
+        bytes.extend([0, 0, 0, 1, 0, 1, 0, 1]);
+        string(&mut bytes, "body");
+        bytes.push(1);
+        floats(&mut bytes, &[0.]);
+        bytes.extend([1, 1]); // first influence, Y only
+        floats(&mut bytes, &[4.]);
+        bytes.extend([0, 0]);
+        let parts = spine::parse(&bytes, &atlas).unwrap();
+        let expected = if kind == 2 {
+            [[0., 5.], [1., 1.], [0., 0.]]
+        } else {
+            [[3., 2.], [4., 1.], [3., 0.]]
+        };
+        assert_eq!(parts[0].positions, expected);
+        assert_eq!(parts[0].triangles, [[0, 1, 2]]);
+
+        let page = Page {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+        };
+        let mut parts = parts;
+        parts[0].triangles[0][2] = u16::MAX;
+        assert!(raster::render(&page, &parts).is_none());
     }
-    pixels[5 * 450 + 8] = [0, 255, 0, 0];
-    f.page(450, &pixels);
-    f.atlas("defend", &block("defend", 0, 0, 450, 120, false));
+}
+
+#[test]
+fn ik_rotates_a_chain_and_updates_its_attachments() {
+    use pose::{Bone, Ik};
+    let bone = |parent, position| Bone {
+        parent,
+        position,
+        scale: [1.; 2],
+        rotation: 0.,
+        length: 1.,
+        flip: [false; 2],
+        inherit_scale: true,
+        inherit_rotation: true,
+    };
+    for (second, target) in [(None, [0., 1.]), (Some(1), [1., 1.])] {
+        let mut bones = [
+            bone(0, [0., 0.]),
+            bone(1, [1., 0.]),
+            bone(2, [1., 0.]),
+            bone(0, target),
+        ];
+        let ik = Ik {
+            first: 0,
+            second,
+            target: 3,
+            mix: 1.,
+            bend: -1.,
+        };
+        let world = pose::solve(&mut bones, &[ik]).unwrap();
+        let tip = world[if second.is_some() { 2 } else { 1 }].transform([0., 0.]);
+        assert!((tip[0] - target[0]).hypot(tip[1] - target[1]) < 0.0001);
+    }
+}
+
+#[test]
+fn trims_and_downscales_with_transparent_margin() {
+    let f = Fixture::new(MONSTER_DIRS[2], "snake_big_adder");
+    let mut pixels = vec![[0; 4]; 432 * 120];
+    pixels[6 * 432..114 * 432].fill(color(30));
+    f.page(432, &pixels);
+    f.single(0, 0, 432, 120, false);
     let sprite = f.sprite();
     assert_eq!((sprite.width, sprite.height), (220, 58));
-    assert_eq!(sprite.pixel(217, 2), [33, 10, 30, 191]);
+    assert_eq!(sprite.pixel(217, 2), color(30));
     assert_eq!(sprite.pixel(2, 55), color(30));
     assert_eq!(sprite.pixel(1, 55), [0; 4]);
     assert_eq!(sprite.pixel(2, 56), [0; 4]);
 }
 
 #[test]
+fn malformed_skeletons_and_attack_only_fall_back_without_caching() {
+    let f = Fixture::new("monsters", "ghoul");
+    f.page(1, &[color(1)]);
+    f.atlas("attack_bite", &block("attack_bite", 0, 0, 1, 1, false));
+    assert!(!f.resolver.monster_sprite("ghoul").unwrap().is_original);
+    f.atlas("combat", &block("body", 0, 0, 1, 1, false));
+    let mut bytes = skeleton(&["body"]);
+    region(&mut bytes, 0, "body", 0., 1., 1.);
+    let atlas = regions("page.png\nbody\nxy: 0,0\nsize: 1,1");
+    for end in 0..bytes.len() {
+        assert!(spine::parse(&bytes[..end], &atlas).is_none());
+    }
+    bytes[2] = b'4';
+    f.skel(&bytes);
+    assert!(!f.resolver.monster_sprite("ghoul").unwrap().is_original);
+    f.skel(&[255; 10]);
+    assert!(!f.resolver.monster_sprite("ghoul").unwrap().is_original);
+    assert!(f.resolver.monster_cache.read().unwrap().is_empty());
+}
+
+#[test]
 fn canonical_cache_is_shared_by_clones_after_source_disappears() {
     let f = Fixture::new(MONSTER_DIRS[3], "thing");
     f.page(1, &[color(77)]);
-    f.atlas("defend", &block("defend", 0, 0, 1, 1, false));
+    f.single(0, 0, 1, 1, false);
     let other = f.resolver.clone();
     let asset = f.resolver.monster_sprite("thing_C").unwrap();
     assert!(asset.is_original);
@@ -252,23 +380,22 @@ fn rejects_traversal_before_falling_back_without_an_install() {
 #[test]
 fn broken_pages_and_empty_or_out_of_bounds_regions_fall_back_safely() {
     let f = Fixture::new("monsters", "ghoul");
-    f.atlas("defend", &block("defend", 0, 0, 1, 1, false));
+    f.single(0, 0, 1, 1, false);
     fs::write(f.anim.join("page.png"), b"broken").unwrap();
     assert!(!f.resolver.monster_sprite("ghoul").unwrap().is_original);
     f.page(1, &[[0; 4]]);
     assert!(!f.resolver.monster_sprite("ghoul").unwrap().is_original);
     f.page(1, &[color(7)]);
-    f.atlas("defend", &block("defend", usize::MAX, 0, 1, 1, true));
+    f.single(usize::MAX, 0, 1, 1, true);
     assert!(!f.resolver.monster_sprite("ghoul").unwrap().is_original);
-    let atlas = format!("../page.png\n{}", block("defend", 0, 0, 1, 1, false));
-    assert!(select_region(&atlas, "defend").is_none());
+    let atlas = format!("../page.png\n{}", block("body", 0, 0, 1, 1, false));
+    assert!(regions(&atlas).is_empty());
 }
 
 #[test]
 fn expands_rgb_grayscale_and_palette_transparency_to_rgba() {
     use png::ColorType::*;
     let f = Fixture::new("monsters", "ghoul");
-    f.atlas("defend", &block("defend", 0, 0, 1, 1, false));
     for (color_type, input, expected) in [
         (Rgb, &[1, 2, 3][..], [1, 2, 3, 255]),
         (Grayscale, &[4], [4, 4, 4, 255]),
@@ -287,7 +414,9 @@ fn expands_rgb_grayscale_and_palette_transparency_to_rgba() {
             .unwrap()
             .write_image_data(input)
             .unwrap();
-        assert_eq!(f.sprite().pixel(2, 2), expected);
-        f.resolver.monster_cache.write().unwrap().clear();
+        assert_eq!(
+            decode_page(&f.anim.join("page.png")).unwrap().pixel(0, 0),
+            expected
+        );
     }
 }

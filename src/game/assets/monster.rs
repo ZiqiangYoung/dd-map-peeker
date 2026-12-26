@@ -1,7 +1,10 @@
-//! Static combat poses from the game's Spine texture atlases.
-use std::cmp::Reverse;
+//! Render standing combat poses on demand from the local game installation.
+mod pose;
+mod raster;
+mod spine;
+
 use std::fs;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use super::{AssetResolver, ResolvedAsset, is_safe_ident};
@@ -60,31 +63,25 @@ impl AssetResolver {
 }
 
 fn extract_pose(anim: &Path, base: &str) -> Option<Vec<u8>> {
-    let prefix = format!("{base}.sprite.");
-    let mut attacks: Vec<_> = fs::read_dir(anim)
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let file = entry.file_name();
-            let action = file
-                .to_str()?
-                .strip_prefix(&prefix)?
-                .strip_suffix(".atlas")?;
-            action.starts_with("attack").then(|| action.to_owned())
-        })
-        .collect();
-    attacks.sort_unstable();
-
-    attacks
-        .iter()
-        .map(String::as_str)
-        .chain(["defend"])
-        .find_map(|action| {
-            let atlas = fs::read_to_string(anim.join(format!("{prefix}{action}.atlas"))).ok()?;
-            let region = select_region(&atlas, action)?;
-            let page = decode_page(&anim.join(region.page))?;
-            render(&page, &region)
-        })
+    let prefix = format!("{base}.sprite.combat");
+    let read = |ext: &str, limit: u64| {
+        let file = fs::File::open(anim.join(format!("{prefix}.{ext}"))).ok()?;
+        let mut data = Vec::new();
+        file.take(limit + 1).read_to_end(&mut data).ok()?;
+        (data.len() <= limit as usize).then_some(data)
+    };
+    let atlas = String::from_utf8(read("atlas", 256 * 1024)?).ok()?;
+    let regions = regions(&atlas);
+    let skeleton = read("skel", 4 * 1024 * 1024)?;
+    let parts = spine::parse(&skeleton, &regions)?;
+    // DD packs each combat skin onto one page.
+    let name = parts.first()?.region.page;
+    if parts.iter().any(|p| p.region.page != name) {
+        return None;
+    }
+    let page = decode_page(&anim.join(name))?;
+    let sprite = raster::render(&page, &parts)?;
+    encode(&sprite)
 }
 
 struct Region<'a> {
@@ -144,34 +141,6 @@ fn regions(atlas: &str) -> Vec<Region<'_>> {
     regions
 }
 
-fn select_region<'a>(atlas: &'a str, action: &str) -> Option<Region<'a>> {
-    let regions = regions(atlas).into_iter();
-    if action == "defend" {
-        return regions
-            .filter(|r| r.name != "shadow")
-            .min_by_key(|r| match r.name {
-                "defend" => (0, Reverse(0)),
-                "defend_human" | "defend_land" => (1, Reverse(0)),
-                name if name.starts_with("defend") => (2, Reverse(0)),
-                // Unnamed poses such as pyre_empty use the largest remaining region.
-                _ => (3, Reverse(r.size.0.saturating_mul(r.size.1))),
-            });
-    }
-
-    // A multipart attack with no standalone pose must fall through to the next atlas.
-    regions
-        .filter(|r| r.name == action || r.name.starts_with("attack_"))
-        .filter(|r| {
-            !r.name.split('_').any(|part| {
-                matches!(
-                    part.trim_end_matches(|c: char| c.is_ascii_digit()),
-                    "shadow" | "fx" | "vfx" | "effect" | "effects" | "wing" | "wings"
-                )
-            })
-        })
-        .min_by_key(|r| r.name != action)
-}
-
 struct Page {
     width: usize,
     height: usize,
@@ -210,88 +179,13 @@ fn decode_page(path: &Path) -> Option<Page> {
 const MARGIN: usize = 2;
 const MAX_BODY: usize = 220 - 2 * MARGIN;
 
-fn render(page: &Page, region: &Region<'_>) -> Option<Vec<u8>> {
-    let (x, y) = region.xy;
-    let (w, h) = region.size;
-    let (sw, sh) = if region.rotated { (h, w) } else { (w, h) };
-    if x.checked_add(sw)? > page.width || y.checked_add(sh)? > page.height {
-        return None;
-    }
-
-    // Find the visible rectangle within the selected body only, in packed coordinates.
-    let pixels = page.rgba.as_chunks::<4>().0;
-    let (mut left, mut top, mut right, mut bottom) = (x + sw, y + sh, x, y);
-    for sy in y..y + sh {
-        for sx in x..x + sw {
-            if pixels[sy * page.width + sx][3] != 0 {
-                left = left.min(sx);
-                top = top.min(sy);
-                right = right.max(sx + 1);
-                bottom = bottom.max(sy + 1);
-            }
-        }
-    }
-    if right <= left {
-        return None;
-    }
-
-    // Resize in packed coordinates so we never need a second full-size bitmap.
-    let (bw, bh) = (right - left, bottom - top);
-    let scale = (MAX_BODY as f64 / bw.max(bh) as f64).min(1.0);
-    let scaled = |n| ((n as f64 * scale).round() as usize).max(1);
-    let (sw, sh) = (scaled(bw), scaled(bh));
-    let (w, h) = if region.rotated { (sh, sw) } else { (sw, sh) };
-    let (width, height) = (w + 2 * MARGIN, h + 2 * MARGIN);
-    let mut out = vec![[0u8; 4]; width * height];
-    let x_edge = |i: usize| left as f64 + (i * bw) as f64 / sw as f64;
-    let y_edge = |i: usize| top as f64 + (i * bh) as f64 / sh as f64;
-    for sy in 0..sh {
-        for sx in 0..sw {
-            // Spine stores rotated regions counterclockwise. Undo that, then face left.
-            let (dx, dy) = if region.rotated {
-                (sh - 1 - sy, sx)
-            } else {
-                (sx, sy)
-            };
-            let dx = w - 1 - dx;
-            out[(dy + MARGIN) * width + dx + MARGIN] =
-                page.average(x_edge(sx), y_edge(sy), x_edge(sx + 1), y_edge(sy + 1));
-        }
-    }
-
+fn encode(sprite: &Page) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+    let mut encoder = png::Encoder::new(&mut bytes, sprite.width as u32, sprite.height as u32);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(out.as_flattened()).ok()?;
+    writer.write_image_data(&sprite.rgba).ok()?;
     writer.finish().ok()?;
     Some(bytes)
-}
-
-impl Page {
-    /// Area filter in premultiplied alpha so transparent texels cannot tint the edges.
-    fn average(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> [u8; 4] {
-        let pixels = self.rgba.as_chunks::<4>().0;
-        let mut rgb = [0.0; 3];
-        let mut alpha = 0.0;
-        for y in y0 as usize..y1.ceil() as usize {
-            let dy = y1.min((y + 1) as f64) - y0.max(y as f64);
-            for x in x0 as usize..x1.ceil() as usize {
-                let pixel = pixels[y * self.width + x];
-                let dx = x1.min((x + 1) as f64) - x0.max(x as f64);
-                let weight = pixel[3] as f64 * dx * dy;
-                alpha += weight;
-                for c in 0..3 {
-                    rgb[c] += pixel[c] as f64 * weight;
-                }
-            }
-        }
-        if alpha == 0.0 {
-            return [0; 4];
-        }
-        let [r, g, b] = rgb.map(|v| (v / alpha).round() as u8);
-        let a = (alpha / ((x1 - x0) * (y1 - y0))).round() as u8;
-        [r, g, b, a]
-    }
 }
