@@ -48,13 +48,6 @@
     "trinket_chest",
   ]);
 
-  const RISK_LABELS = {
-    safe: "安全",
-    caution: "谨慎",
-    danger: "极危",
-    quest: "★ 任务",
-  };
-
   const KNOWLEDGE_LABELS = {
     hidden: "隐藏",
     unexplored: "透视揭示",
@@ -134,6 +127,7 @@
     // Optimal auto-planning route
     autoPlanMode: null, // "fastest_quest" | "safe_max_profit" | "bounty_raid" | null
     autoPlan: null,
+    autoPlanVersion: null,
     planExpanded: false,
     planMinimized: false,
     planMenuOpen: false,
@@ -1619,12 +1613,14 @@
         const res = await fetch(
           `/api/route?to=${encodeURIComponent(areaId)}${tileParam}`
         );
+        if (!res.ok) return;
+        const route = await res.json();
         if (
-          res.ok &&
+          state.snapshot === snap &&
           state.selectedAreaId === areaId &&
           state.selectedTileIndex === clampedIdx
         ) {
-          state.activeRoute = await res.json();
+          state.activeRoute = route;
           renderInspectRoute();
           syncFloatingControlsAndInsets();
           wakeRenderer();
@@ -1651,7 +1647,7 @@
     fastest_quest: {
       icon: "⚡",
       name: "速通撤离",
-      tagline: "绕开无谓缠斗直取任务点，达成目标即刻回城",
+      tagline: "直奔任务目标，沿途只搜刮必出战利品的奇物，只计祖产和金币宝石",
       forwardStroke: "rgba(248, 206, 86, 0.96)",
       backtrackStroke: "rgba(255, 162, 74, 0.95)",
       turnFill: "rgba(56, 30, 10, 0.96)",
@@ -1662,7 +1658,7 @@
     safe_max_profit: {
       icon: "🛡",
       name: "潜行搜刮",
-      tagline: "不增加战斗，优先搜刮祖产，兼顾路程与沿途风险",
+      tagline: "不增加战斗，只搜刮必出战利品的奇物，优先祖产，其次金币宝石",
       forwardStroke: "rgba(86, 224, 170, 0.96)",
       backtrackStroke: "rgba(116, 208, 255, 0.95)",
       turnFill: "rgba(18, 46, 58, 0.96)",
@@ -1673,7 +1669,7 @@
     bounty_raid: {
       icon: "⚔",
       name: "赏金攻坚",
-      tagline: "祖产优先，每多打 1 场至少多拿 1 个房间宝物或 2 个走廊宝物",
+      tagline: "只搜刮必出战利品的奇物，祖产优先于金币宝石，每多打 1 场至少多拿 1 处房间或 2 处走廊战利品",
       forwardStroke: "rgba(255, 120, 74, 0.97)",
       backtrackStroke: "rgba(244, 170, 255, 0.95)",
       turnFill: "rgba(54, 20, 38, 0.96)",
@@ -1749,17 +1745,23 @@
     syncPlanModeButtons();
 
     const seq = ++state.planFetchSeq;
+    const { selectedAreaId, selectedTileIndex } = state;
     try {
       const res = await fetch(`/api/plan?mode=${encodeURIComponent(mode)}`, {
         cache: "no-store",
       });
-      if (!res.ok || seq !== state.planFetchSeq || state.autoPlanMode !== mode) {
-        return;
-      }
+      if (!res.ok) return;
       const plan = await res.json();
+      if (seq !== state.planFetchSeq || state.autoPlanMode !== mode) return;
       state.autoPlan = plan;
+      state.autoPlanVersion = state.envelope.version;
 
-      if (shouldFrame) {
+      // Keep a tile opened while the plan request was in flight.
+      const frame =
+        shouldFrame &&
+        state.selectedAreaId === selectedAreaId &&
+        state.selectedTileIndex === selectedTileIndex;
+      if (frame) {
         state.selectedAreaId = null;
         state.activeRoute = null;
         state.planMinimized = false;
@@ -1767,11 +1769,13 @@
           plan.waypoints && plan.waypoints.length > 0 && window.innerWidth >= 920;
       }
 
-      renderAutoPlanCard();
-      syncBottomSheetVisibility();
+      if (state.selectedAreaId) renderInspectCard();
+      renderAutoPlanCard(); // Syncs sheet visibility and floating controls after layout.
 
-      if (shouldFrame) {
-        requestAnimationFrame(() => frameAutoPlan(plan));
+      if (frame) {
+        requestAnimationFrame(() => {
+          if (state.autoPlan === plan && !state.selectedAreaId) frameAutoPlan(plan);
+        });
       } else {
         wakeRenderer();
       }
@@ -1781,12 +1785,15 @@
   }
 
   function clearAutoPlan() {
+    state.planFetchSeq++;
     state.autoPlanMode = null;
     state.autoPlan = null;
+    state.autoPlanVersion = null;
     state.planExpanded = false;
     state.planMinimized = false;
     state.planMenuOpen = false;
     syncPlanModeButtons();
+    if (state.selectedAreaId) renderInspectCard();
     syncBottomSheetVisibility();
     wakeRenderer();
   }
@@ -1835,9 +1842,7 @@
 
   const LOOT_EXPECTATION_CATEGORIES = [
     { key: "heirloom", label: "祖产", cls: "heirloom" },
-    { key: "wealth", label: "财物", cls: "wealth" },
-    { key: "food", label: "食物", cls: "food" },
-    { key: "other", label: "其他", cls: "other" },
+    { key: "wealth", label: "金币宝石", cls: "wealth" },
   ];
 
   function formatExpectedQty(val) {
@@ -2325,7 +2330,8 @@
       renderPartyPanel(snap, envelope);
       syncRotationUi();
 
-      const dungeonKey = `${snap.profile_label}|${snap.dungeon_id}|${snap.entrance_id}|${snap.map.width}x${snap.map.height}`;
+      const source = envelope.active_source;
+      const dungeonKey = `${source.mode}|${source.dir || ""}|${snap.profile_label}|${snap.dungeon_id}|${snap.entrance_id}|${snap.map.width}x${snap.map.height}`;
       if (state.cam.lastDungeonKey !== dungeonKey) {
         state.cam.lastDungeonKey = dungeonKey;
         state.partyPos.initialized = false;
@@ -2582,7 +2588,7 @@
     }
 
     if (tile && tile.curio) {
-      parts.push(renderCurioCardHtml(tile.curio));
+      parts.push(renderCurioCardHtml(tile.curio, area.id, state.selectedTileIndex));
     } else if (tile && tile.content === "obstacle") {
       const shovels = supplyStock("shovel");
       const shovelName = supplyLabel("shovel", "铁铲");
@@ -2618,19 +2624,13 @@
         </div>
       `);
     } else if (tile && tile.content === "secret_entrance") {
-      const keys = supplyStock("skeleton_key");
-      const keyName = supplyLabel("skeleton_key", "万能钥匙");
       const secId = tile.door_to || "";
       parts.push(`
         <div class="curio-card risk-quest">
-          <div class="curio-supply-thumb"><img src="/assets/supply/skeleton_key" alt="${escapeHtml(keyName)}" /></div>
           <div class="curio-info">
             <div class="curio-name-row"><span class="curio-name">隐藏房间入口</span><span class="risk-badge quest">★ 密门</span></div>
-            <div class="curio-tip">走到此格时按 W / ↑ 键进入隐藏房间！内部宝箱务必使用${escapeHtml(keyName)}开启。</div>
+            <div class="curio-tip">抵达此格按 W / ↑ 键可进入隐藏房间。</div>
             <div class="supply-match-row">
-              <span class="supply-match-pill ${keys > 0 ? "have" : "missing"}">
-                ${keys > 0 ? `✓ ${escapeHtml(keyName)} ×${keys}` : `✗ 缺少${escapeHtml(keyName)}`}
-              </span>
               ${secId ? `<button class="dd-btn" style="height:30px;font-size:12px;padding:0 10px" type="button" data-jump-area="${escapeHtml(secId)}">查看隐藏房 ›</button>` : ""}
             </div>
           </div>
@@ -2769,51 +2769,64 @@
     `;
   }
 
-  function renderCurioCardHtml(curio) {
-    const rec = curio.recommended_supply;
-    const alt = curio.alt_supply;
-    const recStock = supplyStock(rec);
-    const altStock = supplyStock(alt);
+  function findPlannedCurioAction(areaId, tileIndex) {
+    // A new snapshot can arrive while the replacement plan is still loading.
+    if (state.autoPlanVersion !== state.envelope?.version) return null;
+    const waypoint = state.autoPlan?.waypoints.find(
+      (wp) => wp.area_id === areaId && wp.tile_index === tileIndex && wp.planned_curio_action
+    );
+    return waypoint?.planned_curio_action;
+  }
 
-    const thumbHtml = rec
-      ? `<div class="curio-supply-thumb"><img src="/assets/supply/${encodeURIComponent(rec)}" alt="${escapeHtml(curio.recommended_supply_name || rec)}" /></div>`
-      : `<div class="curio-supply-thumb hand-only"><img src="/assets/map/marker_curio" alt="" style="width:24px;height:24px" /></div>`;
+  function isBareTrigger(opt) {
+    return !opt.supply_id && !opt.supply_name;
+  }
 
-    const pills = [];
-    if (rec) {
-      const label = curio.recommended_supply_name || rec;
-      pills.push(
-        `<span class="supply-match-pill ${recStock > 0 ? "have" : "missing"}">${
-          recStock > 0 ? `✓ 推荐 ${escapeHtml(label)} (剩×${recStock})` : `✗ 缺 ${escapeHtml(label)}`
-        }</span>`
-      );
-    } else if (curio.risk === "safe") {
-      pills.push(`<span class="supply-match-pill have">✓ 徒手安全</span>`);
+  function curioTriggerLabel(opt) {
+    return opt.supply_name || opt.supply_id || "徒手";
+  }
+
+  function matchesPlannedAction(opt, action, isQuest, hasExplicitBare) {
+    if (action?.type === "supply") return opt.supply_id === action.supply_id;
+    if (action?.type === "bare") {
+      return isBareTrigger(opt) || (isQuest && !hasExplicitBare && !opt.supply_id);
     }
-    if (alt) {
-      const altLabel = curio.alt_supply_name || alt;
-      pills.push(
-        `<span class="supply-match-pill ${altStock > 0 ? "have" : "missing"}">${
-          altStock > 0 ? `备选 ${escapeHtml(altLabel)} (剩×${altStock})` : `无备选 ${escapeHtml(altLabel)}`
-        }</span>`
-      );
-    }
+    return false;
+  }
 
-    const descHtml = curio.description
-      ? `<div class="curio-desc">${escapeHtml(curio.description)}</div>`
-      : "";
+  function renderCurioCardHtml(curio, areaId, tileIndex) {
+    const options = curio.interactions;
+    const action = findPlannedCurioAction(areaId, tileIndex);
+    const hasExplicitBare = options.some(isBareTrigger);
+    const plannedIndex = options.findIndex((opt) =>
+      matchesPlannedAction(opt, action, curio.is_quest, hasExplicitBare)
+    );
+    const rows = options.map((opt, index) => {
+      const icon = opt.supply_id
+        ? `<img class="curio-opt-ico" src="/assets/supply/${encodeURIComponent(opt.supply_id)}" alt="" />`
+        : "";
+      const outcomes = opt.outcomes
+        .map(({ text, tone }) => `<div class="curio-outcome ${escapeHtml(tone)}">${escapeHtml(text)}</div>`)
+        .join("");
+      return `
+        <tr class="curio-option${index === plannedIndex ? " plan-highlighted" : ""}">
+          <th scope="row" class="curio-opt-trigger">${icon}<span>${escapeHtml(curioTriggerLabel(opt))}</span></th>
+          <td class="curio-opt-outcomes">${outcomes}</td>
+        </tr>`;
+    });
+    const accent = getPlanModeMeta(state.autoPlan?.mode).badgeFill;
+    const note = curio.note || (options.length ? "" : "暂无交互记录");
 
     return `
-      <div class="curio-card risk-${curio.risk}">
-        ${thumbHtml}
+      <div class="curio-card">
         <div class="curio-info">
           <div class="curio-name-row">
             <span class="curio-name">${escapeHtml(curio.name)}</span>
-            <span class="risk-badge ${curio.risk}">${RISK_LABELS[curio.risk] || curio.risk}</span>
+            ${curio.is_quest ? '<span class="risk-badge quest">任务</span>' : ""}
           </div>
-          ${descHtml}
-          <div class="curio-tip">${escapeHtml(curio.tip)}</div>
-          <div class="supply-match-row">${pills.join("")}</div>
+          ${curio.description ? `<div class="curio-desc">${escapeHtml(curio.description)}</div>` : ""}
+          ${rows.length ? `<table class="curio-interactions" style="--plan-accent: ${accent}"><tbody>${rows.join("")}</tbody></table>` : ""}
+          ${note ? `<div class="curio-note">${escapeHtml(note)}</div>` : ""}
         </div>
       </div>
     `;
@@ -3017,28 +3030,18 @@
       ? curioEntries
           .map(({ area, tile, idx }) => {
             const c = tile.curio;
-            const rec = c.recommended_supply;
-            const stock = supplyStock(rec);
-            const matchText = rec
-              ? stock > 0
-                ? `✓ ${c.recommended_supply_name || rec} ×${stock}`
-                : `✗ 缺 ${c.recommended_supply_name || rec}`
-              : c.risk === "safe"
-                ? "✓ 徒手安全"
-                : c.tip;
-            const iconHtml = rec
-              ? `<span class="target-supply-thumb"><img src="/assets/supply/${encodeURIComponent(rec)}" alt="" /></span>`
-              : `<img class="target-row-icon" src="/assets/map/marker_curio" alt="" />`;
+            const triggers = c.interactions.map(curioTriggerLabel).join(" / ") || "暂无交互记录";
+            const icon = c.is_quest ? "marker_secret" : "marker_curio";
             const locLabel =
               area.kind === "corridor"
                 ? `${areaDisplayName(area)} · 第${idx + 1}格`
                 : areaDisplayName(area);
             return `
               <button class="target-row" type="button" data-area="${escapeHtml(area.id)}" data-tile="${idx}">
-                ${iconHtml}
+                <img class="target-row-icon" src="/assets/map/${icon}" alt="" />
                 <div class="target-row-main">
                   <div class="target-row-title">${escapeHtml(c.name)} · ${escapeHtml(locLabel)}</div>
-                  <div class="target-row-sub">${escapeHtml(matchText)}</div>
+                  <div class="target-row-sub">${escapeHtml(triggers)}</div>
                 </div>
                 <span class="target-row-arrow">定位 ›</span>
               </button>
@@ -3244,7 +3247,7 @@
       case "quest":
         return "任务目标房间";
       case "secret":
-        return area && area.is_secret ? "隐藏宝箱 (务必使用万能钥匙)" : "隐藏房间密门入口";
+        return area && area.is_secret ? "隐藏宝箱" : "隐藏房间密门入口";
       case "obstacle":
         return "走廊障碍物 (需要铲子)";
       case "hunger":
@@ -3463,6 +3466,15 @@
   // Live WebSocket Sync + Initial HTTP Fetch
   // =========================================================================
 
+  async function applyHttpEnvelope(res) {
+    if (!res.ok) return;
+    const envelope = await res.json();
+    // The WebSocket may have already delivered a newer source or snapshot.
+    if (!state.envelope || envelope.version > state.envelope.version) {
+      applyEnvelope(envelope);
+    }
+  }
+
   async function switchSource(payload) {
     try {
       const res = await fetch("/api/source", {
@@ -3470,10 +3482,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (res.ok) {
-        const envelope = await res.json();
-        applyEnvelope(envelope);
-      }
+      await applyHttpEnvelope(res);
     } catch {
       // Handled by WS reconnect
     }
@@ -3482,10 +3491,7 @@
   async function fetchInitialState() {
     try {
       const res = await fetch("/api/state", { cache: "no-store" });
-      if (res.ok) {
-        const envelope = await res.json();
-        applyEnvelope(envelope);
-      }
+      await applyHttpEnvelope(res);
     } catch {
       // WebSocket loop will retry
     }

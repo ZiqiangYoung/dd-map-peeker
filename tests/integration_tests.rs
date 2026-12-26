@@ -143,6 +143,26 @@ async fn web_router_serves_frontend_api_route_and_assets() {
 
     let resp = app
         .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/static/app.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 256 * 1024)
+        .await
+        .unwrap();
+    let js = std::str::from_utf8(&body).unwrap();
+    assert!(js.contains("planned_curio_action") && js.contains("plan-highlighted"));
+    for removed in ["curio.tip", "c.tip", "recommended_supply", "alt_supply"] {
+        assert!(!js.contains(removed), "stale curio field: {removed}");
+    }
+
+    let resp = app
+        .clone()
         .oneshot(Request::builder().uri(nosleep).body(Body::empty()).unwrap())
         .await
         .unwrap();
