@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::dson::dd_hash_i32;
-use crate::game::catalog::{CurioRisk, curio_tactic_by_id};
 use crate::game::loader::recompute_stats_and_alerts_with_loc;
 use crate::game::localization::GameLocalization;
 use crate::game::mash::build_encounter_info;
@@ -22,21 +21,7 @@ fn make_encounter(
 }
 
 fn make_curio(id: &str, loc: &GameLocalization) -> CurioInfo {
-    let h = dd_hash_i32(id);
-    let def = curio_tactic_by_id(id).expect("demo curio id exists in catalog");
-    CurioInfo {
-        id: Some(def.id.to_string()),
-        hash: h,
-        name: loc.curio_name(def.id),
-        description: loc.curio_description(def.id),
-        tip: def.tip.to_string(),
-        recommended_supply: def.recommended_supply.map(str::to_string),
-        recommended_supply_name: def.recommended_supply.map(|s| loc.supply_name(s)),
-        alt_supply: def.alt_supply.map(str::to_string),
-        alt_supply_name: def.alt_supply.map(|s| loc.supply_name(s)),
-        is_quest: def.risk == CurioRisk::Quest,
-        risk: def.risk,
-    }
+    CurioInfo::from_catalog(id, dd_hash_i32(id), loc).expect("demo curio id exists in catalog")
 }
 
 /// Build the built-in demo expedition using fallback localization.

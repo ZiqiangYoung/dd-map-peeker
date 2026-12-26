@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::game::catalog::CurioRisk;
+use crate::game::catalog::{CurioRisk, OutcomeTone, curio_tactic_by_id};
+use crate::game::localization::GameLocalization;
 
 /// A discovered Darkest Dungeon save profile on disk.
 #[derive(Debug, Clone, Serialize)]
@@ -247,6 +248,21 @@ impl TileContent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct CurioOutcomeEntry {
+    pub text: String,
+    pub tone: OutcomeTone,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CurioInteraction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply_name: Option<String>,
+    pub outcomes: Vec<CurioOutcomeEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct CurioInfo {
     pub id: Option<String>,
     pub hash: i32,
@@ -254,13 +270,59 @@ pub struct CurioInfo {
     /// Official in-game curio flavor/description from `curios.string_table.xml` (when available).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    pub tip: String,
-    pub recommended_supply: Option<String>,
-    pub recommended_supply_name: Option<String>,
-    pub alt_supply: Option<String>,
-    pub alt_supply_name: Option<String>,
+    pub interactions: Vec<CurioInteraction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_supply: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_supply_name: Option<String>,
     pub is_quest: bool,
     pub risk: CurioRisk,
+}
+
+impl CurioInfo {
+    /// Keep the prop ID from the save even when it resolves to a catalog alias.
+    pub fn from_catalog(id: &str, hash: i32, loc: &GameLocalization) -> Option<Self> {
+        let def = curio_tactic_by_id(id)?;
+        let description = loc.curio_description(id);
+        let is_quest = def.risk == CurioRisk::Quest
+            || description
+                .as_deref()
+                .is_some_and(|s| s.contains("任务目标"));
+        let interactions = def
+            .interactions
+            .iter()
+            .map(|row| CurioInteraction {
+                supply_id: row.supply_id.map(str::to_owned),
+                supply_name: row
+                    .supply_id
+                    .map(|s| loc.supply_name(s))
+                    .or_else(|| row.trigger_label.map(str::to_owned)),
+                outcomes: row
+                    .outcomes
+                    .iter()
+                    .map(|outcome| CurioOutcomeEntry {
+                        text: outcome.text.to_owned(),
+                        tone: outcome.tone,
+                    })
+                    .collect(),
+            })
+            .collect();
+
+        Some(Self {
+            id: Some(id.to_owned()),
+            hash,
+            name: loc.curio_name(id),
+            description,
+            interactions,
+            note: def.note.map(str::to_owned),
+            quest_supply: def.quest_supply.map(str::to_owned),
+            quest_supply_name: def.quest_supply.map(|s| loc.supply_name(s)),
+            is_quest,
+            risk: if is_quest { CurioRisk::Quest } else { def.risk },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

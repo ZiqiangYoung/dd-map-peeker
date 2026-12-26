@@ -709,7 +709,7 @@ fn identify_quest_targets(
                     let rec_sup = n
                         .curio
                         .as_ref()
-                        .and_then(|c| c.recommended_supply.clone());
+                        .and_then(|c| c.quest_supply.clone());
                     let rec_sup_name = rec_sup.as_deref().map(|s| loc.supply_name(s));
                     let detail = if let Some(ref sname) = rec_sup_name {
                         format!("用{sname}")
@@ -798,7 +798,7 @@ fn identify_quest_targets(
                     let rec_sup = n
                         .curio
                         .as_ref()
-                        .and_then(|c| c.recommended_supply.clone());
+                        .and_then(|c| c.quest_supply.clone());
                     let rec_sup_name = rec_sup.as_deref().map(|s| loc.supply_name(s));
                     let detail = rec_sup_name
                         .as_ref()

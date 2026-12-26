@@ -6,10 +6,11 @@ use tower::ServiceExt;
 
 use dd_map_peeker::dson::dd_hash_i32;
 use dd_map_peeker::game::assets::AssetResolver;
+use dd_map_peeker::game::catalog::{CURIO_DEFS, CurioRisk};
 use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_with_loc};
 use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::game::mash::MashCatalog;
-use dd_map_peeker::game::model::{AreaKind, ExpeditionSnapshot, Knowledge, TileContent};
+use dd_map_peeker::game::model::{AreaKind, CurioInfo, ExpeditionSnapshot, Knowledge, TileContent};
 use dd_map_peeker::game::pathfinder::{compute_route, compute_route_from_tile};
 use dd_map_peeker::game::planner::{PlanMode, PlannedCurioAction, WaypointKind, compute_auto_plan};
 use dd_map_peeker::web::build_router;
@@ -26,6 +27,9 @@ fn demo_expedition_stats_and_alerts_are_consistent() {
     assert_eq!(snap.stats.hunger_checks, 2);
     assert_eq!(snap.stats.quest_objectives.len(), 3);
     assert_eq!(snap.stats.secret_locations.len(), 2); // sec0 + cr_i entrance
+    assert!(snap.stats.secret_locations.iter().any(|location| {
+        location.area_id == "sec0" && location.summary == "隐藏房 sec0 · 古老的神器"
+    }));
     assert_eq!(snap.stats.danger_curios.len(), 1); // Shambler's Altar
     assert_eq!(
         snap.stats.battles_list.len(),
@@ -540,6 +544,234 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
 }
 
 #[test]
+fn curio_catalog_has_factual_outcomes_and_complete_probabilities() {
+    let loc = GameLocalization::fallback_only();
+    let forbidden = [
+        "务必",
+        "建议",
+        "极易",
+        "勿用",
+        "手贱",
+        "极佳",
+        "推荐",
+        "不要点燃",
+        "谨慎互动",
+        "★",
+        "⚠",
+    ];
+    for def in CURIO_DEFS {
+        let id = def.id;
+        assert_eq!(loc.curio_id_from_hash(dd_hash_i32(id)), Some(id));
+        assert!(!def.interactions.is_empty(), "{id}");
+        let info = CurioInfo::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
+        let serialized = serde_json::to_string(&info).unwrap();
+        for phrase in forbidden {
+            assert!(!serialized.contains(phrase), "{id}: {phrase}");
+        }
+        if def.risk != CurioRisk::Quest {
+            assert!(def.quest_supply.is_none(), "{id}");
+            let first = &def.interactions[0];
+            assert!(
+                first.supply_id.is_none() && first.trigger_label.is_none(),
+                "{id}"
+            );
+        }
+        let mut triggers = std::collections::HashSet::new();
+        for row in def.interactions {
+            assert!(
+                row.supply_id.is_none() || row.trigger_label.is_none(),
+                "{id}"
+            );
+            assert!(triggers.insert((row.supply_id, row.trigger_label)), "{id}");
+            assert!(!row.outcomes.is_empty(), "{id}");
+            let mut total = 0.0;
+            for outcome in row.outcomes {
+                let (chance, effect) = outcome.text.split_once("% ").expect("probability prefix");
+                let percent = chance.parse::<f64>().unwrap();
+                assert!(percent > 0.0 && !effect.is_empty(), "{id}: {outcome:?}");
+                total += percent;
+            }
+            // Each displayed probability may be rounded to one decimal place.
+            let tolerance = row.outcomes.len() as f64 * 0.05 + 1e-9;
+            assert!((total - 100.0).abs() <= tolerance, "{id}: {total}% {row:?}");
+        }
+    }
+}
+
+#[test]
+fn key_curios_serialize_all_interactions_and_tones() {
+    use serde_json::{Value, json};
+
+    let loc = GameLocalization::fallback_only();
+    let curio = |id: &str| {
+        let info = CurioInfo::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
+        let value = serde_json::to_value(info).unwrap();
+        for field in [
+            "tip",
+            "recommended_supply",
+            "recommended_supply_name",
+            "alt_supply",
+            "alt_supply_name",
+            "quest_supply",
+            "quest_supply_name",
+        ] {
+            assert!(value.get(field).is_none(), "{id}: {field}");
+        }
+        value
+    };
+    let positive = |text: &str| json!({"text": text, "tone": "positive"});
+    let negative = |text: &str| json!({"text": text, "tone": "negative"});
+    let neutral = |text: &str| json!({"text": text, "tone": "neutral"});
+    let bare = |outcomes: Vec<Value>| json!({"outcomes": outcomes});
+    let supply = |id: &str, name: &str, outcomes: Vec<Value>| json!({"supply_id": id, "supply_name": name, "outcomes": outcomes});
+
+    assert_eq!(
+        curio("shallow_grave")["interactions"],
+        json!([
+            bare(vec![negative("50% 腐蚀"), negative("50% 随机疾病")]),
+            supply("shovel", "铁铲", vec![positive("100% 宝石/祖产×3")]),
+        ])
+    );
+    assert_eq!(
+        curio("heirloom_chest")["interactions"],
+        json!([
+            bare(vec![
+                positive("75% 祖产×2"),
+                negative("12.5% 流血"),
+                negative("12.5% 腐蚀")
+            ]),
+            supply("skeleton_key", "万能钥匙", vec![positive("100% 祖产×4")]),
+            supply("antivenom", "解毒剂", vec![positive("100% 祖产×3")]),
+        ])
+    );
+    assert_eq!(
+        curio("locked_strongbox")["interactions"],
+        json!([
+            bare(vec![
+                positive("50% 任意战利品×2"),
+                negative("25% 流血"),
+                negative("25% 腐蚀")
+            ]),
+            supply(
+                "skeleton_key",
+                "万能钥匙",
+                vec![positive("100% 任意战利品×3")]
+            ),
+            supply(
+                "shovel",
+                "铁铲",
+                vec![positive("66.7% 任意战利品×2"), neutral("33.3% 无")]
+            ),
+        ])
+    );
+    assert_eq!(
+        curio("decorative_urn")["interactions"],
+        json!([
+            bare(vec![
+                positive("44.4% 宝石/饰品×1 + 宝石×2"),
+                negative("22.2% 腐蚀"),
+                negative("7.4% 疾病「渐进咳嗽」"),
+                negative("3.7% 随机疾病"),
+                neutral("22.2% 无"),
+            ]),
+            supply(
+                "holy_water",
+                "圣水",
+                vec![positive("100% 宝石/饰品×2 + 宝石×2")]
+            ),
+            supply("shovel", "铁铲", vec![negative("100% 负面特质「负罪感」")]),
+        ])
+    );
+    let altar = curio("shamblers_altar");
+    assert_eq!(altar["risk"], "danger");
+    assert!(altar.get("note").is_none());
+    assert_eq!(
+        altar["interactions"],
+        json!([
+            bare(vec![neutral("100% 无")]),
+            supply("torch", "火把", vec![negative("100% 召唤跛行者")]),
+        ])
+    );
+    let stash = curio("secret_stash");
+    assert_eq!(stash["note"], "仅出现在密室。");
+    assert_eq!(
+        stash["interactions"],
+        json!([
+            bare(vec![positive("100% 金币/宝石×3")]),
+            supply(
+                "skeleton_key",
+                "万能钥匙",
+                vec![positive("100% 收藏家饰品或困惑三角体×3")]
+            ),
+        ])
+    );
+    assert_eq!(
+        curio("holy_fountain")["interactions"],
+        json!([
+            bare(vec![
+                positive("50% 压力-10、清除状态、治疗5"),
+                positive("50% 金币/宝石×2")
+            ]),
+            supply(
+                "holy_water",
+                "圣水",
+                vec![positive("100% 压力-20、清除状态、治疗12")]
+            ),
+        ])
+    );
+    assert_eq!(
+        curio("cc_bone_pile")["interactions"][1],
+        supply(
+            "bandage",
+            "绷带",
+            vec![positive("100% 任意战利品×1 + 低概率血酿")]
+        )
+    );
+    assert_eq!(
+        curio("sacrificial_stone")["interactions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        curio("cc_infested_egg_cluster")["interactions"][0]["outcomes"][0]["tone"],
+        "negative"
+    );
+}
+
+#[test]
+fn quest_triggers_distinguish_item_labels_from_localized_supplies() {
+    let mut loc = GameLocalization::fallback_only();
+    loc.load_xml_str(
+        r#"<root><language id="schinese">
+        <entry id="str_inventory_title_supplytorch"><![CDATA[官方火把]]></entry>
+    </language></root>"#,
+    );
+    for (id, label) in [
+        ("corrupted_altar", "祝圣精华"),
+        ("infected_corpse", "强效药膏"),
+        ("protective_ward", "松果腺"),
+        ("animalistic_shrine", "镐"),
+        ("beacon", "赞颂之手"),
+    ] {
+        let info = CurioInfo::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
+        assert!(info.is_quest);
+        assert!(info.quest_supply.is_none() && info.quest_supply_name.is_none());
+        let row = &info.interactions[0];
+        assert!(row.supply_id.is_none());
+        assert_eq!(row.supply_name.as_deref(), Some(label));
+    }
+
+    let id = "cc_hive_quest";
+    let hive = CurioInfo::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
+    assert_eq!(hive.quest_supply.as_deref(), Some("torch"));
+    assert_eq!(hive.quest_supply_name.as_deref(), Some("官方火把"));
+    assert_eq!(hive.interactions[0].supply_id, hive.quest_supply);
+    assert_eq!(hive.interactions[0].supply_name, hive.quest_supply_name);
+}
+
+#[test]
 fn localization_enforces_three_tier_priority_and_preserves_tactics() {
     let mut loc = GameLocalization::fallback_only();
     let sample_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -603,7 +835,7 @@ fn localization_enforces_three_tier_priority_and_preserves_tactics() {
     assert_eq!(loc.monster_name("custom_mod_boss"), "custom_mod_boss");
     assert_eq!(loc.dungeon_name("custom_mod_dungeon"), "custom_mod_dungeon");
 
-    // Demo expedition uses official localization AND preserves project tactical tips
+    // The demo localizes the trigger while retaining the catalog outcomes.
     let snap = build_demo_expedition_with_loc(&loc);
     assert_eq!(snap.dungeon_name, "官方遗迹");
     assert_eq!(snap.party[0].class_zh, "官方十字军");
@@ -622,15 +854,12 @@ fn localization_enforces_three_tier_priority_and_preserves_tactics() {
         fountain.description.as_deref(),
         Some("以神圣意图装饰的喷泉")
     );
-    assert_eq!(
-        fountain.recommended_supply_name.as_deref(),
-        Some("官方圣水")
-    );
-    assert!(
-        fountain.tip.contains("回血"),
-        "project-authored tactical tip must be preserved: {}",
-        fountain.tip
-    );
+    let water = &fountain.interactions[1];
+    assert_eq!(water.supply_id.as_deref(), Some("holy_water"));
+    assert_eq!(water.supply_name.as_deref(), Some("官方圣水"));
+    assert_eq!(water.outcomes[0].text, "100% 压力-20、清除状态、治疗12");
+    assert!(fountain.note.is_none());
+    assert!(fountain.quest_supply.is_none());
     assert!(
         snap.alerts
             .iter()
@@ -969,27 +1198,8 @@ fn bounty_corridor() -> ExpeditionSnapshot {
 }
 
 fn put_curio(snap: &mut ExpeditionSnapshot, area: &str, pos: usize, id: &str) {
-    // The catalog does not yet have a trinket_chest entry. Only the ID
-    // matters to the planner for non-quest curios.
-    let template = if id == "trinket_chest" {
-        "locked_strongbox"
-    } else {
-        id
-    };
-    let def = dd_map_peeker::game::catalog::curio_tactic_by_id(template).unwrap();
-    let curio = dd_map_peeker::game::model::CurioInfo {
-        id: Some(id.into()),
-        hash: dd_hash_i32(id),
-        name: def.fallback_name_zh.into(),
-        description: None,
-        tip: def.tip.into(),
-        recommended_supply: def.recommended_supply.map(str::to_owned),
-        recommended_supply_name: None,
-        alt_supply: def.alt_supply.map(str::to_owned),
-        alt_supply_name: None,
-        is_quest: def.risk == dd_map_peeker::game::catalog::CurioRisk::Quest,
-        risk: def.risk,
-    };
+    let curio = CurioInfo::from_catalog(id, dd_hash_i32(id), &GameLocalization::fallback_only())
+        .expect("test curio exists in catalog");
     let tile = &mut snap.map.areas.get_mut(area).unwrap().tiles[pos];
     tile.content = TileContent::Curio;
     tile.curio = Some(curio);

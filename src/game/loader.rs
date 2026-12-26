@@ -3,14 +3,14 @@ use std::path::Path;
 
 use crate::dson::{DsonValue, parse_file};
 use crate::error::{PeekerError, Result};
-use crate::game::catalog::{CurioRisk, curio_tactic_by_id};
+use crate::game::catalog::{CurioRisk, OutcomeTone};
 use crate::game::discovery::make_profile_label;
 use crate::game::localization::GameLocalization;
 use crate::game::mash::MashCatalog;
 use crate::game::model::{
-    AlertSeverity, Area, AreaKind, CurioInfo, DungeonMap, ExpeditionSnapshot, ExpeditionStats,
-    HeroInfo, Knowledge, LootItem, ObjectiveCategory, ObjectiveRef, SupplyStack, TacticalAlert,
-    Tile, TileContent,
+    AlertSeverity, Area, AreaKind, CurioInfo, CurioInteraction, CurioOutcomeEntry, DungeonMap,
+    ExpeditionSnapshot, ExpeditionStats, HeroInfo, Knowledge, LootItem, ObjectiveCategory,
+    ObjectiveRef, SupplyStack, TacticalAlert, Tile, TileContent,
 };
 
 /// Strictly read-only loader using built-in fallback localization and no local mash tables.
@@ -241,143 +241,73 @@ fn resolve_curios(
     };
 
     for (&ch, &cnt) in &counts {
-        if let Some(curio_id) = loc.curio_id_from_hash(ch) {
-            let tactic = curio_tactic_by_id(curio_id);
-            let name = loc.curio_name(curio_id);
-            let description = loc.curio_description(curio_id);
+        let id = loc.curio_id_from_hash(ch);
+        let info = if let Some(info) = id.and_then(|id| CurioInfo::from_catalog(id, ch, loc)) {
+            info
+        } else {
+            // Unknown gather/activate targets appear three times without a tracker record.
+            let hints = tracker_hints.get(&ch).filter(|rows| !rows.is_empty());
+            let description = id.and_then(|id| loc.curio_description(id));
+            let is_quest = description
+                .as_deref()
+                .is_some_and(|s| s.contains("任务目标"))
+                || (is_quest_curio_mission && hints.is_none() && cnt == 3);
+            let name = match id {
+                Some(id) => loc.curio_name(id),
+                None if is_quest => format!("任务奇物 ({goal_label})"),
+                None => format!("未知奇物 ({ch})"),
+            };
 
-            let is_quest = tactic.is_some_and(|d| d.risk == CurioRisk::Quest)
-                || description
-                    .as_deref()
-                    .is_some_and(|desc| desc.contains("任务目标"))
-                || (tactic.is_none()
-                    && is_quest_curio_mission
-                    && !tracker_hints.contains_key(&ch)
-                    && cnt == 3);
-
+            let mut interactions = Vec::new();
             if is_quest {
-                quest_hashes.insert(ch);
+                interactions.push(CurioInteraction {
+                    supply_id: None,
+                    supply_name: None,
+                    outcomes: vec![CurioOutcomeEntry {
+                        text: "100% 任务互动".into(),
+                        tone: OutcomeTone::Neutral,
+                    }],
+                });
             }
-
-            let (tip, rec, alt, risk) = if let Some(def) = tactic {
-                (
-                    def.tip.to_string(),
-                    def.recommended_supply,
-                    def.alt_supply,
-                    if is_quest { CurioRisk::Quest } else { def.risk },
-                )
-            } else if is_quest {
-                ("直接互动拾取/激活".to_string(), None, None, CurioRisk::Quest)
-            } else if let Some(list) = tracker_hints.get(&ch) {
-                let tip_parts: Vec<String> = list
+            let note = if let Some(rows) = hints {
+                let records: Vec<_> = rows
                     .iter()
-                    .map(|(it, res)| {
-                        if res.is_empty() {
-                            format!("{it}→有效")
+                    .map(|(item, result)| {
+                        if result.is_empty() {
+                            item.clone()
                         } else {
-                            format!("{it}→{res}")
+                            format!("{item}→{result}")
                         }
                     })
                     .collect();
-                (
-                    format!("历史记录: {}", tip_parts.join(", ")),
-                    None,
-                    None,
-                    CurioRisk::Caution,
-                )
+                Some(format!("存档记录：{}", records.join("、")))
+            } else if is_quest {
+                None
             } else {
-                (
-                    "暂无交互建议记录，请谨慎互动".to_string(),
-                    None,
-                    None,
-                    CurioRisk::Caution,
-                )
+                Some("未收录奇物，暂无交互记录。".into())
             };
-
-            resolved.insert(
-                ch,
-                CurioInfo {
-                    id: Some(curio_id.to_string()),
-                    hash: ch,
-                    name,
-                    description,
-                    tip,
-                    recommended_supply: rec.map(str::to_string),
-                    recommended_supply_name: rec.map(|s| loc.supply_name(s)),
-                    alt_supply: alt.map(str::to_string),
-                    alt_supply_name: alt.map(|s| loc.supply_name(s)),
-                    is_quest,
-                    risk,
+            CurioInfo {
+                id: id.map(str::to_owned),
+                hash: ch,
+                name,
+                description,
+                interactions,
+                note,
+                quest_supply: None,
+                quest_supply_name: None,
+                is_quest,
+                risk: if is_quest {
+                    CurioRisk::Quest
+                } else {
+                    CurioRisk::Caution
                 },
-            );
-            continue;
-        }
+            }
+        };
 
-        // Heuristic deduction for uncatalogued gather/activate quest curios:
-        // they appear 3 times and are absent from the standard curio tracker.
-        if is_quest_curio_mission && !tracker_hints.contains_key(&ch) && cnt == 3 {
+        if info.is_quest {
             quest_hashes.insert(ch);
-            resolved.insert(
-                ch,
-                CurioInfo {
-                    id: None,
-                    hash: ch,
-                    name: format!("任务奇物 ({goal_label})"),
-                    description: None,
-                    tip: "直接互动拾取/激活".to_string(),
-                    recommended_supply: None,
-                    recommended_supply_name: None,
-                    alt_supply: None,
-                    alt_supply_name: None,
-                    is_quest: true,
-                    risk: CurioRisk::Quest,
-                },
-            );
-        } else if let Some(list) = tracker_hints.get(&ch) {
-            let tip_parts: Vec<String> = list
-                .iter()
-                .map(|(it, res)| {
-                    if res.is_empty() {
-                        format!("{it}→有效")
-                    } else {
-                        format!("{it}→{res}")
-                    }
-                })
-                .collect();
-            resolved.insert(
-                ch,
-                CurioInfo {
-                    id: None,
-                    hash: ch,
-                    name: format!("未知奇物 ({ch})"),
-                    description: None,
-                    tip: format!("历史记录: {}", tip_parts.join(", ")),
-                    recommended_supply: None,
-                    recommended_supply_name: None,
-                    alt_supply: None,
-                    alt_supply_name: None,
-                    is_quest: false,
-                    risk: CurioRisk::Caution,
-                },
-            );
-        } else {
-            resolved.insert(
-                ch,
-                CurioInfo {
-                    id: None,
-                    hash: ch,
-                    name: format!("未知奇物 ({ch})"),
-                    description: None,
-                    tip: "暂无词典记录，请谨慎互动".to_string(),
-                    recommended_supply: None,
-                    recommended_supply_name: None,
-                    alt_supply: None,
-                    alt_supply_name: None,
-                    is_quest: false,
-                    risk: CurioRisk::Caution,
-                },
-            );
         }
+        resolved.insert(ch, info);
     }
 
     (resolved, quest_hashes)
@@ -867,7 +797,7 @@ pub fn recompute_stats_and_alerts_with_loc(
                         let detail = tile
                             .curio
                             .as_ref()
-                            .map(|c| format!("{} ({})", c.name, c.tip))
+                            .map(|c| c.name.clone())
                             .unwrap_or_else(|| tile.content.label_zh().to_string());
                         stats.secret_locations.push(ObjectiveRef {
                             area_id: area.id.clone(),
@@ -1072,6 +1002,55 @@ mod tests {
     use crate::game::demo::build_demo_expedition;
     use crate::game::pathfinder::compute_route_from_tile;
     use crate::game::planner::{PlanMode, compute_auto_plan};
+
+    #[test]
+    fn uncatalogued_curios_preserve_tracker_results_and_xml_quest_markers() {
+        let mut loc = GameLocalization::fallback_only();
+        loc.load_xml_str(
+            r#"<root><language id="schinese">
+                <entry id="str_curio_title_custom_quest"><![CDATA[石像]]></entry>
+                <entry id="str_curio_content_custom_quest"><![CDATA[石像（任务目标）]]></entry>
+            </language></root>"#,
+        );
+        let quest = dd_hash_i32("custom_quest");
+        let tracked = dd_hash_i32("custom_chest");
+        let unknown = dd_hash_i32("custom_fountain");
+        let tiles = [quest, tracked, unknown]
+            .into_iter()
+            .enumerate()
+            .map(|(i, hash)| {
+                let tile = Object(BTreeMap::from([("curio_prop".into(), Int(hash))]));
+                (format!("tile{i}"), tile)
+            })
+            .collect();
+        let room = Object(BTreeMap::from([("tiles".into(), Object(tiles))]));
+        let areas = BTreeMap::from([("room".into(), room)]);
+        let hints = HashMap::from([(
+            tracked,
+            vec![
+                ("铁铲".into(), "loot".into()),
+                ("火把".into(), String::new()),
+            ],
+        )]);
+        let (lookup, quests) = resolve_curios(&areas, "explore", &[], &hints, &loc);
+        assert_eq!(quests, HashSet::from([quest]));
+        assert_eq!(lookup[&quest].name, "石像");
+        assert_eq!(lookup[&quest].risk, CurioRisk::Quest);
+        let row = &lookup[&quest].interactions[0];
+        assert!(row.supply_id.is_none() && row.supply_name.is_none());
+        assert_eq!(row.outcomes[0].text, "100% 任务互动");
+        assert_eq!(row.outcomes[0].tone, OutcomeTone::Neutral);
+        assert!(lookup[&tracked].interactions.is_empty());
+        assert_eq!(
+            lookup[&tracked].note.as_deref(),
+            Some("存档记录：铁铲→loot、火把")
+        );
+        assert!(lookup[&unknown].interactions.is_empty());
+        assert_eq!(
+            lookup[&unknown].note.as_deref(),
+            Some("未收录奇物，暂无交互记录。")
+        );
+    }
 
     #[test]
     fn plans_skip_consumed_curios_but_keep_passed_ones() {
