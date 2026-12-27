@@ -1279,7 +1279,7 @@ pub fn fallback_quest_type_name(qtype: &str) -> Option<&'static str> {
         "cleanse" => Some("清理全部房间战斗"),
         "gather" => Some("收集任务物品"),
         "activate" => Some("激活任务奇物"),
-        "kill_boss" => Some("击杀区域 Boss"),
+        "kill_boss" | "kill_statue" | "kill_miller" | "kill_sleeper" => Some("击杀区域 Boss"),
         "plot_quest" => Some("剧情远征"),
         _ => None,
     }

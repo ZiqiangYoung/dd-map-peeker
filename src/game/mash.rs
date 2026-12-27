@@ -317,22 +317,31 @@ impl MashCatalog {
             }
         }
 
-        // 3. Fallback for Boss rooms when mash_index is unset: match quest `goal_ids` (e.g. `kill_hag_B`)
-        if content.is_boss()
-            && let Some(table) = table
-            && let Some((boss_idx, monster_ids)) = find_boss_by_goals(table, goal_ids)
-        {
-            return Some(build_encounter_info_with_sizes(
-                "boss",
-                Some(boss_idx as i32),
-                None,
-                monster_ids,
-                loc,
-                &self.monster_sizes,
-            ));
+        // 3. The Boss table can be selected even on an ordinary battle or a curio tile.
+        if content.is_boss() || mash_type == Some(2) {
+            return self.resolve_boss_by_goals(dungeon_id, difficulty, goal_ids, loc);
         }
 
         None
+    }
+
+    pub(super) fn resolve_boss_by_goals(
+        &self,
+        dungeon_id: &str,
+        difficulty: i32,
+        goal_ids: &[String],
+        loc: &GameLocalization,
+    ) -> Option<EncounterInfo> {
+        let table = self.find_table(dungeon_id, difficulty)?;
+        let (idx, monster_ids) = find_boss_by_goals(table, goal_ids)?;
+        Some(build_encounter_info_with_sizes(
+            "boss",
+            Some(idx as i32),
+            None,
+            monster_ids,
+            loc,
+            &self.monster_sizes,
+        ))
     }
 
     fn find_table(&self, dungeon_id: &str, difficulty: i32) -> Option<&DungeonMashTable> {
@@ -513,25 +522,60 @@ pub fn parse_mash_table(content: &str) -> DungeonMashTable {
     table
 }
 
+fn kill_targets(goal_ids: &[String]) -> impl Iterator<Item = &str> {
+    goal_ids
+        .iter()
+        .filter_map(|goal| goal.strip_prefix("kill_"))
+        .map(strip_tier_suffix)
+        .filter(|target| !target.is_empty())
+}
+
+fn encounter_matches_target(monster_ids: &[String], target: &str) -> bool {
+    monster_ids.iter().any(|id| {
+        let base = strip_tier_suffix(id);
+        base == target
+            || matches!(
+                (target, base),
+                (
+                    "formless_flesh",
+                    "formless_guard" | "formless_melee" | "formless_ranged" | "formless_weak"
+                ) | ("drowned_crew", "drowned_captain")
+                    | ("statue", "statue_head")
+                    | ("ancestor_heart", "ancestor_small")
+                    | ("countess", "countess_F")
+                    | ("sleeper", "galaxy")
+            )
+    })
+}
+
+pub fn encounter_matches_kill_goal(monster_ids: &[String], goal_ids: &[String]) -> bool {
+    kill_targets(goal_ids).any(|target| encounter_matches_target(monster_ids, target))
+}
+
+pub fn mash_name_matches_kill_goal(mash_name: &str, goal_ids: &[String]) -> bool {
+    let name = mash_name.trim();
+    kill_targets(goal_ids).any(|target| match target {
+        "crow" => name.starts_with("crow_"),
+        "baron" => name.starts_with("named_baron_boss_"),
+        "viscount" => name.starts_with("named_viscount_boss_"),
+        "countess" => name.starts_with("named_countess_boss_"),
+        "statue" => name.starts_with("named_statue_boss_"),
+        "croc" => name.starts_with("named_croc_boss_"),
+        _ => false,
+    })
+}
+
 fn find_boss_by_goals<'a>(
     table: &'a DungeonMashTable,
     goal_ids: &[String],
 ) -> Option<(usize, &'a Vec<String>)> {
-    for goal in goal_ids {
-        let Some(target) = goal.strip_prefix("kill_") else {
-            continue;
-        };
-        let target_base = strip_tier_suffix(target);
-        for (idx, monsters) in table.boss.iter().enumerate() {
-            if monsters
-                .iter()
-                .any(|m| m == target || strip_tier_suffix(m) == target_base)
-            {
-                return Some((idx, monsters));
-            }
-        }
-    }
-    None
+    kill_targets(goal_ids).find_map(|target| {
+        table
+            .boss
+            .iter()
+            .enumerate()
+            .find(|(_, monsters)| encounter_matches_target(monsters, target))
+    })
 }
 
 fn strip_tier_suffix(id: &str) -> &str {
@@ -571,6 +615,79 @@ named: .name crow_1 .types nest_B crow_B
             .iter()
             .map(|e| (e.sprite_id.as_str(), e.rank_start, e.rank_end, e.size))
             .collect()
+    }
+
+    #[test]
+    fn kill_goals_match_monster_bases_and_official_aliases() {
+        for (goal, monster) in [
+            ("kill_hag_A", "hag_B"),
+            ("kill_formless_flesh_A", "formless_guard_A"),
+            ("kill_formless_flesh_A", "formless_melee_A"),
+            ("kill_formless_flesh_A", "formless_ranged_A"),
+            ("kill_formless_flesh_A", "formless_weak_A"),
+            ("kill_drowned_crew_B", "drowned_captain_B"),
+            ("kill_statue_C", "statue_head_C"),
+            ("kill_ancestor_heart_D", "ancestor_heart_D"),
+            ("kill_ancestor_heart_D", "ancestor_small_D"),
+            ("kill_countess_D", "countess"),
+            ("kill_countess_D", "countess_F"),
+            ("kill_sleeper", "galaxy"),
+            ("kill_miller", "miller_A"),
+        ] {
+            assert!(
+                encounter_matches_kill_goal(&[monster.into()], &[goal.into()]),
+                "{goal} should match {monster}"
+            );
+        }
+        assert!(!encounter_matches_kill_goal(
+            &["croc_B".into()],
+            &["croc_B".into(), "kill_baron_B".into()]
+        ));
+    }
+
+    #[test]
+    fn named_encounters_require_the_corresponding_kill_target() {
+        for (goal, name) in [
+            ("kill_crow_A", "crow_1"),
+            ("kill_baron_B", "named_baron_boss_1"),
+            ("kill_viscount_C", "named_viscount_boss_2"),
+            ("kill_countess_D", "named_countess_boss_3"),
+            ("kill_statue_C", "named_statue_boss_1"),
+        ] {
+            let goals = [goal.into()];
+            assert!(mash_name_matches_kill_goal(name, &goals));
+            assert!(!mash_name_matches_kill_goal("named_croc_boss_3", &goals));
+        }
+    }
+
+    #[test]
+    fn boss_table_without_index_resolves_alias_only_for_active_battles() {
+        let mut catalog = MashCatalog::empty();
+        catalog.load_table_str(
+            "cove",
+            3,
+            "boss: .types siren_B\nboss: .types drowned_captain_B",
+        );
+        let resolve = |content| {
+            catalog.resolve_tile_encounter(
+                "cove",
+                3,
+                AreaKind::Room,
+                content,
+                Some(2),
+                None,
+                None,
+                &["kill_drowned_crew_B".into()],
+                &GameLocalization::fallback_only(),
+            )
+        };
+        for content in [TileContent::Battle, TileContent::BattleAndCurio] {
+            let encounter = resolve(content).unwrap();
+            assert_eq!(encounter.mash_type, "boss");
+            assert_eq!(encounter.mash_index, Some(1));
+            assert_eq!(encounter.monster_ids, ["drowned_captain_B"]);
+        }
+        assert!(resolve(TileContent::Empty).is_none());
     }
 
     #[test]

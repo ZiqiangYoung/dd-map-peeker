@@ -6,7 +6,7 @@ use crate::error::{PeekerError, Result};
 use crate::game::catalog::{CurioRisk, OutcomeTone};
 use crate::game::discovery::make_profile_label;
 use crate::game::localization::GameLocalization;
-use crate::game::mash::MashCatalog;
+use crate::game::mash::{MashCatalog, encounter_matches_kill_goal, mash_name_matches_kill_goal};
 use crate::game::model::{
     AlertSeverity, Area, AreaKind, CurioInfo, CurioInteraction, CurioOutcomeEntry, DungeonMap,
     ExpeditionSnapshot, ExpeditionStats, HeroInfo, Knowledge, LootItem, ObjectiveCategory,
@@ -50,7 +50,16 @@ pub fn load_expedition_with_loc_and_mash(
     } else {
         None
     };
+    load_expedition_from_docs(profile_dir, &map_doc, raid_doc.as_ref(), loc, mash)
+}
 
+fn load_expedition_from_docs(
+    profile_dir: &Path,
+    map_doc: &DsonValue,
+    raid_doc: Option<&DsonValue>,
+    loc: &GameLocalization,
+    mash: &MashCatalog,
+) -> Result<ExpeditionSnapshot> {
     let mp = map_doc
         .get_path(&["base_root", "map"])
         .ok_or(PeekerError::InvalidSaveStructure("base_root.map"))?;
@@ -67,7 +76,7 @@ pub fn load_expedition_with_loc_and_mash(
             "map.static_dynamic.static_save.base_root.areas",
         ))?;
 
-    let raid_root = raid_doc.as_ref().and_then(|d| d.get("base_root"));
+    let raid_root = raid_doc.and_then(|d| d.get("base_root"));
     let ri = raid_root.and_then(|r| r.get("raid_instance"));
 
     let dungeon_id = ri
@@ -98,6 +107,11 @@ pub fn load_expedition_with_loc_and_mash(
         .and_then(DsonValue::as_str)
         .unwrap_or("rm_a")
         .to_string();
+    let final_room_id = mp
+        .get("final_room_id")
+        .and_then(DsonValue::as_str)
+        .map(str::trim)
+        .filter(|id| !matches!(*id, "" | "none" | "0x00000000"));
     let in_area = raid_root
         .and_then(|r| r.get("in_area"))
         .and_then(DsonValue::as_str)
@@ -129,7 +143,7 @@ pub fn load_expedition_with_loc_and_mash(
 
     let (supplies, extra_loot) = extract_inventory(raid_root, loc);
 
-    let map = build_dungeon_map(
+    let mut map = build_dungeon_map(
         sta_areas,
         dyn_areas,
         &entrance_id,
@@ -140,6 +154,21 @@ pub fn load_expedition_with_loc_and_mash(
         loc,
         mash,
     )?;
+    // Only use the final room if the entire map lacks stronger Boss evidence.
+    let kill_quest =
+        quest_type.starts_with("kill_") || goal_ids.iter().any(|g| g.starts_with("kill_"));
+    if kill_quest
+        && let Some(id) = final_room_id
+        && !map.areas.values().any(Area::has_boss)
+        && let Some(room) = map.areas.get_mut(id)
+        && room.kind == AreaKind::Room
+        && let Some(tile) = room.tiles.iter_mut().find(|t| t.content.has_battle())
+    {
+        mark_boss(tile);
+        if tile.encounter.is_none() {
+            tile.encounter = mash.resolve_boss_by_goals(&dungeon_id, difficulty, &goal_ids, loc);
+        }
+    }
     let in_tile_index = resolve_in_tile_index(&map, &in_area, raw_areatile);
 
     let mut snapshot = ExpeditionSnapshot {
@@ -485,6 +514,14 @@ fn extract_inventory(
     (supplies, extra_loot)
 }
 
+fn mark_boss(tile: &mut Tile) {
+    tile.is_boss = true;
+    // Keep combined content so the curio or treasure remains accessible.
+    if tile.content == TileContent::Battle {
+        tile.content = TileContent::BossBattle;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_dungeon_map(
     sta_areas: &BTreeMap<String, DsonValue>,
@@ -628,7 +665,7 @@ fn build_dungeon_map(
             );
 
             coord_index.insert((gx, gy), (aid.clone(), tiles.len()));
-            tiles.push(Tile {
+            let mut tile = Tile {
                 index: idx,
                 key: tk.clone(),
                 mx,
@@ -637,10 +674,24 @@ fn build_dungeon_map(
                 gy,
                 knowledge: tile_knowledge,
                 content,
+                is_boss: false,
                 curio,
                 encounter,
                 door_to,
-            });
+            };
+            // Cleared battles can retain their mash type, index and name.
+            if content.has_battle()
+                && (content.is_boss()
+                    || mash_type == Some(2)
+                    || tile.encounter.as_ref().is_some_and(|e| {
+                        e.mash_type == "boss"
+                            || encounter_matches_kill_goal(&e.monster_ids, goal_ids)
+                    })
+                    || mash_name.is_some_and(|name| mash_name_matches_kill_goal(name, goal_ids)))
+            {
+                mark_boss(&mut tile);
+            }
+            tiles.push(tile);
         }
 
         let endpoints = if kind == AreaKind::Corridor && !tiles.is_empty() {
@@ -746,7 +797,7 @@ pub fn recompute_stats_and_alerts_with_loc(
                         stats.battles_list.push(ObjectiveRef {
                             area_id: area.id.clone(),
                             tile_key: Some(tile.key.clone()),
-                            category: if tile.content.is_boss() {
+                            category: if tile.is_boss_battle() {
                                 ObjectiveCategory::Boss
                             } else {
                                 ObjectiveCategory::Battle
@@ -754,7 +805,7 @@ pub fn recompute_stats_and_alerts_with_loc(
                             summary: format!("房间 {} · {}", area.id, lineup),
                         });
                     }
-                    if tile.content.is_boss() {
+                    if tile.is_boss_battle() {
                         let boss_summary = tile
                             .encounter
                             .as_ref()
@@ -825,7 +876,7 @@ pub fn recompute_stats_and_alerts_with_loc(
                         stats.battles_list.push(ObjectiveRef {
                             area_id: area.id.clone(),
                             tile_key: Some(tile.key.clone()),
-                            category: if tile.content.is_boss() {
+                            category: if tile.is_boss_battle() {
                                 ObjectiveCategory::Boss
                             } else {
                                 ObjectiveCategory::Battle
@@ -997,11 +1048,194 @@ pub fn recompute_stats_and_alerts_with_loc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dson::DsonValue::{FloatArray, Int, Object};
+    use crate::dson::DsonValue::{FloatArray, Int, Object, String as Str, StringArray};
     use crate::dson::dd_hash_i32;
     use crate::game::demo::build_demo_expedition;
     use crate::game::pathfinder::compute_route_from_tile;
     use crate::game::planner::{PlanMode, compute_auto_plan};
+
+    fn object<const N: usize>(fields: [(&str, DsonValue); N]) -> DsonValue {
+        Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+
+    // Each room supplies its id, content, mash_type and mash_name as saved in the map.
+    fn load_rooms(
+        rooms: &[(&str, i32, i32, &str)],
+        final_room_id: &str,
+        quest_type: &str,
+        goals: &[&str],
+        mash: &MashCatalog,
+    ) -> ExpeditionSnapshot {
+        let mut positions = BTreeMap::new();
+        let mut events = BTreeMap::new();
+        for (i, &(id, content, mash_type, name)) in rooms.iter().enumerate() {
+            let pos = object([("mappos", FloatArray(vec![i as f32, 0.0]))]);
+            let tile = object([
+                ("content", Int(content)),
+                ("mash_type", Int(mash_type)),
+                ("mash_index", Int(0)),
+                ("mash_name", Str(name.into())),
+                ("curio_prop", Int(dd_hash_i32("ancestors_knapsack"))),
+            ]);
+            positions.insert(
+                id.into(),
+                object([("kind", Int(0)), ("tiles", object([("tile0", pos)]))]),
+            );
+            events.insert(id.into(), object([("tiles", object([("tile0", tile)]))]));
+        }
+        let static_save = object([("base_root", object([("areas", Object(positions))]))]);
+        let dynamic = object([("static_save", static_save), ("areas", Object(events))]);
+        let map = object([
+            ("static_dynamic", dynamic),
+            ("final_room_id", Str(final_room_id.into())),
+        ]);
+        let raid = object([
+            ("dungeon", Str("weald".into())),
+            ("difficulty", Int(1)),
+            ("type", Str(quest_type.into())),
+            (
+                "goal_ids",
+                StringArray(goals.iter().map(|s| s.to_string()).collect()),
+            ),
+        ]);
+        let map_doc = object([("base_root", object([("map", map)]))]);
+        let raid_doc = object([("base_root", object([("raid_instance", raid)]))]);
+        load_expedition_from_docs(
+            Path::new("test_profile"),
+            &map_doc,
+            Some(&raid_doc),
+            &GameLocalization::fallback_only(),
+            mash,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn hag_battle_is_a_boss_objective_with_or_without_game_data() {
+        let mut catalog = MashCatalog::empty();
+        catalog.load_table_str("weald", 1, "boss: .types cauldron_empty_A hag_A");
+        for mash in [&MashCatalog::empty(), &catalog] {
+            let snap = load_rooms(
+                &[("rooB", 1, 2, "")],
+                "none",
+                "kill_boss",
+                &["kill_hag_A"],
+                mash,
+            );
+            let room = &snap.map.areas["rooB"];
+            let tile = &room.tiles[0];
+            assert!(room.has_boss() && tile.is_boss);
+            assert_eq!(tile.content, TileContent::BossBattle);
+            assert_eq!(tile.encounter.is_some(), mash.is_loaded());
+            if let Some(encounter) = &tile.encounter {
+                assert_eq!(encounter.monster_ids, ["cauldron_empty_A", "hag_A"]);
+            }
+            for list in [&snap.stats.quest_objectives, &snap.stats.battles_list] {
+                assert_eq!(list.len(), 1);
+                assert_eq!(list[0].area_id, "rooB");
+                assert_eq!(list[0].category, ObjectiveCategory::Boss);
+            }
+        }
+    }
+
+    #[test]
+    fn cleared_final_room_ignores_stale_boss_data() {
+        let mut mash = MashCatalog::empty();
+        mash.load_table_str("weald", 1, "boss: .types hag_A");
+        let snap = load_rooms(
+            &[("rooB", 0, 2, "")],
+            "rooB",
+            "kill_boss",
+            &["kill_hag_A"],
+            &mash,
+        );
+        let room = &snap.map.areas["rooB"];
+        assert!(!room.has_boss() && !room.tiles[0].is_boss);
+        assert!(room.tiles[0].encounter.is_none());
+        assert!(snap.stats.quest_objectives.is_empty());
+        assert!(snap.stats.battles_list.is_empty());
+    }
+
+    #[test]
+    fn boss_battles_keep_curios_and_treasure() {
+        for code in [6, 10] {
+            let snap = load_rooms(
+                &[("rooB", code, 2, "")],
+                "",
+                "kill_boss",
+                &["kill_countess_D"],
+                &MashCatalog::empty(),
+            );
+            let tile = &snap.map.areas["rooB"].tiles[0];
+            assert!(tile.is_boss && tile.is_boss_battle());
+            assert_eq!(tile.content, TileContent::from_code(code));
+            assert_eq!(
+                tile.curio.as_ref().unwrap().hash,
+                dd_hash_i32("ancestors_knapsack")
+            );
+            assert_eq!(snap.stats.curios_total, 1);
+            assert_eq!(
+                snap.stats.quest_objectives[0].category,
+                ObjectiveCategory::Boss
+            );
+            assert_eq!(snap.stats.battles_list[0].category, ObjectiveCategory::Boss);
+        }
+    }
+
+    #[test]
+    fn named_battles_match_raw_name_or_resolved_monsters_only_for_the_target() {
+        let crow = load_rooms(
+            &[("rooB", 1, 3, "crow_1")],
+            "",
+            "kill_boss",
+            &["kill_crow_A"],
+            &MashCatalog::empty(),
+        );
+        assert!(crow.map.areas["rooB"].has_boss());
+
+        let mut mash = MashCatalog::empty();
+        mash.load_table_str(
+            "weald",
+            1,
+            "named: .name named_croc_boss_3 .types croc_B\nnamed: .name other .types baron_B",
+        );
+        let courtyard = load_rooms(
+            &[("rooB", 1, 3, "named_croc_boss_3"), ("rooC", 1, 3, "other")],
+            "",
+            "kill_boss",
+            &["kill_baron_B"],
+            &mash,
+        );
+        assert!(!courtyard.map.areas["rooB"].has_boss());
+        assert!(courtyard.map.areas["rooC"].has_boss());
+        assert_eq!(courtyard.stats.quest_objectives.len(), 1);
+    }
+
+    #[test]
+    fn final_room_requires_a_kill_quest_and_no_other_boss() {
+        let mut mash = MashCatalog::empty();
+        mash.load_table_str("weald", 1, "boss: .types hag_A");
+        let rooms = [("rooB", 1, 1, "")];
+        let by_type = load_rooms(&rooms, "rooB", "kill_statue", &[], &mash);
+        assert!(by_type.map.areas["rooB"].has_boss());
+        let by_goal = load_rooms(&rooms, "rooB", "plot_quest", &["kill_hag_A"], &mash);
+        let tile = &by_goal.map.areas["rooB"].tiles[0];
+        assert!(tile.is_boss);
+        assert_eq!(tile.content, TileContent::BossBattle);
+        assert_eq!(tile.encounter.as_ref().unwrap().monster_ids, ["hag_A"]);
+
+        let explore = load_rooms(&rooms, "rooB", "explore", &[], &mash);
+        assert!(!explore.map.areas["rooB"].has_boss());
+        let other_boss = load_rooms(
+            &[("rooB", 1, 1, ""), ("rooC", 6, 2, "")],
+            "rooB",
+            "kill_boss",
+            &["kill_hag_A"],
+            &mash,
+        );
+        assert!(!other_boss.map.areas["rooB"].has_boss());
+        assert!(other_boss.map.areas["rooC"].has_boss());
+    }
 
     #[test]
     fn uncatalogued_curios_preserve_tracker_results_and_xml_quest_markers() {

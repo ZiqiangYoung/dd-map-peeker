@@ -375,10 +375,24 @@ pub struct Tile {
     pub gy: i32,
     pub knowledge: Knowledge,
     pub content: TileContent,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_boss: bool,
     pub curio: Option<CurioInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encounter: Option<EncounterInfo>,
     pub door_to: Option<String>,
+}
+
+impl Tile {
+    pub fn is_boss_battle(&self) -> bool {
+        self.content.has_battle()
+            && (self.is_boss
+                || self.content.is_boss()
+                || self
+                    .encounter
+                    .as_ref()
+                    .is_some_and(|e| e.mash_type == "boss"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -454,7 +468,7 @@ impl Area {
     }
 
     pub fn has_boss(&self) -> bool {
-        self.tiles.iter().any(|t| t.content.is_boss())
+        self.tiles.iter().any(Tile::is_boss_battle)
     }
 
     pub fn has_obstacle(&self) -> bool {
