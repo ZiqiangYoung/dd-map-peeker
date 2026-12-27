@@ -28,7 +28,6 @@
                 <h1 id="dungeonName" class="dungeon-name">暗黑地牢</h1>
                 <span id="difficultyBadge" class="meta-pill">连接中</span>
                 <span id="battleBadge" class="battle-pill hidden">⚔ 战斗</span>
-                <button id="rotateBadge" class="rotate-pill hidden" type="button" title="点击切回原版横向方位">↻ 竖向 · ↓东</button>
               </div>
               <div class="quest-subline">
                 <span id="questType">等待存档同步…</span>
@@ -66,12 +65,6 @@
           <button id="btnFitMap" class="ctrl-btn" type="button" title="全图适配" aria-label="全图适配">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
-            </svg>
-          </button>
-          <button id="btnRotateMap" class="ctrl-btn" type="button" title="竖屏 90° 旋转视图（图标文字保持正向）" aria-label="竖屏90度旋转地图" aria-pressed="false">
-            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="6" y="4" width="12" height="16" rx="2" />
-              <path d="M9 9h6l-2-2M15 15H9l2 2" />
             </svg>
           </button>
           <button id="btnZoomIn" class="ctrl-btn desktop-only-ctrl" type="button" title="放大" aria-label="放大">
@@ -341,7 +334,7 @@
         <p class="legend-footnote">
           饥饿点触发后不会消失，仅 2 房内不再触发（进不同房间减 1，中途折返不减）。<br />
           点击右侧太阳按钮可开启远征常亮，回城或切到后台时自动暂停。<br />
-          轻点任意房间或走廊格可透视敌方阵容与补给匹配；双击空白区域可快速放大/复原；点击右侧旋转按钮可将横向地牢旋转 90° 铺满竖屏（所有图标与房间编号 A/B/C 保持正向可读）；左下角「自动寻路」可按当前位置实时规划「速通撤离 / 潜行搜刮 / 赏金攻坚」三种战术路线，并支持「仅看图」极简悬浮。
+          轻点任意房间或走廊格可透视敌方阵容与补给匹配，双击空白区域可快速放大/复原。左下角「自动寻路」可按当前位置实时规划「速通撤离 / 潜行搜刮 / 赏金攻坚」三种战术路线，并支持「仅看图」极简悬浮。
         </p>
       </div>
     </div>

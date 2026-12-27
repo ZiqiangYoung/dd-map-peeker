@@ -237,22 +237,6 @@ button {
   animation: pulseCrimson 1.6s ease-in-out infinite;
 }
 
-.rotate-pill {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  height: 21px;
-  padding: 0 7px;
-  font-size: 10.5px;
-  font-weight: 700;
-  color: #ffe594;
-  background: rgba(52, 40, 14, 0.92);
-  border: 1px solid rgba(242, 198, 76, 0.7);
-  border-radius: 4px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
 .quest-subline {
   margin-top: 2px;
   font-size: 12px;
