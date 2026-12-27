@@ -186,6 +186,8 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     let nosleep = "/static/NoSleep.min.js";
     assert!(html.find(nosleep).unwrap() < html.find("/static/app.js").unwrap());
     assert!(html.contains("/static/monsters.js"));
+    assert!(html.contains("id=\"btnFollowParty\""));
+    assert!(html.contains("id=\"followPartyStatus\""));
     assert!(html.contains("id=\"btnKeepAwake\""));
     assert!(html.contains("id=\"planSupplies\""));
     assert!(html.contains("/static/style.css"));
@@ -205,6 +207,8 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .await
         .unwrap();
     let js = std::str::from_utf8(&body).unwrap();
+    assert!(js.contains("dd_map_peeker_follow_party_v1"));
+    assert!(js.contains("getVisibleViewportRect"));
     assert!(js.contains("plan.unscouted_traps"));
     for mode in [PlanMode::SafeMaxProfit, PlanMode::BountyRaid] {
         let tagline = mode.tagline_zh();
@@ -249,6 +253,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         rule.contains(".formation-grid {")
             && rule.contains("grid-template-columns: repeat(4, minmax(0, 1fr))")
     }));
+    assert!(css.contains(".follow-party-control") && css.contains("#followPartyStatus:not(:empty)"));
     assert!(css.contains(".formation-sprite") && css.contains(".formation-empty"));
     assert!(css.contains(".encounter-card .formation-grid"));
     assert!(css.contains(".encounter-target .formation-grid"));
