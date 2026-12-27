@@ -459,10 +459,17 @@
     );
   }
 
+  function isBossTile(tile) {
+    return Boolean(
+      tile &&
+        hasBattleContent(tile.content) &&
+        (tile.is_boss || tile.content === "boss_battle" || tile.encounter?.mash_type === "boss")
+    );
+  }
+
   function encounterTypeLabel(encounter, area, isBoss) {
     if (isBoss) return "Boss 战";
     if (encounter && encounter.mash_type === "named") return "固定战";
-    if (encounter && encounter.mash_type === "boss") return "Boss 战";
     if (area && area.kind === "room") return "房间战";
     return "走廊战";
   }
@@ -491,32 +498,32 @@
     const tile = area.tiles[0];
     if (!tile) return { base: "room_empty", inset: null };
 
-    if (area.is_entrance) {
+    const isBoss = isBossTile(tile);
+    if (!isBoss && area.is_entrance) {
       return { base: "room_entrance", inset: null };
     }
-    if (area.is_secret || tile.content === "secret_treasure") {
+    if (!isBoss && (area.is_secret || tile.content === "secret_treasure")) {
       return { base: "room_treasure", inset: null, secretBadge: true };
     }
+    const battleBase = isBoss
+      ? dungeonId === "courtyard" ? "cc_boss" : "room_boss"
+      : "room_battle";
     switch (tile.content) {
       case "boss_battle":
-        return {
-          base: dungeonId === "courtyard" ? "cc_boss" : "room_boss",
-          inset: null,
-        };
       case "battle":
-        return { base: "room_battle", inset: null };
+        return { base: battleBase, inset: null };
       case "battle_and_treasure":
-        return { base: "room_battle", inset: "room_treasure" };
+        return { base: battleBase, inset: "room_treasure" };
       case "battle_and_curio":
         return {
-          base: "room_battle",
+          base: battleBase,
           inset:
             tile.curio && TREASURE_CURIO_IDS.has(tile.curio.id)
               ? "room_treasure"
               : "room_curio",
         };
       case "battle_and_quest_curio":
-        return { base: "room_battle", inset: "room_curio", questBadge: true };
+        return { base: battleBase, inset: "room_curio", questBadge: true };
       case "quest_room":
         return { base: "room_curio", inset: null, questBadge: true };
       case "curio":
@@ -534,10 +541,8 @@
   }
 
   function resolveCorridorMarker(tile) {
+    if (isBossTile(tile) || tile.content === "battle") return "marker_battle";
     switch (tile.content) {
-      case "battle":
-      case "boss_battle":
-        return "marker_battle";
       case "curio":
       case "battle_and_curio":
       case "battle_and_quest_curio":
@@ -559,10 +564,8 @@
   function resolveCorridorSemanticStroke(tile) {
     if (tile.curio && tile.curio.is_quest) return "rgba(255, 222, 102, 0.92)";
     if (tile.curio && tile.curio.risk === "danger") return "rgba(255, 62, 44, 0.94)";
+    if (isBossTile(tile) || tile.content === "battle") return "rgba(238, 66, 48, 0.84)";
     switch (tile.content) {
-      case "battle":
-      case "boss_battle":
-        return "rgba(238, 66, 48, 0.84)";
       case "secret_entrance":
         return "rgba(248, 206, 84, 0.94)";
       case "obstacle":
@@ -2770,7 +2773,7 @@
   }
 
   function renderEncounterCardHtml(tile, area) {
-    const isBoss = tile.content === "boss_battle";
+    const isBoss = isBossTile(tile);
     const enc = tile.encounter;
     const iconName = isBoss
       ? "room_boss"
@@ -2872,6 +2875,7 @@
   }
 
   function shortContentLabel(tile) {
+    if (isBossTile(tile)) return "Boss 战";
     if (tile.curio && tile.curio.is_quest) return "★任务";
     switch (tile.content) {
       case "battle":
@@ -3288,7 +3292,7 @@
   }
 
   function formatTargetTitle(item, area, tile) {
-    if (tile && tile.curio) {
+    if (item.category !== "boss" && tile && tile.curio) {
       return tile.curio.name;
     }
     switch (item.category) {

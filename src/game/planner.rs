@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::game::localization::GameLocalization;
+use crate::game::mash::encounter_matches_kill_goal;
 use crate::game::model::{AreaKind, CurioInfo, ExpeditionSnapshot, Knowledge, TileContent};
 
 mod loot;
@@ -173,6 +174,7 @@ struct TileNode {
     is_secret: bool,
     knowledge: Knowledge,
     content: TileContent,
+    is_boss: bool,
     curio: Option<CurioInfo>,
     profile: CurioYieldProfile,
     encounter_summary: Option<String>,
@@ -206,6 +208,11 @@ impl TileGraph {
                     is_secret: area.is_secret,
                     knowledge: tile.knowledge,
                     content: tile.content,
+                    is_boss: tile.is_boss_battle()
+                        || (tile.content.has_battle()
+                            && tile.encounter.as_ref().is_some_and(|e| {
+                                encounter_matches_kill_goal(&e.monster_ids, &snap.goal_ids)
+                            })),
                     curio: tile.curio.clone(),
                     profile: tables.profile(tile.content, tile.curio.as_ref()),
                     encounter_summary: tile.encounter.as_ref().map(|e| e.summary.clone()),
@@ -652,9 +659,9 @@ fn identify_quest_targets(
     let mut targets = Vec::new();
 
     match snap.quest_type.as_str() {
-        "kill_boss" => {
+        qt if qt == "kill_boss" || qt.starts_with("kill_") => {
             for (idx, n) in graph.nodes.iter().enumerate() {
-                if n.content.is_boss() {
+                if n.is_boss {
                     let detail = n
                         .encounter_summary
                         .clone()
@@ -771,7 +778,7 @@ fn identify_quest_targets(
         _ => {
             // Generic / plot_quest fallback: prefer Boss -> Quest targets -> Room battles -> 90% rooms
             for (idx, n) in graph.nodes.iter().enumerate() {
-                if n.content.is_boss() {
+                if n.is_boss {
                     let detail = n
                         .encounter_summary
                         .clone()
