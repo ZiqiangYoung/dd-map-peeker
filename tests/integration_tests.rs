@@ -1892,6 +1892,280 @@ fn assert_crossing(plan: &AutoRoutePlan, via: &str, steps: usize) {
     assert_eq!(plan.steps[steps].area_id, "rm_b");
 }
 
+mod fastest_loss {
+    use super::*;
+    use TileContent::{Battle, Empty, EmptyRoom, HungerCheck, Obstacle, QuestRoom, Trap};
+
+    fn plan(snap: &ExpeditionSnapshot) -> AutoRoutePlan {
+        let plan = compute_auto_plan(snap, PlanMode::FastestQuest).unwrap();
+        assert!(plan.feasible && !plan.completed, "{}", plan.summary);
+        assert_eq!(plan.extra_battles, 0, "{}", plan.summary);
+        plan
+    }
+
+    fn stock(snap: &mut ExpeditionSnapshot, shovels: i32, food: i32) {
+        set_supply_stock(snap, "shovel", "铁铲", shovels);
+        set_supply_stock(snap, "food", "食物", food);
+    }
+
+    fn crossing(direct: TileContent, extra_steps: usize) -> ExpeditionSnapshot {
+        let mut snap = bounty_corridor();
+        add_bypass(&mut snap, extra_steps);
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = QuestRoom;
+        let tile = &mut snap.map.areas.get_mut("cr_a").unwrap().tiles[1];
+        tile.content = direct;
+        tile.knowledge = Knowledge::Hidden;
+        snap.hunger_room_buffer = 0;
+        snap
+    }
+
+    #[test]
+    fn combat_outweighs_long_detours_even_with_supply_losses() {
+        for hazard in [Battle, Trap] {
+            let mut snap = crossing(hazard, 20);
+            for (event, shovels, food) in [
+                (Empty, 0, 0),
+                (Obstacle, 1, 0),
+                (Obstacle, 0, 0),
+                (HungerCheck, 0, 4),
+                (HungerCheck, 0, 0),
+            ] {
+                stock(&mut snap, shovels, food);
+                snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = event;
+                let route = plan(&snap);
+                assert_crossing(&route, "bypass", 27);
+                assert_eq!((route.battles, route.unscouted_traps), (0, 0));
+                assert_eq!(route.obstacles, usize::from(event == Obstacle));
+                assert_eq!(route.hunger_checks, usize::from(event == HungerCheck));
+            }
+        }
+    }
+
+    #[test]
+    fn uncovered_losses_outweigh_distance_and_covered_supplies() {
+        for (direct, covered, shovels, food) in
+            [(Obstacle, HungerCheck, 0, 4), (HungerCheck, Obstacle, 1, 0)]
+        {
+            let mut snap = crossing(direct, 12);
+            stock(&mut snap, shovels, food);
+            assert_crossing(&plan(&snap), "bypass", 19);
+            snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = covered;
+            assert_crossing(&plan(&snap), "bypass", 19);
+        }
+    }
+
+    #[test]
+    fn covered_supplies_outweigh_distance() {
+        for event in [Obstacle, HungerCheck] {
+            let mut snap = crossing(event, 12);
+            stock(&mut snap, 2, 8);
+            let route = plan(&snap);
+            assert_crossing(&route, "bypass", 19);
+            assert_eq!((route.obstacles, route.hunger_checks), (0, 0));
+        }
+    }
+
+    #[test]
+    fn scouted_traps_and_buffered_checks_are_free() {
+        let mut snap = crossing(Trap, 1);
+        stock(&mut snap, 0, 0);
+        let tiles = &mut snap.map.areas.get_mut("cr_a").unwrap().tiles;
+        tiles[1].knowledge = Knowledge::Scouted;
+        tiles[3].content = HungerCheck;
+        snap.hunger_room_buffer = 1;
+        let route = plan(&snap);
+        assert_crossing(&route, "cr_a", 7);
+        assert_eq!((route.traps, route.unscouted_traps), (1, 0));
+        assert_eq!((route.hunger_checks, route.buffered_hunger_passes), (0, 1));
+    }
+
+    #[test]
+    fn equal_supply_cost_prefers_the_shorter_crossing() {
+        let mut snap = crossing(Obstacle, 1);
+        stock(&mut snap, 1, 4);
+        snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = HungerCheck;
+        let route = plan(&snap);
+        assert_crossing(&route, "cr_a", 7);
+        assert_eq!((route.obstacles, route.hunger_checks), (1, 0));
+    }
+
+    #[test]
+    fn last_shovel_changes_the_route() {
+        let mut snap = crossing(Obstacle, 1);
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[3].content = Obstacle;
+        let bypass = &mut snap.map.areas.get_mut("bypass").unwrap().tiles;
+        bypass[1].content = Obstacle;
+        bypass[3].content = HungerCheck;
+
+        stock(&mut snap, 2, 4);
+        let direct = plan(&snap);
+        assert_crossing(&direct, "cr_a", 7);
+        assert_eq!(direct.obstacles, 2);
+
+        stock(&mut snap, 1, 4);
+        let route = plan(&snap);
+        assert_crossing(&route, "bypass", 8);
+        assert_eq!((route.obstacles, route.hunger_checks), (1, 1));
+    }
+
+    fn add_room(snap: &mut ExpeditionSnapshot, id: &str, content: TileContent) {
+        let mut room = snap.map.areas["rm_b"].clone();
+        room.id = id.into();
+        room.knowledge = Knowledge::Scouted;
+        room.tiles[0].knowledge = Knowledge::Scouted;
+        room.tiles[0].content = content;
+        snap.map.areas.insert(room.id.clone(), room);
+    }
+
+    // Only endpoints connect these corridors, with one step per tile plus room entry.
+    fn connect(snap: &mut ExpeditionSnapshot, id: &str, from: &str, to: &str, len: usize) {
+        let mut hall = snap.map.areas["cr_a"].clone();
+        hall.id = id.into();
+        hall.endpoints = Some((from.into(), to.into()));
+        hall.tiles = vec![hall.tiles[2].clone(); len];
+        for (i, tile) in hall.tiles.iter_mut().enumerate() {
+            tile.index = i;
+            tile.key = format!("tile{i}");
+        }
+        snap.map.areas.insert(hall.id.clone(), hall);
+    }
+
+    // Six steps via A -- H -- C -- D -- H -- B. Entering C and D consumes
+    // both buffer rooms before the second check. The original cr_a takes seven.
+    fn two_checks() -> ExpeditionSnapshot {
+        let mut snap = bounty_corridor();
+        snap.hunger_room_buffer = 0;
+        add_room(&mut snap, "rm_c", EmptyRoom);
+        add_room(&mut snap, "rm_d", EmptyRoom);
+        connect(&mut snap, "first", "rm_a", "rm_c", 1);
+        connect(&mut snap, "middle", "rm_c", "rm_d", 1);
+        connect(&mut snap, "last", "rm_d", "rm_b", 1);
+        for id in ["first", "last"] {
+            snap.map.areas.get_mut(id).unwrap().tiles[0].content = HungerCheck;
+        }
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = QuestRoom;
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = Obstacle;
+        snap
+    }
+
+    #[test]
+    fn one_starvation_beats_hand_digging_but_two_do_not() {
+        let mut snap = crossing(Obstacle, 12);
+        stock(&mut snap, 0, 0);
+        snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = HungerCheck;
+        let one = plan(&snap);
+        assert_crossing(&one, "bypass", 19);
+        assert_eq!((one.obstacles, one.hunger_checks), (0, 1));
+
+        let mut snap = two_checks();
+        stock(&mut snap, 0, 0);
+        let two = plan(&snap);
+        assert_crossing(&two, "cr_a", 7);
+        assert_eq!((two.obstacles, two.hunger_checks), (1, 0));
+    }
+
+    #[test]
+    fn last_meal_changes_the_route() {
+        let mut snap = two_checks();
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[3].content = HungerCheck;
+        stock(&mut snap, 1, 8);
+        let short = plan(&snap);
+        assert_eq!(short.total_steps, 6);
+        assert_eq!((short.hunger_checks, short.buffered_hunger_passes), (2, 0));
+
+        stock(&mut snap, 1, 4);
+        let route = plan(&snap);
+        assert_crossing(&route, "cr_a", 7);
+        assert_eq!((route.obstacles, route.hunger_checks), (1, 1));
+    }
+
+    #[test]
+    fn travel_cost_mildly_penalizes_mid_corridor_backtracking() {
+        // The first objective needs a round trip. Only returning from the
+        // spur incurs backtracking. Five such steps cost one extra step.
+        for (distance_to_b, depth, steps, backtrack) in [
+            (7, 7, 21, 0),
+            (7, 6, 20, 0),
+            (6, 5, 16, 5), // Both cost 170, so fewer total steps wins.
+            (7, 5, 17, 5),
+        ] {
+            let mut snap = bounty_corridor();
+            add_room(&mut snap, "rm_c", EmptyRoom);
+            connect(&mut snap, "cr_a", "rm_a", "rm_b", distance_to_b - 1);
+            connect(&mut snap, "spur", "rm_a", "rm_c", 9);
+            put_curio(&mut snap, "spur", depth - 1, "reliquary");
+            snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = QuestRoom;
+            let route = plan(&snap);
+            assert_eq!(route.waypoints.len(), 2);
+            assert_eq!(
+                (route.total_steps, route.backtrack_steps),
+                (steps, backtrack)
+            );
+        }
+    }
+
+    #[test]
+    fn explore_skips_the_closest_battle_room() {
+        // A and B visited, seven of eight leaves needed to reach 9/10.
+        let mut snap = bounty_corridor();
+        snap.quest_type = "explore".into();
+        for i in 0..8 {
+            let room = format!("leaf{i}");
+            add_room(&mut snap, &room, if i == 0 { Battle } else { EmptyRoom });
+            connect(&mut snap, &format!("branch{i}"), "rm_b", &room, i + 1);
+        }
+        let route = plan(&snap);
+        assert_eq!(route.battles, 0);
+        assert_eq!(route.waypoints.len(), 7);
+        assert!(
+            route
+                .waypoints
+                .iter()
+                .all(|w| w.kind == WaypointKind::ExploreRoom)
+        );
+        assert!(route.steps.iter().all(|s| s.area_id != "leaf0"));
+    }
+
+    #[test]
+    fn recrosses_cleared_hub_instead_of_fighting_on_shortcut() {
+        let mut snap = bounty_corridor();
+        add_room(&mut snap, "t1", QuestRoom);
+        add_room(&mut snap, "t2", QuestRoom);
+        connect(&mut snap, "left", "rm_b", "t1", 3);
+        connect(&mut snap, "right", "rm_b", "t2", 5);
+        connect(&mut snap, "shortcut", "t1", "t2", 3);
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = Battle;
+        snap.map.areas.get_mut("shortcut").unwrap().tiles[1].content = Battle;
+
+        let route = plan(&snap);
+        assert_eq!(route.battles, 1);
+        assert_eq!(route.waypoints.len(), 2);
+        assert_eq!(
+            route.steps.iter().filter(|s| s.area_id == "rm_b").count(),
+            2
+        );
+        assert!(route.steps.iter().all(|s| s.area_id != "shortcut"));
+    }
+
+    #[test]
+    fn collects_only_loot_on_the_quest_path() {
+        let mut snap = bounty_corridor();
+        add_room(&mut snap, "treasury", EmptyRoom);
+        connect(&mut snap, "branch", "rm_a", "treasury", 1);
+        put_curio(&mut snap, "treasury", 0, "secret_stash");
+        snap.map.areas.get_mut("treasury").unwrap().tiles[0].content = TileContent::SecretTreasure;
+        put_curio(&mut snap, "cr_a", 2, "crate");
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = QuestRoom;
+
+        let route = plan(&snap);
+        assert_crossing(&route, "cr_a", 7);
+        assert_eq!(route.curios_collected, 1);
+        assert_eq!(route.waypoints[0].area_id, "cr_a");
+        assert_eq!(route.expected_loot.heirloom, 3.0);
+        assert_eq!(route.expected_loot.wealth, 0.0);
+    }
+}
+
 mod trap_routing {
     use super::*;
 
