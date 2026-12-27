@@ -1,5 +1,6 @@
-//! Hunger along a specific path.
-use crate::game::model::{AreaKind, ExpeditionSnapshot, TileContent};
+//! Hunger along a specific path and per-tile risk from the current save.
+use super::graph::DungeonGraph;
+use super::model::{AreaKind, ExpeditionSnapshot, HungerRiskStatus, TileContent, TileHungerRisk};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HungerSimState {
@@ -86,8 +87,51 @@ pub fn simulate_path_hunger<'a>(
     }
 }
 
-/// Map risk annotation is temporarily disabled.
-pub fn annotate_map_hunger_risk(_snap: &mut ExpeditionSnapshot) {}
+/// Estimate each check independently, ignoring any earlier checks along the way.
+pub fn annotate_map_hunger_risk(snap: &mut ExpeditionSnapshot) {
+    let graph = DungeonGraph::from_map(&snap.map);
+    let Some(start) = graph.resolve_snapshot_start(snap) else {
+        return;
+    };
+    let initial_room = HungerSimState::from_snapshot(snap).last_room;
+    let room = |node: usize| {
+        let id = graph.nodes[node];
+        id.is_room.then_some(id.area_id)
+    };
+    // Layer 0 may still return to the initial room for free. Layer 1 has
+    // entered a different room, so every subsequent room change counts.
+    let distances = graph.zero_one_bfs::<2>((start, 0), |(u, exited), v| {
+        let next_room = room(v);
+        let charge = next_room.is_some()
+            && next_room != room(u)
+            && (exited != 0 || next_room != initial_room.as_deref());
+        Some((usize::from(exited != 0 || charge), charge))
+    });
+
+    // The graph numbers all tiles in this same area and vector order.
+    let tiles = snap.map.areas.values_mut().flat_map(|area| &mut area.tiles);
+    for (tile, [before, after]) in tiles.zip(distances) {
+        tile.hunger_risk = (tile.content == TileContent::HungerCheck).then(|| {
+            let min_rooms_to_reach = match before.min(after) {
+                usize::MAX => 0,
+                rooms => rooms,
+            };
+            let buffer_on_arrival = snap
+                .hunger_room_buffer
+                .saturating_sub(min_rooms_to_reach as i32);
+            let status = if buffer_on_arrival <= 0 {
+                HungerRiskStatus::Active
+            } else {
+                HungerRiskStatus::Buffered
+            };
+            TileHungerRisk {
+                status,
+                min_rooms_to_reach,
+                buffer_on_arrival,
+            }
+        });
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -152,5 +196,47 @@ mod tests {
         assert_eq!(state.buffer, i32::MIN);
         assert!(state.step("rm_c", "cr_i", false, HungerCheck));
         assert_eq!(state.buffer, 2);
+    }
+
+    #[test]
+    fn corridor_start_can_return_to_origin_for_free_and_use_secret_doors() {
+        let mut snap = build_demo_expedition();
+        snap.in_area = "cr_b".into();
+        snap.in_tile_index = Some(3);
+        snap.hunger_room_buffer = 1;
+        annotate_map_hunger_risk(&mut snap);
+        let near = snap.map.areas["cr_d"].tiles[2].hunger_risk;
+        let far = &snap.map.areas["cr_i"].tiles[1];
+        assert_eq!(
+            near,
+            Some(TileHungerRisk {
+                status: HungerRiskStatus::Buffered,
+                min_rooms_to_reach: 0,
+                buffer_on_arrival: 1,
+            })
+        );
+        assert!(far.is_active_hunger());
+        assert_eq!(far.hunger_risk.unwrap().min_rooms_to_reach, 1);
+
+        snap.in_area = "sec0".into();
+        annotate_map_hunger_risk(&mut snap);
+        assert_eq!(snap.map.areas["cr_i"].tiles[1].hunger_risk, near);
+    }
+
+    #[test]
+    fn unreachable_checks_keep_current_buffer_and_other_tiles_lose_stale_risk() {
+        let mut snap = build_demo_expedition();
+        snap.hunger_room_buffer = 2;
+        snap.map.areas.get_mut("cr_d").unwrap().tiles[2].content = Empty;
+        let corridor = snap.map.areas.get_mut("cr_i").unwrap();
+        corridor.endpoints = None;
+        for tile in &mut corridor.tiles {
+            tile.door_to = None;
+        }
+        annotate_map_hunger_risk(&mut snap);
+        assert!(snap.map.areas["cr_d"].tiles[2].hunger_risk.is_none());
+        let risk = snap.map.areas["cr_i"].tiles[1].hunger_risk.unwrap();
+        assert_eq!(risk.min_rooms_to_reach, 0);
+        assert_eq!(risk.buffer_on_arrival, 2);
     }
 }
