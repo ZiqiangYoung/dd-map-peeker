@@ -204,10 +204,6 @@ impl TileNode {
         self.content == TileContent::Trap && !self.knowledge.is_revealed()
     }
 
-    fn is_hunger_check(&self) -> bool {
-        !self.is_room && self.content == TileContent::HungerCheck
-    }
-
     fn has_combat_hazard(&self) -> bool {
         self.content.has_battle() || self.is_unscouted_trap()
     }
@@ -338,9 +334,7 @@ impl TileGraph {
 
 struct DijkstraResult {
     dist: Vec<i64>,
-    // State IDs are slot * node_count + node. Plain searches only have slot zero.
     prev: Vec<Option<usize>>,
-    terminal: Option<Vec<usize>>,
 }
 
 impl DijkstraResult {
@@ -348,125 +342,47 @@ impl DijkstraResult {
         if self.dist[target] == i64::MAX {
             return None;
         }
-        // A winning path can use a non-winning state at an intermediate tile.
-        let mut state = self.terminal.as_ref().map_or(target, |best| best[target]);
-        let mut path = vec![target];
-        while let Some(parent) = self.prev[state] {
-            state = parent;
-            path.push(state % self.dist.len());
+        let mut node = target;
+        let mut path = vec![node];
+        while let Some(parent) = self.prev[node] {
+            node = parent;
+            path.push(node);
         }
         path.reverse();
         (path[0] == start).then_some(path)
     }
 }
 
-/// Intermediate legs have no known arrival buffer. Estimate each check at full
-/// cost here and simulate the actual sequence when scoring the stitched path.
+/// An edge cost of None blocks entry to the destination tile.
 fn run_dijkstra<F>(graph: &TileGraph, start: usize, edge_cost: F) -> DijkstraResult
 where
-    F: Fn(usize, bool) -> Option<i64>,
-{
-    let (dist, prev) = search_states(graph, start, 1, 0, |_, next, _| {
-        let cost = edge_cost(next, graph.nodes[next].is_hunger_check())?;
-        Some((0, cost))
-    });
-    DijkstraResult {
-        dist,
-        prev,
-        terminal: None,
-    }
-}
-
-/// For the first leg, encode each buffer value (0..=2) with one bit recording
-/// whether we have entered a different room since leaving the initial room.
-fn run_dijkstra_hunger_aware<F>(
-    snap: &ExpeditionSnapshot,
-    graph: &TileGraph,
-    start: usize,
-    edge_cost: F,
-) -> DijkstraResult
-where
-    F: Fn(usize, bool) -> Option<i64>,
-{
-    const SLOTS: usize = 3 * 2;
-    let initial = HungerSimState::from_snapshot(snap);
-    let start_slot = initial.buffer.clamp(0, 2) as usize * 2;
-    let (costs, prev) = search_states(graph, start, SLOTS, start_slot, |node, next, slot| {
-        let u = &graph.nodes[node];
-        let v = &graph.nodes[next];
-        let mut buffer = slot / 2;
-        let mut exited = slot % 2 != 0;
-        if v.is_room
-            && v.area_id != u.area_id
-            && (exited || initial.last_room.as_deref() != Some(v.area_id.as_str()))
-        {
-            buffer = buffer.saturating_sub(1);
-            exited = true;
-        }
-        let triggered = v.is_hunger_check() && buffer == 0;
-        if triggered {
-            buffer = 2;
-        }
-        let cost = edge_cost(next, triggered)?;
-        Some((buffer * 2 + usize::from(exited), cost))
-    });
-
-    let n = graph.nodes.len();
-    let mut dist = costs[..n].to_vec();
-    let mut terminal: Vec<_> = (0..n).collect();
-    for (state, &cost) in costs.iter().enumerate().skip(n) {
-        let node = state % n;
-        if cost < dist[node] {
-            dist[node] = cost;
-            terminal[node] = state;
-        }
-    }
-    DijkstraResult {
-        dist,
-        prev,
-        terminal: Some(terminal),
-    }
-}
-
-/// The transition returns the destination slot and edge cost, or None for a blocked edge.
-fn search_states<F>(
-    graph: &TileGraph,
-    start: usize,
-    slots: usize,
-    start_slot: usize,
-    transition: F,
-) -> (Vec<i64>, Vec<Option<usize>>)
-where
-    F: Fn(usize, usize, usize) -> Option<(usize, i64)>,
+    F: Fn(usize) -> Option<i64>,
 {
     let n = graph.nodes.len();
-    let mut dist = vec![i64::MAX; n * slots];
-    let mut prev = vec![None; n * slots];
+    let mut dist = vec![i64::MAX; n];
+    let mut prev = vec![None; n];
     let mut heap = BinaryHeap::new();
 
-    let start_state = start_slot * n + start;
-    dist[start_state] = 0;
-    heap.push((Reverse(0_i64), start_state));
+    dist[start] = 0;
+    heap.push((Reverse(0_i64), start));
 
-    while let Some((Reverse(cost), state)) = heap.pop() {
-        if cost > dist[state] {
+    while let Some((Reverse(cost), node)) = heap.pop() {
+        if cost > dist[node] {
             continue;
         }
-        let node = state % n;
         for &next in &graph.adj[node] {
-            let Some((slot, step_cost)) = transition(node, next, state / n) else {
+            let Some(step_cost) = edge_cost(next) else {
                 continue;
             };
-            let next_state = slot * n + next;
             let next_cost = cost.saturating_add(step_cost);
-            if next_cost < dist[next_state] {
-                dist[next_state] = next_cost;
-                prev[next_state] = Some(state);
-                heap.push((Reverse(next_cost), next_state));
+            if next_cost < dist[next] {
+                dist[next] = next_cost;
+                prev[next] = Some(node);
+                heap.push((Reverse(next_cost), next));
             }
         }
     }
-    (dist, prev)
+    DijkstraResult { dist, prev }
 }
 
 // ============================================================================
@@ -550,25 +466,22 @@ impl TargetSpec {
 }
 
 /// Field order is the strict loss priority. Score whole routes so cleared tiles
-/// count once and only checks that actually trigger draw from the food stock.
+/// count once, even when the path crosses them again.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct FastestLossKey {
     combat_hazards: usize,
-    uncovered: usize,
     missing_shovels: usize,
-    covered: usize,
+    shovels_used: usize,
     travel: usize,
     total_steps: usize,
 }
 
 impl FastestLossKey {
-    fn new(plan: &AutoRoutePlan, shovels: usize, meals: usize) -> Self {
-        let missing_shovels = plan.obstacles.saturating_sub(shovels);
+    fn new(plan: &AutoRoutePlan, shovels: usize) -> Self {
         Self {
             combat_hazards: plan.combat_hazards(),
-            uncovered: missing_shovels + plan.hunger_checks.saturating_sub(meals),
-            missing_shovels,
-            covered: plan.obstacles.min(shovels) + plan.hunger_checks.min(meals),
+            missing_shovels: plan.obstacles.saturating_sub(shovels),
+            shovels_used: plan.obstacles.min(shovels),
             travel: plan.total_steps * 10 + plan.backtrack_steps * 2,
             total_steps: plan.total_steps,
         }
@@ -578,15 +491,8 @@ impl FastestLossKey {
 // Estimates for generating candidates, with one unit per step. Leave room for
 // thousands of hazard crossings below the subset DP's i64::MAX / 4 sentinel.
 const FASTEST_COMBAT: i64 = 100_000_000_000_000;
-const FASTEST_UNCOVERED: i64 = 100_000_000_000;
-const FASTEST_HAND_DIG: i64 = FASTEST_UNCOVERED + 100_000_000;
-const FASTEST_COVERED: i64 = 100_000;
-
-#[derive(Clone, Copy)]
-struct FastestCosts {
-    obstacle: i64,
-    hunger: i64,
-}
+const FASTEST_HAND_DIG: i64 = 100_100_000_000;
+const FASTEST_SHOVEL: i64 = 100_000;
 
 fn plan_fastest_quest(
     snap: &ExpeditionSnapshot,
@@ -609,7 +515,7 @@ fn plan_fastest_quest(
     }
 
     // Phase 1: seed the search with SafeMaxProfit's hazard sets, then add
-    // quest-only routes that price supplies ahead of distance.
+    // quest-only routes that price obstacles ahead of distance.
     let total_targets = targets.len();
     let (mut hazard_sets, candidates) =
         compute_min_mandatory_hazards(snap, graph, start_node, targets, required_count);
@@ -632,31 +538,22 @@ fn plan_fastest_quest(
     }
 
     let shovels = snap.supply_count("shovel").max(0) as usize;
-    let meals = snap.supply_count("food").max(0) as usize / 4;
-    let costs = FastestCosts {
-        obstacle: if shovels > 0 {
-            FASTEST_COVERED
-        } else {
-            FASTEST_HAND_DIG
-        },
-        hunger: if meals > 0 {
-            FASTEST_COVERED
-        } else {
-            FASTEST_UNCOVERED
-        },
+    let obstacle_cost = if shovels > 0 {
+        FASTEST_SHOVEL
+    } else {
+        FASTEST_HAND_DIG
     };
-    let paths = |allowed, prices| {
+    let paths = |allowed, obstacle_cost| {
         fastest_quest_paths(
-            snap,
             graph,
             start_node,
             &candidates,
             effective_required,
             allowed,
-            prices,
+            obstacle_cost,
         )
     };
-    for path in paths(None, costs) {
+    for path in paths(None, obstacle_cost) {
         hazard_sets.push(collect_unique_hazards(&path, start_node, graph));
     }
     let hazard_sets = prune_fastest_hazards(
@@ -671,11 +568,11 @@ fn plan_fastest_quest(
     // Phase 2: lock each minimum set. Loot allocation only sees the resulting
     // quest path and never contributes to route selection.
     let quest_map: HashMap<_, _> = candidates.iter().map(|t| (t.node, t.clone())).collect();
-    let loss = |plan: &AutoRoutePlan| FastestLossKey::new(plan, shovels, meals);
+    let loss = |plan: &AutoRoutePlan| FastestLossKey::new(plan, shovels);
     let mut best_plan = None;
     for allowed in &hazard_sets {
-        let solve = |prices| {
-            paths(Some(allowed), prices)
+        let solve = |obstacle_cost| {
+            paths(Some(allowed), obstacle_cost)
                 .into_iter()
                 .map(|path| {
                     build_auto_plan_from_path(
@@ -692,28 +589,14 @@ fn plan_fastest_quest(
                 })
                 .min_by_key(loss)
         };
-        let Some(mut best) = solve(costs) else {
+        let Some(mut best) = solve(obstacle_cost) else {
             continue;
         };
 
-        // A leg cannot know what earlier legs spent. Retry once per depleted
-        // supply at its uncovered cost, retaining the exact whole-route winner.
+        // Earlier legs may have used all the shovels. Retry at hand-dig cost.
         if shovels > 0
             && best.obstacles > shovels
-            && let Some(alt) = solve(FastestCosts {
-                obstacle: FASTEST_HAND_DIG,
-                ..costs
-            })
-            && loss(&alt) < loss(&best)
-        {
-            best = alt;
-        }
-        if meals > 0
-            && best.hunger_checks > meals
-            && let Some(alt) = solve(FastestCosts {
-                hunger: FASTEST_UNCOVERED,
-                ..costs
-            })
+            && let Some(alt) = solve(FASTEST_HAND_DIG)
             && loss(&alt) < loss(&best)
         {
             best = alt;
@@ -787,15 +670,14 @@ fn prune_fastest_hazards(
 }
 
 fn fastest_quest_paths(
-    snap: &ExpeditionSnapshot,
     graph: &TileGraph,
     start_node: usize,
     targets: &[TargetSpec],
     required: usize,
     allowed_hazards: Option<&BTreeSet<usize>>,
-    costs: FastestCosts,
+    obstacle_cost: i64,
 ) -> Vec<Vec<usize>> {
-    let edge_cost = |v: usize, triggered: bool| {
+    let edge_cost = |v: usize| {
         let node = &graph.nodes[v];
         let mut cost = 1;
         if v != start_node && node.has_combat_hazard() {
@@ -807,14 +689,11 @@ fn fastest_quest_paths(
             }
         }
         if v != start_node && node.content == TileContent::Obstacle {
-            cost += costs.obstacle;
-        }
-        if triggered {
-            cost += costs.hunger;
+            cost += obstacle_cost;
         }
         Some(cost)
     };
-    let start_dijk = run_dijkstra_hunger_aware(snap, graph, start_node, edge_cost);
+    let start_dijk = run_dijkstra(graph, start_node, edge_cost);
     let points: Vec<_> = std::iter::once(start_node)
         .chain(
             targets
@@ -1809,13 +1688,10 @@ fn allocate_path_interactions(
 const HAZARD_AVOID_WEIGHT: i64 = 1_000_000;
 
 // Combat hazards are handled separately by each mode's access rules.
-fn profit_step_cost(content: TileContent, shovels: i32, food: i32, triggered: bool) -> i64 {
+fn profit_step_cost(content: TileContent, shovels: i32) -> i64 {
     let mut cost = 4;
     if content == TileContent::Obstacle {
         cost += if shovels > 0 { 35 } else { 200 };
-    }
-    if triggered {
-        cost += if food >= 4 { 24 } else { 110 };
     }
     cost
 }
@@ -1900,18 +1776,17 @@ fn compute_min_mandatory_hazards(
     required_count: usize,
 ) -> (Vec<BTreeSet<usize>>, Vec<TargetSpec>) {
     let shovels = snap.supply_count("shovel");
-    let food = snap.supply_count("food");
 
-    let hazard_first_cost = |v: usize, triggered: bool| -> Option<i64> {
+    let hazard_first_cost = |v: usize| -> Option<i64> {
         let node = &graph.nodes[v];
-        let mut cost = profit_step_cost(node.content, shovels, food, triggered);
+        let mut cost = profit_step_cost(node.content, shovels);
         if v != start_node && node.has_combat_hazard() {
             cost += HAZARD_AVOID_WEIGHT;
         }
         Some(cost)
     };
 
-    let start_dijk = run_dijkstra_hunger_aware(snap, graph, start_node, hazard_first_cost);
+    let start_dijk = run_dijkstra(graph, start_node, hazard_first_cost);
     let reachable_quests: Vec<_> = quest_targets
         .into_iter()
         .filter(|t| start_dijk.dist[t.node] < i64::MAX)
@@ -2009,17 +1884,16 @@ fn plan_post_quest_safe_profit(
     loc: &GameLocalization,
 ) -> AutoRoutePlan {
     let shovels = snap.supply_count("shovel");
-    let food = snap.supply_count("food");
 
-    let safe_edge_cost = |v: usize, triggered: bool| -> Option<i64> {
+    let safe_edge_cost = |v: usize| -> Option<i64> {
         let node = &graph.nodes[v];
         if v != start_node && node.has_combat_hazard() {
             return None;
         }
-        Some(profit_step_cost(node.content, shovels, food, triggered))
+        Some(profit_step_cost(node.content, shovels))
     };
 
-    let start_dijk = run_dijkstra_hunger_aware(snap, graph, start_node, safe_edge_cost);
+    let start_dijk = run_dijkstra(graph, start_node, safe_edge_cost);
     let empty_allowed = BTreeSet::new();
     let all_candidates =
         collect_profit_candidates(snap, graph, start_node, &start_dijk, &empty_allowed, loc);
@@ -2244,7 +2118,7 @@ fn find_min_hazard_quest_path_via_anchor<F>(
     hazard_first_cost: F,
 ) -> Option<Vec<usize>>
 where
-    F: Fn(usize, bool) -> Option<i64> + Copy,
+    F: Fn(usize) -> Option<i64> + Copy,
 {
     let q = quest_targets.len();
     let dijk_anchor = run_dijkstra(graph, anchor_node, hazard_first_cost);
@@ -2488,17 +2362,16 @@ fn solve_joint_quest_and_profit_on_allowed_hazards(
     loc: &GameLocalization,
 ) -> Option<(AutoRoutePlan, i32)> {
     let shovels = snap.supply_count("shovel");
-    let food = snap.supply_count("food");
 
-    let allowed_edge_cost = |v: usize, triggered: bool| -> Option<i64> {
+    let allowed_edge_cost = |v: usize| -> Option<i64> {
         let node = &graph.nodes[v];
         if v != start_node && node.has_combat_hazard() && !allowed_hazards.contains(&v) {
             return None;
         }
-        Some(profit_step_cost(node.content, shovels, food, triggered))
+        Some(profit_step_cost(node.content, shovels))
     };
 
-    let start_dijk = run_dijkstra_hunger_aware(snap, graph, start_node, allowed_edge_cost);
+    let start_dijk = run_dijkstra(graph, start_node, allowed_edge_cost);
 
     let mut quest_items: Vec<TargetSpec> = quest_targets
         .iter()
@@ -3108,7 +2981,7 @@ fn plan_bounty_raid(
 
     let is_optional =
         |i: usize| i != start_node && graph.nodes[i].has_combat_hazard() && !mandatory.contains(&i);
-    let depth = run_dijkstra(graph, start_node, |v, _| Some(i64::from(is_optional(v))));
+    let depth = run_dijkstra(graph, start_node, |v| Some(i64::from(is_optional(v))));
     let mut optional: Vec<_> = (0..graph.nodes.len())
         .filter(|&i| is_optional(i) && depth.dist[i] < i64::MAX)
         .collect();
@@ -3263,29 +3136,22 @@ fn bounty_paths(
     q: usize,
 ) -> Vec<Vec<usize>> {
     let shovels = snap.supply_count("shovel");
-    let food = snap.supply_count("food");
     let boss_last = targets
         .first()
         .is_some_and(|t| t.kind == WaypointKind::Boss);
     let points: Vec<_> = std::iter::once(start_node)
         .chain(targets.iter().map(|t| t.node))
         .collect();
-    let edge_cost = |v: usize, triggered: bool| {
+    let edge_cost = |v: usize| {
         if blocked[v] {
             return None;
         }
         let node = &graph.nodes[v];
-        Some(profit_step_cost(node.content, shovels, food, triggered))
+        Some(profit_step_cost(node.content, shovels))
     };
     let dijks: Vec<_> = points
         .iter()
-        .map(|&from| {
-            if from == start_node {
-                run_dijkstra_hunger_aware(snap, graph, from, edge_cost)
-            } else {
-                run_dijkstra(graph, from, edge_cost)
-            }
-        })
+        .map(|&from| run_dijkstra(graph, from, edge_cost))
         .collect();
     let pair_dist: Vec<Vec<i64>> = dijks
         .iter()
@@ -3564,7 +3430,7 @@ fn assemble_plan(
         }
     }
 
-    // 2. Count one-time hazards once and simulate hunger on every pass.
+    // 2. Count travel and one-time hazards for route ranking.
     let total_steps = steps.len().saturating_sub(1);
     let corridor_steps = steps.iter().skip(1).filter(|s| !s.is_room).count();
     let backtrack_steps = steps.iter().skip(1).filter(|s| s.is_backtrack).count();
@@ -3595,7 +3461,27 @@ fn assemble_plan(
         }
     }
 
-    // Hunger checks persist and may fire again, even on the starting tile on a later pass.
+    let expected_units = path_alloc.expected_units;
+    let curios_collected = path_alloc.chosen_by_node.len();
+    let supplies_needed = path_alloc.supplies_needed;
+
+    // Internal travel-vs-detour efficiency rank (strictly internal for candidate ordering)
+    let shovels_stock = snap.supply_count("shovel") as usize;
+    let forward_steps = total_steps.saturating_sub(backtrack_steps);
+    let step_penalty = (forward_steps as i32) * 4 + (backtrack_steps as i32) * 5;
+    let obstacle_penalty = (obstacles.min(shovels_stock) as i32) * 35
+        + (obstacles.saturating_sub(shovels_stock) as i32) * 200;
+    let route_rank = path_alloc.total_routing_weight - step_penalty - obstacle_penalty;
+
+    if obstacles > shovels_stock {
+        let shovel_label = loc.supply_name("shovel");
+        warnings.push(format!(
+            "障碍 ×{obstacles}，背包仅 {shovels_stock} {shovel_label}"
+        ));
+    }
+
+    // Hunger is for reporting only. A check can fire again on a later pass,
+    // including a return to the starting tile.
     let hunger = simulate_path_hunger(
         HungerSimState::from_snapshot(snap),
         node_path.iter().map(|&id| {
@@ -3604,29 +3490,7 @@ fn assemble_plan(
         }),
     );
     let hunger_checks = hunger.triggered_checks;
-    let expected_units = path_alloc.expected_units;
-    let curios_collected = path_alloc.chosen_by_node.len();
-    let supplies_needed = path_alloc.supplies_needed;
-
-    // Internal travel-vs-detour efficiency rank (strictly internal for candidate ordering)
-    let shovels_stock = snap.supply_count("shovel") as usize;
     let food_stock = snap.supply_count("food") as usize;
-    let forward_steps = total_steps.saturating_sub(backtrack_steps);
-    let step_penalty = (forward_steps as i32) * 4 + (backtrack_steps as i32) * 5;
-    let obstacle_penalty = (obstacles.min(shovels_stock) as i32) * 35
-        + (obstacles.saturating_sub(shovels_stock) as i32) * 200;
-    let covered_hunger = (food_stock / 4).min(hunger_checks);
-    let uncovered_hunger = hunger_checks.saturating_sub(covered_hunger);
-    let hunger_penalty = (covered_hunger as i32) * 24 + (uncovered_hunger as i32) * 110;
-    let route_rank =
-        path_alloc.total_routing_weight - step_penalty - obstacle_penalty - hunger_penalty;
-
-    if obstacles > shovels_stock {
-        let shovel_label = loc.supply_name("shovel");
-        warnings.push(format!(
-            "障碍 ×{obstacles}，背包仅 {shovels_stock} {shovel_label}"
-        ));
-    }
     if hunger_checks * 4 > food_stock {
         let food_label = loc.supply_name("food");
         warnings.push(format!(
@@ -3854,11 +3718,53 @@ mod tests {
     use crate::game::demo::build_demo_expedition;
 
     #[test]
-    fn first_leg_keeps_a_costlier_buffered_prefix_for_a_later_check() {
+    fn triggering_a_check_changes_neither_route_rank_nor_fastest_loss() {
+        let mut snap = build_demo_expedition();
+        snap.in_area = "rm_b".into();
+        snap.supplies.remove("food");
+        let graph = TileGraph::from_snapshot(&snap);
+        let path = [
+            graph.index_of[&("rm_b".into(), 0)],
+            graph.index_of[&("cr_d".into(), 0)],
+            graph.index_of[&("cr_d".into(), 1)],
+            graph.index_of[&("cr_d".into(), 2)],
+        ];
+        let score = |snap: &ExpeditionSnapshot| {
+            build_auto_plan_from_path(
+                snap,
+                &graph,
+                PlanMode::FastestQuest,
+                &path,
+                &HashMap::new(),
+                "",
+                Vec::new(),
+                &GameLocalization::fallback_only(),
+            )
+        };
+        snap.hunger_room_buffer = 0;
+        let (active, active_rank) = score(&snap);
+        snap.hunger_room_buffer = 1;
+        let (buffered, buffered_rank) = score(&snap);
+        assert_eq!(
+            (active.hunger_checks, active.buffered_hunger_passes),
+            (1, 0)
+        );
+        assert_eq!(
+            (buffered.hunger_checks, buffered.buffered_hunger_passes),
+            (0, 1)
+        );
+        assert_eq!(active_rank, buffered_rank);
+        assert_eq!(
+            FastestLossKey::new(&active, 0),
+            FastestLossKey::new(&buffered, 0)
+        );
+    }
+
+    #[test]
+    fn shortest_path_keeps_the_cheaper_prefix_before_a_hunger_check() {
         let mut snap = build_demo_expedition();
         snap.in_area = "cr_b".into();
         snap.in_tile_index = Some(3);
-        snap.hunger_room_buffer = 1;
         let mut graph = TileGraph::from_snapshot(&snap);
         let start = graph.resolve_start_node(&snap).unwrap();
         let id = |area: &str, tile| graph.index_of[&(area.to_owned(), tile)];
@@ -3868,26 +3774,26 @@ mod tests {
         let merge = id("cr_d", 1);
         let check = id("cr_d", 2);
 
-        // Both branches meet one step before the check. The longer branch
-        // returns to the room we came from, keeping the last buffer charge.
+        // Both branches merge one step before the same hunger check.
+        assert_eq!(graph.nodes[check].content, TileContent::HungerCheck);
         graph.adj[start] = vec![other, turn];
         graph.adj[other] = vec![merge];
         graph.adj[turn] = vec![origin];
         graph.adj[origin] = vec![merge];
         graph.adj[merge] = vec![check];
         graph.adj[check].clear();
-        let paths = run_dijkstra_hunger_aware(&snap, &graph, start, |v, triggered| {
-            Some(profit_step_cost(graph.nodes[v].content, 0, 0, triggered))
+        let paths = run_dijkstra(&graph, start, |v| {
+            Some(profit_step_cost(graph.nodes[v].content, 0))
         });
         assert_eq!(paths.dist[merge], 8);
         assert_eq!(
             paths.reconstruct_path(start, merge),
             Some(vec![start, other, merge])
         );
-        assert_eq!(paths.dist[check], 16);
+        assert_eq!(paths.dist[check], 12);
         assert_eq!(
             paths.reconstruct_path(start, check),
-            Some(vec![start, turn, origin, merge, check])
+            Some(vec![start, other, merge, check])
         );
     }
 }

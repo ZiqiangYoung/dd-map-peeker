@@ -1949,26 +1949,17 @@ mod fastest_loss {
     }
 
     #[test]
-    fn uncovered_losses_outweigh_distance_and_covered_supplies() {
-        for (direct, covered, shovels, food) in
-            [(Obstacle, HungerCheck, 0, 4), (HungerCheck, Obstacle, 1, 0)]
-        {
-            let mut snap = crossing(direct, 12);
-            stock(&mut snap, shovels, food);
-            assert_crossing(&plan(&snap), "bypass", 19);
-            snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = covered;
-            assert_crossing(&plan(&snap), "bypass", 19);
-        }
-    }
-
-    #[test]
-    fn covered_supplies_outweigh_distance() {
-        for event in [Obstacle, HungerCheck] {
-            let mut snap = crossing(event, 12);
-            stock(&mut snap, 2, 8);
-            let route = plan(&snap);
-            assert_crossing(&route, "bypass", 19);
-            assert_eq!((route.obstacles, route.hunger_checks), (0, 0));
+    fn avoiding_obstacles_outweighs_distance_even_with_shovels() {
+        let mut snap = crossing(Obstacle, 12);
+        for shovels in [0, 1] {
+            stock(&mut snap, shovels, 0);
+            for event in [Empty, HungerCheck] {
+                snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = event;
+                let route = plan(&snap);
+                assert_crossing(&route, "bypass", 19);
+                assert_eq!(route.obstacles, 0);
+                assert_eq!(route.hunger_checks, usize::from(event == HungerCheck));
+            }
         }
     }
 
@@ -1987,32 +1978,32 @@ mod fastest_loss {
     }
 
     #[test]
-    fn equal_supply_cost_prefers_the_shorter_crossing() {
+    fn equal_obstacles_prefer_the_shorter_crossing_even_with_hunger() {
         let mut snap = crossing(Obstacle, 1);
-        stock(&mut snap, 1, 4);
-        snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = HungerCheck;
-        let route = plan(&snap);
-        assert_crossing(&route, "cr_a", 7);
-        assert_eq!((route.obstacles, route.hunger_checks), (1, 0));
+        snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = Obstacle;
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[3].content = HungerCheck;
+        for shovels in [0, 1] {
+            stock(&mut snap, shovels, 0);
+            let route = plan(&snap);
+            assert_crossing(&route, "cr_a", 7);
+            assert_eq!((route.obstacles, route.hunger_checks), (1, 1));
+        }
     }
 
     #[test]
-    fn last_shovel_changes_the_route() {
+    fn fewer_obstacles_win_even_when_the_party_has_enough_shovels() {
         let mut snap = crossing(Obstacle, 1);
         snap.map.areas.get_mut("cr_a").unwrap().tiles[3].content = Obstacle;
         let bypass = &mut snap.map.areas.get_mut("bypass").unwrap().tiles;
         bypass[1].content = Obstacle;
         bypass[3].content = HungerCheck;
 
-        stock(&mut snap, 2, 4);
-        let direct = plan(&snap);
-        assert_crossing(&direct, "cr_a", 7);
-        assert_eq!(direct.obstacles, 2);
-
-        stock(&mut snap, 1, 4);
-        let route = plan(&snap);
-        assert_crossing(&route, "bypass", 8);
-        assert_eq!((route.obstacles, route.hunger_checks), (1, 1));
+        for shovels in [1, 2] {
+            stock(&mut snap, shovels, 4);
+            let route = plan(&snap);
+            assert_crossing(&route, "bypass", 8);
+            assert_eq!((route.obstacles, route.hunger_checks), (1, 1));
+        }
     }
 
     fn add_room(snap: &mut ExpeditionSnapshot, id: &str, content: TileContent) {
@@ -2037,9 +2028,10 @@ mod fastest_loss {
         snap.map.areas.insert(hall.id.clone(), hall);
     }
 
-    // Six steps via A -- H -- C -- D -- H -- B. Entering C and D consumes
-    // both buffer rooms before the second check. The original cr_a takes seven.
-    fn two_checks() -> ExpeditionSnapshot {
+    #[test]
+    fn running_out_of_food_changes_only_the_warning() {
+        // Six steps via A -- H -- C -- D -- H -- B. Entering C and D consumes
+        // both buffer rooms before the second check. The original cr_a takes seven.
         let mut snap = bounty_corridor();
         snap.hunger_room_buffer = 0;
         add_room(&mut snap, "rm_c", EmptyRoom);
@@ -2052,38 +2044,19 @@ mod fastest_loss {
         }
         snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = QuestRoom;
         snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = Obstacle;
-        snap
-    }
 
-    #[test]
-    fn one_starvation_beats_hand_digging_but_two_do_not() {
-        let mut snap = crossing(Obstacle, 12);
-        stock(&mut snap, 0, 0);
-        snap.map.areas.get_mut("bypass").unwrap().tiles[2].content = HungerCheck;
-        let one = plan(&snap);
-        assert_crossing(&one, "bypass", 19);
-        assert_eq!((one.obstacles, one.hunger_checks), (0, 1));
-
-        let mut snap = two_checks();
-        stock(&mut snap, 0, 0);
-        let two = plan(&snap);
-        assert_crossing(&two, "cr_a", 7);
-        assert_eq!((two.obstacles, two.hunger_checks), (1, 0));
-    }
-
-    #[test]
-    fn last_meal_changes_the_route() {
-        let mut snap = two_checks();
-        snap.map.areas.get_mut("cr_a").unwrap().tiles[3].content = HungerCheck;
-        stock(&mut snap, 1, 8);
-        let short = plan(&snap);
-        assert_eq!(short.total_steps, 6);
-        assert_eq!((short.hunger_checks, short.buffered_hunger_passes), (2, 0));
-
-        stock(&mut snap, 1, 4);
-        let route = plan(&snap);
-        assert_crossing(&route, "cr_a", 7);
-        assert_eq!((route.obstacles, route.hunger_checks), (1, 1));
+        for food in [0, 4, 7, 8] {
+            stock(&mut snap, 1, food);
+            let route = plan(&snap);
+            assert_eq!((route.total_steps, route.obstacles), (6, 0));
+            assert_eq!((route.hunger_checks, route.buffered_hunger_passes), (2, 0));
+            let warning = route.warnings.iter().find(|w| w.contains("饥饿"));
+            assert_eq!(warning.is_some(), food < 8);
+            if let Some(warning) = warning {
+                assert!(warning.contains("饥饿 ×2 (需 8 "));
+                assert!(warning.ends_with(&format!("仅剩 {food}")));
+            }
+        }
     }
 
     #[test]
@@ -3140,24 +3113,24 @@ mod hunger_routing {
     }
 
     #[test]
-    fn all_modes_take_buffered_shortcut_but_bypass_active_check_without_food() {
+    fn all_modes_keep_the_shortcut_regardless_of_hunger_buffer_or_food() {
         let mut snap = bounty_corridor();
-        snap.supplies.remove("food");
         snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::QuestRoom;
-        snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::HungerCheck;
         add_bypass(&mut snap, 1);
-        for buffer in [2, 0] {
+        for (content, buffer, food, checks, passes, shortage) in [
+            (TileContent::Empty, 0, 0, 0, 0, false),
+            (TileContent::HungerCheck, 0, 0, 1, 0, true),
+            (TileContent::HungerCheck, 0, 4, 1, 0, false),
+            (TileContent::HungerCheck, 2, 0, 0, 1, false),
+        ] {
+            snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = content;
             snap.hunger_room_buffer = buffer;
+            set_supply_stock(&mut snap, "food", "食物", food);
             recompute_stats_and_alerts(&mut snap);
             for mode in PLAN_MODES {
                 let plan = compute_auto_plan(&snap, mode).unwrap();
-                if buffer == 2 {
-                    assert_crossing(&plan, "cr_a", 7);
-                    assert_plan_hunger(&plan, 0, 1, false);
-                } else {
-                    assert_crossing(&plan, "bypass", 8);
-                    assert_plan_hunger(&plan, 0, 0, false);
-                }
+                assert_crossing(&plan, "cr_a", 7);
+                assert_plan_hunger(&plan, checks, passes, shortage);
             }
         }
     }
@@ -3249,7 +3222,7 @@ mod hunger_routing {
     }
 
     #[test]
-    fn hunger_checks_follow_the_chosen_quest_branch_order() {
+    fn all_modes_keep_branch_order_when_a_check_fires_again_on_return() {
         // Visiting the shorter branch first triggers H again on the return.
         // F -- E -- H -- B -- C -- D -- J -- I
         let mut snap = empty_map(
@@ -3262,34 +3235,29 @@ mod hunger_routing {
         for id in ["rm_f", "rm_i"] {
             snap.map.areas.get_mut(id).unwrap().tiles[0].content = TileContent::QuestRoom;
         }
-        snap.map.areas.get_mut("cr_d").unwrap().tiles[2].content = TileContent::HungerCheck;
-        set_supply_stock(&mut snap, "food", "食物", 8);
-        recompute_stats_and_alerts(&mut snap);
-        assert_eq!(snap.stats.hunger_checks, 1);
+        set_supply_stock(&mut snap, "food", "食物", 4);
+        fn path(plan: &AutoRoutePlan) -> Vec<(&str, usize)> {
+            plan.steps
+                .iter()
+                .map(|s| (s.area_id.as_str(), s.tile_index))
+                .collect()
+        }
         for mode in PLAN_MODES {
-            let plan = compute_auto_plan(&snap, mode).unwrap();
-            let crossings: Vec<_> = plan
-                .steps
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.area_id == "cr_d" && s.tile_index == 2)
-                .map(|(i, _)| i)
-                .collect();
-            if mode == PlanMode::FastestQuest {
-                // Finish on the shorter branch to save a meal.
-                assert_eq!(crossings.len(), 1);
-                assert_eq!(plan.steps.last().unwrap().area_id, "rm_f");
-                assert_plan_hunger(&plan, 1, 0, false);
-                continue;
+            snap.map.areas.get_mut("cr_d").unwrap().tiles[2].content = TileContent::Empty;
+            snap.hunger_room_buffer = 0;
+            recompute_stats_and_alerts(&mut snap);
+            let baseline = compute_auto_plan(&snap, mode).unwrap();
+            assert_plan_hunger(&baseline, 0, 0, false);
+            assert_eq!(baseline.steps.last().unwrap().area_id, "rm_i");
+
+            snap.map.areas.get_mut("cr_d").unwrap().tiles[2].content = TileContent::HungerCheck;
+            for (buffer, checks, passes, shortage) in [(0, 2, 0, true), (2, 1, 1, false)] {
+                snap.hunger_room_buffer = buffer;
+                recompute_stats_and_alerts(&mut snap);
+                let plan = compute_auto_plan(&snap, mode).unwrap();
+                assert_eq!(path(&plan), path(&baseline), "{mode:?}, buffer {buffer}");
+                assert_plan_hunger(&plan, checks, passes, shortage);
             }
-            assert_eq!(crossings.len(), 2, "{mode:?}");
-            let rooms: Vec<_> = plan.steps[crossings[0]..crossings[1]]
-                .iter()
-                .filter(|s| s.is_room)
-                .map(|s| s.area_id.as_str())
-                .collect();
-            assert_eq!(rooms, ["rm_e", "rm_f", "rm_e"]);
-            assert_plan_hunger(&plan, 2, 0, false);
         }
     }
 }
