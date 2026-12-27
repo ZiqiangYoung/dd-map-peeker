@@ -288,6 +288,21 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["state"]["status"], "active");
     assert_eq!(json["state"]["snapshot"]["dungeon_id"], "crypts");
+    let snapshot = &json["state"]["snapshot"];
+    assert_eq!(snapshot["hunger_room_buffer"], 0);
+    assert_eq!(snapshot["retreat_room"], "rm_b");
+    assert_eq!(snapshot["stats"]["hunger_checks"], 2);
+    assert_eq!(snapshot["stats"]["buffered_hunger_checks"], 0);
+    let tiles = &snapshot["map"]["areas"]["cr_i"]["tiles"];
+    assert_eq!(
+        tiles[1]["hunger_risk"],
+        serde_json::json!({
+            "status": "active",
+            "min_rooms_to_reach": 1,
+            "buffer_on_arrival": -1
+        })
+    );
+    assert!(tiles[0].get("hunger_risk").is_none());
     assert_eq!(
         json["state"]["snapshot"]["stats"]["battles_list"]
             .as_array()
@@ -332,6 +347,8 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let route: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(route["to_area"], "sec0");
+    assert_eq!(route["hunger_checks"], 1);
+    assert_eq!(route["buffered_hunger_passes"], 0);
 
     // 4. Optimal auto-route planning APIs
     let resp = app
@@ -350,6 +367,8 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(plan["mode"], "fastest_quest");
+    assert_eq!(plan["hunger_checks"], 1);
+    assert_eq!(plan["buffered_hunger_passes"], 0);
     assert_eq!(plan["mode_name"], "速通撤离");
     assert_eq!(plan["unscouted_traps"], 1);
     assert_eq!(plan["extra_battles"], 1);
@@ -380,6 +399,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(plan["mode"], "safe_max_profit");
+    assert!(plan["buffered_hunger_passes"].is_u64());
     assert_eq!(plan["mode_name"], "潜行搜刮");
     assert_eq!(plan["battles"], 4);
     assert_eq!(plan["extra_battles"], 0);
@@ -420,6 +440,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let bounty_plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(bounty_plan["mode"], "bounty_raid");
+    assert!(bounty_plan["buffered_hunger_passes"].is_u64());
     assert_eq!(bounty_plan["mode_name"], "赏金攻坚");
     assert_eq!(
         bounty_plan["mode_tagline"],
@@ -1841,6 +1862,29 @@ fn room_objectives_only_mark_an_actually_selected_curio() {
     }
 }
 
+// The original corridor takes seven steps from rm_a to rm_b.
+fn add_bypass(snap: &mut ExpeditionSnapshot, extra_steps: usize) {
+    let mut bypass = snap.map.areas["cr_a"].clone();
+    bypass.id = "bypass".into();
+    let empty = bypass.tiles[2].clone();
+    let exit = bypass.tiles.pop().unwrap();
+    bypass.tiles[1] = empty.clone();
+    bypass.tiles.resize(bypass.tiles.len() + extra_steps, empty);
+    bypass.tiles.push(exit);
+    for (i, tile) in bypass.tiles.iter_mut().enumerate() {
+        tile.index = i;
+        tile.key = format!("tile{i}");
+    }
+    snap.map.areas.insert(bypass.id.clone(), bypass);
+}
+
+fn assert_crossing(plan: &AutoRoutePlan, via: &str, steps: usize) {
+    assert_eq!(plan.total_steps, steps, "{}", plan.summary);
+    assert_eq!(plan.steps[0].area_id, "rm_a");
+    assert!(plan.steps[1..steps].iter().all(|s| s.area_id == via));
+    assert_eq!(plan.steps[steps].area_id, "rm_b");
+}
+
 mod trap_routing {
     use super::*;
 
@@ -1853,22 +1897,6 @@ mod trap_routing {
         trap.content = TileContent::Trap;
         trap.knowledge = knowledge;
         snap
-    }
-
-    // The original corridor takes seven steps from rm_a to rm_b.
-    fn add_bypass(snap: &mut ExpeditionSnapshot, extra_steps: usize) {
-        let mut bypass = snap.map.areas["cr_a"].clone();
-        bypass.id = "bypass".into();
-        let empty = bypass.tiles[2].clone();
-        let exit = bypass.tiles.pop().unwrap();
-        bypass.tiles[1] = empty.clone();
-        bypass.tiles.resize(bypass.tiles.len() + extra_steps, empty);
-        bypass.tiles.push(exit);
-        for (i, tile) in bypass.tiles.iter_mut().enumerate() {
-            tile.index = i;
-            tile.key = format!("tile{i}");
-        }
-        snap.map.areas.insert(bypass.id.clone(), bypass);
     }
 
     fn quest_with_bypass(knowledge: Knowledge, extra_steps: usize) -> ExpeditionSnapshot {
@@ -1895,13 +1923,6 @@ mod trap_routing {
         } else {
             assert!(plan.summary.contains(&format!("{unseen} 未侦查陷阱")));
         }
-    }
-
-    fn assert_crossing(plan: &AutoRoutePlan, via: &str, steps: usize) {
-        assert_eq!(plan.total_steps, steps, "{}", plan.summary);
-        assert_eq!(plan.steps[0].area_id, "rm_a");
-        assert!(plan.steps[1..steps].iter().all(|s| s.area_id == via));
-        assert_eq!(plan.steps[steps].area_id, "rm_b");
     }
 
     #[test]
@@ -2703,4 +2724,284 @@ fn courtyard_uses_blood_overrides_and_only_valid_chest_interactions() {
     assert_eq!(flower.expected_loot.heirloom, 9.84); // (2 + 48/178) * 26/6
     assert_eq!(plan.expected_loot.heirloom, 11.0); // round after summing
     assert_eq!(plan.expected_loot.wealth, 1.99); // 1 + 2 * 88/178
+}
+
+mod hunger_routing {
+    use super::*;
+    use dd_map_peeker::game::hunger::HungerSimState;
+    use dd_map_peeker::game::loader::recompute_stats_and_alerts;
+    use dd_map_peeker::game::model::{HungerRiskStatus, TileHungerRisk};
+    use dd_map_peeker::game::pathfinder::{RoutePlan, compute_route_for_snapshot};
+
+    // Keep the demo doors and tile indices but remove incidental loot and hazards.
+    fn empty_map(start: &str, areas: &[&str]) -> ExpeditionSnapshot {
+        let mut snap = build_demo_expedition();
+        snap.in_area = start.into();
+        snap.retreat_room = Some(start.into());
+        snap.map.areas.retain(|id, _| areas.contains(&id.as_str()));
+        for area in snap.map.areas.values_mut() {
+            for tile in &mut area.tiles {
+                tile.content = if area.kind == AreaKind::Room {
+                    TileContent::EmptyRoom
+                } else {
+                    TileContent::Empty
+                };
+                tile.curio = None;
+                tile.encounter = None;
+                tile.hunger_risk = None;
+            }
+        }
+        snap
+    }
+
+    // A -- H1 -- B -------- C
+    fn chain(buffer: i32) -> ExpeditionSnapshot {
+        let mut snap = empty_map("rm_a", &["rm_a", "cr_a", "rm_b", "cr_b", "rm_c"]);
+        snap.hunger_room_buffer = buffer;
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::from_code(8);
+        snap.map.areas.get_mut("rm_c").unwrap().tiles[0].content = TileContent::QuestRoom;
+        recompute_stats_and_alerts(&mut snap);
+        snap
+    }
+
+    fn assert_plan_hunger(plan: &AutoRoutePlan, checks: usize, passes: usize, shortage: bool) {
+        assert!(plan.feasible, "{:?}: {}", plan.mode, plan.summary);
+        assert_eq!(plan.hunger_checks, checks, "{:?}", plan.mode);
+        assert_eq!(plan.buffered_hunger_passes, passes, "{:?}", plan.mode);
+        let warning = plan.warnings.iter().find(|w| w.contains("饥饿"));
+        assert_eq!(
+            warning.is_some(),
+            shortage,
+            "{:?}: {:?}",
+            plan.mode,
+            plan.warnings
+        );
+        if let Some(warning) = warning {
+            assert!(warning.contains(&format!("饥饿 ×{checks}")));
+            assert!(warning.contains(&format!("需 {} ", checks * 4)));
+        }
+    }
+
+    #[test]
+    fn snapshot_routes_respect_signed_buffers_and_skip_the_standing_tile() {
+        for (buffer, checks, passes) in [(2, 0, 1), (1, 0, 1), (0, 1, 0), (-1, 1, 0)] {
+            let mut snap = chain(buffer);
+            let route = compute_route_for_snapshot(&snap, "cr_a", Some(1)).unwrap();
+            assert_eq!(
+                (route.hunger_checks, route.buffered_hunger_passes),
+                (checks, passes)
+            );
+            snap.in_area = "cr_a".into();
+            snap.in_tile_index = Some(1);
+            for (target, tile) in [("cr_a", Some(1)), ("rm_b", None)] {
+                let route = compute_route_for_snapshot(&snap, target, tile).unwrap();
+                assert_eq!((route.hunger_checks, route.buffered_hunger_passes), (0, 0));
+            }
+        }
+    }
+
+    // Replay actual route tiles to carry the party state between successive saves.
+    fn walk_to(snap: &mut ExpeditionSnapshot, area: &str, tile: Option<usize>) -> RoutePlan {
+        let route = compute_route_for_snapshot(snap, area, tile).unwrap();
+        let mut state = HungerSimState::from_snapshot(snap);
+        for pair in route.tiles.windows(2) {
+            let next = &pair[1];
+            let area = &snap.map.areas[&next.area_id];
+            state.step(
+                &pair[0].area_id,
+                &area.id,
+                area.kind == AreaKind::Room,
+                area.tiles[next.tile_index].content,
+            );
+        }
+        let end = route.tiles.last().unwrap();
+        snap.in_area = end.area_id.clone();
+        snap.in_tile_index = Some(end.tile_index);
+        snap.hunger_room_buffer = state.buffer;
+        snap.retreat_room = state.last_room;
+        recompute_stats_and_alerts(snap);
+        route
+    }
+
+    #[test]
+    fn buffered_tile_fires_on_return_then_stays_on_map_and_rebuffers() {
+        for initial in [2, 1] {
+            let mut snap = chain(initial);
+            let first = walk_to(&mut snap, "rm_c", None);
+            assert_eq!((first.hunger_checks, first.buffered_hunger_passes), (0, 1));
+            assert_eq!(first.areas, ["rm_a", "cr_a", "rm_b", "cr_b", "rm_c"]);
+            assert_eq!(snap.hunger_room_buffer, initial - 2);
+            assert!(snap.map.areas["cr_a"].tiles[1].is_active_hunger());
+
+            let back = walk_to(&mut snap, "cr_a", Some(1));
+            assert_eq!((back.hunger_checks, back.buffered_hunger_passes), (1, 0));
+            assert_eq!(snap.hunger_room_buffer, 2);
+            assert_eq!(snap.retreat_room.as_deref(), Some("rm_b"));
+            let tile = &snap.map.areas["cr_a"].tiles[1];
+            assert_eq!(tile.content, TileContent::HungerCheck);
+            assert_eq!(
+                tile.hunger_risk,
+                Some(TileHungerRisk {
+                    status: HungerRiskStatus::Buffered,
+                    min_rooms_to_reach: 0,
+                    buffer_on_arrival: 2,
+                })
+            );
+
+            // B is the retreat room even though A is the default corridor origin.
+            let turn = walk_to(&mut snap, "rm_b", None);
+            assert_eq!((turn.hunger_checks, turn.buffered_hunger_passes), (0, 0));
+            assert_eq!(snap.hunger_room_buffer, 2);
+            let again = walk_to(&mut snap, "cr_a", Some(1));
+            assert_eq!((again.hunger_checks, again.buffered_hunger_passes), (0, 1));
+        }
+    }
+
+    #[test]
+    fn all_modes_take_buffered_shortcut_but_bypass_active_check_without_food() {
+        let mut snap = bounty_corridor();
+        snap.supplies.remove("food");
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::QuestRoom;
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::HungerCheck;
+        add_bypass(&mut snap, 1);
+        for buffer in [2, 0] {
+            snap.hunger_room_buffer = buffer;
+            recompute_stats_and_alerts(&mut snap);
+            for mode in PLAN_MODES {
+                let plan = compute_auto_plan(&snap, mode).unwrap();
+                if buffer == 2 {
+                    assert_crossing(&plan, "cr_a", 7);
+                    assert_plan_hunger(&plan, 0, 1, false);
+                } else {
+                    assert_crossing(&plan, "bypass", 8);
+                    assert_plan_hunger(&plan, 0, 0, false);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_modes_warn_for_an_unavoidable_check_without_food() {
+        let mut snap = chain(0);
+        snap.supplies.remove("food");
+        for mode in PLAN_MODES {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            assert_eq!(plan.steps.last().unwrap().area_id, "rm_c");
+            assert_plan_hunger(&plan, 1, 0, true);
+        }
+    }
+
+    #[test]
+    fn retreat_room_decides_whether_the_last_buffer_survives_a_corridor_start() {
+        // Start past H1 and head into B, then cross H2 on the way to C.
+        let mut snap = chain(1);
+        snap.in_area = "cr_a".into();
+        snap.in_tile_index = Some(3);
+        snap.supplies.remove("food");
+        snap.map.areas.get_mut("cr_b").unwrap().tiles[2].content = TileContent::HungerCheck;
+        for (origin, rooms, buffer, checks, passes) in [("rm_a", 1, 0, 1, 0), ("rm_b", 0, 1, 0, 1)]
+        {
+            snap.retreat_room = Some(origin.into());
+            recompute_stats_and_alerts(&mut snap);
+            let risk = snap.map.areas["cr_b"].tiles[2].hunger_risk.unwrap();
+            assert_eq!(risk.min_rooms_to_reach, rooms);
+            assert_eq!(risk.buffer_on_arrival, buffer);
+            let route = compute_route_for_snapshot(&snap, "rm_c", None).unwrap();
+            assert_eq!(
+                (route.hunger_checks, route.buffered_hunger_passes),
+                (checks, passes)
+            );
+            for mode in PLAN_MODES {
+                let plan = compute_auto_plan(&snap, mode).unwrap();
+                assert_plan_hunger(&plan, checks, passes, checks > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn adjacent_checks_serialize_one_trigger_and_one_buffered_pass() {
+        let mut snap = chain(0);
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::HungerCheck;
+        let route = compute_route_from_tile(&snap.map, "cr_a", Some(0), "cr_a", Some(2)).unwrap();
+        let plan = compute_auto_plan(&snap, PlanMode::FastestQuest).unwrap();
+        for json in [
+            serde_json::to_value(route).unwrap(),
+            serde_json::to_value(plan).unwrap(),
+        ] {
+            assert_eq!(json["hunger_checks"], 1);
+            assert_eq!(json["buffered_hunger_passes"], 1);
+        }
+
+        snap.hunger_room_buffer = 2;
+        recompute_stats_and_alerts(&mut snap);
+        let json = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json["stats"]["buffered_hunger_checks"], 2);
+        assert_eq!(
+            json["map"]["areas"]["cr_a"]["tiles"][2]["hunger_risk"],
+            serde_json::json!({
+                "status": "buffered",
+                "min_rooms_to_reach": 0,
+                "buffer_on_arrival": 2
+            })
+        );
+    }
+
+    #[test]
+    fn one_meal_covers_two_checks_separated_by_one_room() {
+        let mut snap = chain(0);
+        set_supply_stock(&mut snap, "food", "食物", 4);
+        snap.map.areas.get_mut("cr_b").unwrap().tiles[2].content = TileContent::HungerCheck;
+        recompute_stats_and_alerts(&mut snap);
+        // Map risks are independent. On the path, H1 resets the buffer before B.
+        assert_eq!(snap.stats.hunger_checks, 2);
+        let route = compute_route_for_snapshot(&snap, "rm_c", None).unwrap();
+        let legacy = compute_route(&snap.map, "rm_a", "rm_c").unwrap();
+        for path in [route, legacy] {
+            assert_eq!((path.hunger_checks, path.buffered_hunger_passes), (1, 1));
+        }
+        for mode in PLAN_MODES {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            assert_eq!(plan.steps.last().unwrap().area_id, "rm_c");
+            assert_plan_hunger(&plan, 1, 1, false);
+        }
+    }
+
+    #[test]
+    fn all_modes_charge_the_same_tile_twice_after_visiting_other_rooms() {
+        // Two quest branches from B. Visit the shorter branch first, then
+        // return through the same check on the way to the farther objective.
+        // F -- E -- H -- B -- C -- D -- J -- I
+        let mut snap = empty_map(
+            "rm_b",
+            &[
+                "rm_f", "cr_e", "rm_e", "cr_d", "rm_b", "cr_b", "rm_c", "cr_c", "rm_d", "cr_l",
+                "rm_j", "cr_k", "rm_i",
+            ],
+        );
+        for id in ["rm_f", "rm_i"] {
+            snap.map.areas.get_mut(id).unwrap().tiles[0].content = TileContent::QuestRoom;
+        }
+        snap.map.areas.get_mut("cr_d").unwrap().tiles[2].content = TileContent::HungerCheck;
+        set_supply_stock(&mut snap, "food", "食物", 8);
+        recompute_stats_and_alerts(&mut snap);
+        assert_eq!(snap.stats.hunger_checks, 1);
+        for mode in PLAN_MODES {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            let crossings: Vec<_> = plan
+                .steps
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.area_id == "cr_d" && s.tile_index == 2)
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(crossings.len(), 2, "{mode:?}");
+            let rooms: Vec<_> = plan.steps[crossings[0]..crossings[1]]
+                .iter()
+                .filter(|s| s.is_room)
+                .map(|s| s.area_id.as_str())
+                .collect();
+            assert_eq!(rooms, ["rm_e", "rm_f", "rm_e"]);
+            assert_plan_hunger(&plan, 2, 0, false);
+        }
+    }
 }

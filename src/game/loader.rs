@@ -1115,13 +1115,15 @@ mod tests {
             .unwrap()
         };
         let inventory = object([("hunger_room_buffer", Int(2))]);
-        let snap = load(object([
-            ("retreat_room", Str("rm_a".into())),
-            ("hunger_room_buffer", Int(-1)),
-            ("inventory", inventory.clone()),
-        ]));
-        assert_eq!(snap.retreat_room.as_deref(), Some("rm_a"));
-        assert_eq!(snap.hunger_room_buffer, -1);
+        for buffer in [2, 1, 0, -1] {
+            let snap = load(object([
+                ("retreat_room", Str("rm_a".into())),
+                ("hunger_room_buffer", Int(buffer)),
+                ("inventory", inventory.clone()),
+            ]));
+            assert_eq!(snap.retreat_room.as_deref(), Some("rm_a"));
+            assert_eq!(snap.hunger_room_buffer, buffer);
+        }
         let snap = load(object([
             ("retreat_room", Str("none".into())),
             ("inventory", inventory),
@@ -1136,7 +1138,7 @@ mod tests {
     #[test]
     fn food_warning_counts_and_targets_only_active_checks() {
         let mut snap = build_demo_expedition();
-        snap.supplies.remove("food");
+        snap.supplies.get_mut("food").unwrap().amount = 0;
         snap.hunger_room_buffer = 1;
         recompute_stats_and_alerts(&mut snap);
         assert_eq!(snap.stats.hunger_checks, 1);
@@ -1154,12 +1156,29 @@ mod tests {
             .unwrap();
         assert_eq!(alert.target_area.as_deref(), Some("cr_i"));
         assert_eq!(alert.target_tile_key.as_deref(), Some("tile1"));
+        assert!(alert.message.contains("1 处"));
         assert!(alert.message.contains("约需 4 份"));
 
+        // One ration per hero covers the active check even with another tile listed.
+        snap.supplies.get_mut("food").unwrap().amount = 4;
+        recompute_stats_and_alerts(&mut snap);
+        assert!(!snap.alerts.iter().any(|a| a.message.contains("饥饿")));
+
+        snap.supplies.remove("food");
         snap.hunger_room_buffer = 2;
         recompute_stats_and_alerts(&mut snap);
         assert_eq!(snap.stats.hunger_checks, 0);
         assert_eq!(snap.stats.buffered_hunger_checks, 2);
+        assert_eq!(snap.stats.hunger_list.len(), 2);
+        for (id, rooms) in [("cr_d", 2), ("cr_i", 1)] {
+            let item = snap
+                .stats
+                .hunger_list
+                .iter()
+                .find(|o| o.area_id == id)
+                .unwrap();
+            assert!(item.summary.contains(&format!("缓冲 {rooms} 个房间")));
+        }
         assert!(!snap.alerts.iter().any(|a| a.message.contains("饥饿")));
     }
 
