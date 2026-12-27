@@ -190,6 +190,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(html.contains("id=\"followPartyStatus\""));
     assert!(html.contains("id=\"btnKeepAwake\""));
     assert!(html.contains("id=\"planSupplies\""));
+    assert!(html.contains(r#"<span class="plan-opt-badge">最小战损</span>"#));
     assert!(html.contains("/static/style.css"));
 
     let resp = app
@@ -210,7 +211,10 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(js.contains("dd_map_peeker_follow_party_v1"));
     assert!(js.contains("getVisibleViewportRect"));
     assert!(js.contains("plan.unscouted_traps"));
-    for mode in [PlanMode::SafeMaxProfit, PlanMode::BountyRaid] {
+    assert!(
+        js.contains(r#"plan.extra_battles === 0 ? "mandatory" : isBounty ? "bounty" : "danger""#)
+    );
+    for mode in PLAN_MODES {
         let tagline = mode.tagline_zh();
         assert!(html.contains(tagline), "missing {mode:?} description in /");
         assert!(js.contains(tagline), "missing {mode:?} tagline in app.js");
@@ -249,6 +253,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .await
         .unwrap();
     let css = std::str::from_utf8(&body).unwrap();
+    assert!(css.contains(".route-pill.mandatory"));
     assert!(css.split('}').any(|rule| {
         rule.contains(".formation-grid {")
             && rule.contains("grid-template-columns: repeat(4, minmax(0, 1fr))")
@@ -375,6 +380,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert_eq!(plan["hunger_checks"], 0);
     assert_eq!(plan["buffered_hunger_passes"], 0);
     assert_eq!(plan["mode_name"], "速通撤离");
+    assert_eq!(plan["mode_tagline"], PlanMode::FastestQuest.tagline_zh());
     assert_eq!(plan["unscouted_traps"], 0);
     assert_eq!(plan["extra_battles"], 0);
     let stops = plan["waypoints"].as_array().unwrap();
@@ -406,6 +412,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert_eq!(plan["mode"], "safe_max_profit");
     assert!(plan["buffered_hunger_passes"].is_u64());
     assert_eq!(plan["mode_name"], "潜行搜刮");
+    assert_eq!(plan["mode_tagline"], PlanMode::SafeMaxProfit.tagline_zh());
     assert_eq!(plan["battles"], 4);
     assert_eq!(plan["extra_battles"], 0);
     assert!(plan.get("estimated_profit").is_none());

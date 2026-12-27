@@ -34,7 +34,9 @@ impl PlanMode {
 
     pub fn tagline_zh(self) -> &'static str {
         match self {
-            Self::FastestQuest => "直奔任务目标，沿途只搜刮无副作用的祖产与金币宝石",
+            Self::FastestQuest => {
+                "以最小战损完成任务，优先避开战斗、未侦查陷阱与额外损耗，沿途只搜刮无副作用的祖产与金币宝石"
+            }
             Self::SafeMaxProfit => {
                 "不增加战斗与未侦查陷阱，只搜刮无副作用的祖产与金币宝石，优先祖产"
             }

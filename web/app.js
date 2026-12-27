@@ -1901,7 +1901,7 @@
     fastest_quest: {
       icon: "⚡",
       name: "速通撤离",
-      tagline: "直奔任务目标，沿途只搜刮无副作用的祖产与金币宝石",
+      tagline: "以最小战损完成任务，优先避开战斗、未侦查陷阱与额外损耗，沿途只搜刮无副作用的祖产与金币宝石",
       forwardStroke: "rgba(248, 206, 86, 0.96)",
       backtrackStroke: "rgba(255, 162, 74, 0.95)",
       turnFill: "rgba(56, 30, 10, 0.96)",
@@ -2158,11 +2158,7 @@
       }
       metrics.push(`<span class="route-pill">${plan.total_steps} 步</span>`);
       const hazardCls =
-        isProfit || isBounty
-          ? plan.extra_battles > 0
-            ? "bounty"
-            : "mandatory"
-          : "danger";
+        plan.extra_battles === 0 ? "mandatory" : isBounty ? "bounty" : "danger";
       const battleCls = plan.battles === 0 ? "ok" : hazardCls;
       metrics.push(`<span class="route-pill ${battleCls}">${plan.battles} 战</span>`);
       if (unscoutedTraps > 0) {
