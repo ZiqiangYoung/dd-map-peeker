@@ -570,7 +570,7 @@
   }
 
   // =========================================================================
-  // Dynamic Layout Occlusion & Camera Insets (Zero Overlap Guarantee)
+  // Dynamic Layout Occlusion & Camera Framing
   // =========================================================================
 
   function syncBottomSheetVisibility() {
@@ -590,6 +590,7 @@
     el.inspectBackToPlan.classList.toggle("hidden", !(showInspect && state.autoPlan));
 
     syncFloatingControlsAndInsets();
+    wakeRenderer();
   }
 
   function measureBottomOcclusionPx() {
@@ -600,14 +601,8 @@
     if (isDesktop) return 28;
 
     let minTop = stageRect.height;
-    const candidates = [el.bottomDock];
-    if (!el.inspectCard.classList.contains("hidden")) {
-      candidates.push(el.inspectCard);
-    } else if (!el.planMenu.classList.contains("hidden")) {
-      candidates.push(el.planMenu);
-    } else if (!el.planCard.classList.contains("hidden")) {
-      candidates.push(el.planCard);
-    } else if (
+    const candidates = [el.bottomDock, el.inspectCard, el.planMenu, el.planCard];
+    if (
       !el.planWidget.classList.contains("hidden") &&
       !el.planWidget.classList.contains("suppressed")
     ) {
@@ -648,21 +643,93 @@
     el.mapControls.style.bottom = `${Math.round(finalBottom)}px`;
   }
 
-  function getCanvasViewportInsets() {
-    const rect = el.canvas.getBoundingClientRect();
-    const isDesktop = window.innerWidth >= 920;
-    const topPad = (el.topHud ? el.topHud.offsetHeight : 82) + 10;
-    const rawBottom = isDesktop ? 28 : measureBottomOcclusionPx() + 10;
-    const bottomPad = isDesktop
-      ? 28
-      : Math.min(Math.round(rect.height * 0.62), rawBottom);
+  function clipViewport(rect, obstacle) {
+    if (
+      obstacle.right <= rect.left || obstacle.left >= rect.right ||
+      obstacle.bottom <= rect.top || obstacle.top >= rect.bottom
+    ) return [rect];
+
+    // Keep overlapping alternatives: a tall card can leave more room beside it
+    // than above it. Don't pick a winner until every overlay has been applied.
+    const parts = [];
+    if (obstacle.top > rect.top) parts.push({ ...rect, bottom: obstacle.top });
+    if (obstacle.bottom < rect.bottom) parts.push({ ...rect, top: obstacle.bottom });
+    if (obstacle.left > rect.left) parts.push({ ...rect, right: obstacle.left });
+    if (obstacle.right < rect.right) parts.push({ ...rect, left: obstacle.right });
+    return parts;
+  }
+
+  function getVisibleViewportRect({ forFit = false } = {}) {
+    const { width: viewW, height: viewH } = el.canvas.getBoundingClientRect();
+    const mobile = window.innerWidth < 920;
+    // The HUD includes the alert strip. The desktop drawer already shrinks the stage.
+    const top = Math.min(viewH, el.topHud.offsetTop + el.topHud.offsetHeight);
+    const bottom = mobile && el.bottomDock.offsetHeight
+      ? Math.max(top, Math.min(viewH, el.bottomDock.offsetTop))
+      : viewH;
+    let candidates = [{ left: 0, top, right: viewW, bottom }];
+    const overlays = [el.inspectCard, el.planCard, el.planMenu];
+    if (mobile && state.drawerOpen) overlays.push(el.sideDrawer);
+    // A single column only needs to be kept clear when fitting the full bounds.
+    if (forFit || (mobile && el.mapControls.offsetWidth > 60)) overlays.push(el.mapControls);
+
+    for (const node of overlays) {
+      const { offsetLeft: left, offsetWidth: width, offsetHeight: height } = node;
+      if (!width || !height) continue;
+      // Layout offsets ignore slide-in transforms. The fixed mobile drawer and
+      // stage share an origin. Use the rail's final bottom during its transition.
+      const y = node === el.mapControls && mobile && node.style.bottom
+        ? viewH - parseFloat(node.style.bottom) - height
+        : node.offsetTop;
+      const obstacle = { left, top: y, right: left + width, bottom: y + height };
+      candidates = candidates.flatMap((rect) => clipViewport(rect, obstacle));
+    }
+
+    // Prefer a usable rectangle, falling back to the largest sliver on tiny screens.
+    let best = { left: 0, top, right: viewW, bottom: top };
+    let bestArea = 0;
+    let bestUsable = false;
+    for (const rect of candidates) {
+      const width = rect.right - rect.left;
+      const height = rect.bottom - rect.top;
+      const usable = width >= 120 && height >= 96;
+      const area = width * height;
+      if ((usable && !bestUsable) || (usable === bestUsable && area > bestArea)) {
+        best = rect;
+        bestArea = area;
+        bestUsable = usable;
+      }
+    }
     return {
-      width: rect.width,
-      height: rect.height,
-      topPad,
-      bottomPad,
-      sidePad: isDesktop ? 28 : 10,
+      ...best,
+      width: best.right - best.left,
+      height: best.bottom - best.top,
+      centerX: (best.left + best.right) / 2,
+      centerY: (best.top + best.bottom) / 2,
+      viewW,
+      viewH,
     };
+  }
+
+  function setCameraTarget(wx, wy, scale, viewport) {
+    state.cam.targetScale = scale;
+    state.cam.targetX = wx + (viewport.viewW / 2 - viewport.centerX) / scale;
+    state.cam.targetY = wy + (viewport.viewH / 2 - viewport.centerY) / scale;
+  }
+
+  function viewportFitScale(viewport, worldW, worldH, maxScale) {
+    const padX = Math.min(window.innerWidth < 920 ? 10 : 28, viewport.width / 4);
+    const padY = Math.min(10, viewport.height / 4);
+    return Math.min(
+      maxScale,
+      (viewport.width - 2 * padX) / worldW,
+      (viewport.height - 2 * padY) / worldH
+    );
+  }
+
+  function manualZoomScale(startScale, factor) {
+    // Fitting large bounds can go below the manual minimum. Don't zoom in on zoom-out.
+    return Math.max(Math.min(0.28, startScale), Math.min(3.4, startScale * factor));
   }
 
   function computeExactMapBounds(snap) {
@@ -691,8 +758,8 @@
     if (!snap || !snap.map) return;
 
     syncFloatingControlsAndInsets();
-    const { width, height, topPad, bottomPad, sidePad } = getCanvasViewportInsets();
-    if (width <= 0 || height <= 0) return;
+    const viewport = getVisibleViewportRect({ forFit: true });
+    if (viewport.width <= 0 || viewport.height <= 0) return;
 
     const bounds = computeExactMapBounds(snap);
     const worldW = Math.max(ROOM_SIZE, bounds.maxX - bounds.minX);
@@ -700,31 +767,17 @@
     const centerX = (bounds.minX + bounds.maxX) / 2;
     const centerY = (bounds.minY + bounds.maxY) / 2;
 
-    // Leave gentle breathing room on the right for the vertical control rail on mobile
-    const isMobile = window.innerWidth < 920;
-    const rightExtra = isMobile ? 44 : 0;
-    const availW = Math.max(120, width - sidePad * 2 - rightExtra);
-    const availH = Math.max(150, height - topPad - bottomPad);
-    const fitScale = Math.min(availW / worldW, availH / worldH);
-    let targetScale = Math.max(0.28, Math.min(2.2, fitScale));
-    let targetWorldX = centerX + (rightExtra / 2) / targetScale;
-    let targetWorldY = centerY;
+    const scale = viewportFitScale(viewport, worldW, worldH, 2.2);
 
     // On narrow screens, start near the party if fitting the full map makes tiles too small.
-    if (smartInitialFocus && isMobile && targetScale < 0.52) {
-      const party = getPartyWorldPos(snap);
-      if (party) {
-        targetScale = 0.72;
-        targetWorldX = party.x;
-        targetWorldY = party.y;
-      }
+    const party = smartInitialFocus && window.innerWidth < 920 && scale < 0.52
+      ? getPartyWorldPos(snap)
+      : null;
+    if (party) {
+      setCameraTarget(party.x, party.y, 0.72, getVisibleViewportRect());
+    } else {
+      setCameraTarget(centerX, centerY, scale, viewport);
     }
-
-    const centerOffsetY = (topPad - bottomPad) / 2;
-
-    state.cam.targetScale = targetScale;
-    state.cam.targetX = targetWorldX;
-    state.cam.targetY = targetWorldY - centerOffsetY / targetScale;
     state.cam.userMoved = false;
 
     if (immediate || !state.cam.initialized) {
@@ -738,15 +791,13 @@
 
   function focusWorldPoint(wx, wy, desiredScale = null) {
     syncFloatingControlsAndInsets();
-    const { topPad, bottomPad } = getCanvasViewportInsets();
+    const viewport = getVisibleViewportRect();
+    if (viewport.width <= 0 || viewport.height <= 0) return;
     const scale = desiredScale
       ? Math.max(0.4, Math.min(2.8, desiredScale))
       : Math.max(state.cam.targetScale, 1.08);
-    const centerOffsetY = (topPad - bottomPad) / 2;
     state.cam.userMoved = true;
-    state.cam.targetScale = scale;
-    state.cam.targetX = wx;
-    state.cam.targetY = wy - centerOffsetY / scale;
+    setCameraTarget(wx, wy, scale, viewport);
     wakeRenderer();
   }
 
@@ -1543,7 +1594,7 @@
     renderInspectCard();
     syncBottomSheetVisibility();
 
-    // Measure AFTER inspectCard is visible so focusWorldPoint centers above the open card!
+    // Measure after the card is visible so focus uses the remaining map area.
     if (shouldFocus && area.tiles[clampedIdx]) {
       requestAnimationFrame(() => {
         if (state.selectedAreaId !== areaId) return;
@@ -1774,25 +1825,14 @@
     if (!Number.isFinite(minX)) return;
 
     syncFloatingControlsAndInsets();
-    const { width, height, topPad, bottomPad, sidePad } = getCanvasViewportInsets();
-    const isMobile = window.innerWidth < 920;
-    const rightExtra = isMobile ? 44 : 0;
-    const availW = Math.max(120, width - sidePad * 2 - rightExtra);
-    const availH = Math.max(130, height - topPad - bottomPad);
+    const viewport = getVisibleViewportRect({ forFit: true });
+    if (viewport.width <= 0 || viewport.height <= 0) return;
     const worldW = Math.max(ROOM_SIZE * 2, maxX - minX);
     const worldH = Math.max(ROOM_SIZE * 2, maxY - minY);
-    const scale = Math.max(
-      0.34,
-      Math.min(1.85, Math.min(availW / worldW, availH / worldH))
-    );
-    const centerX = (minX + maxX) / 2 + (rightExtra / 2) / scale;
-    const centerY = (minY + maxY) / 2;
-    const centerOffsetY = (topPad - bottomPad) / 2;
+    const scale = viewportFitScale(viewport, worldW, worldH, 1.85);
 
     state.cam.userMoved = true;
-    state.cam.targetScale = scale;
-    state.cam.targetX = centerX;
-    state.cam.targetY = centerY - centerOffsetY / scale;
+    setCameraTarget((minX + maxX) / 2, (minY + maxY) / 2, scale, viewport);
     wakeRenderer();
   }
 
@@ -2082,10 +2122,7 @@
         const midX = (a.x + b.x) / 2 - rect.left;
         const midY = (a.y + b.y) / 2 - rect.top;
 
-        const nextScale = Math.max(
-          0.28,
-          Math.min(3.4, state.pinchStartScale * (dist / state.pinchStartDist))
-        );
+        const nextScale = manualZoomScale(state.pinchStartScale, dist / state.pinchStartDist);
         state.cam.scale = nextScale;
         state.cam.targetScale = nextScale;
         state.cam.userMoved = true;
@@ -2164,7 +2201,7 @@
         const sy = ev.clientY - rect.top;
         const before = screenToWorld(sx, sy);
         const factor = ev.deltaY < 0 ? 1.15 : 0.87;
-        const nextScale = Math.max(0.28, Math.min(3.4, state.cam.targetScale * factor));
+        const nextScale = manualZoomScale(state.cam.targetScale, factor);
         state.cam.userMoved = true;
         state.cam.targetScale = nextScale;
         const cx = rect.width / 2;
@@ -3335,6 +3372,7 @@
     syncDrawerPanels();
     el.sideDrawer.classList.add("open");
     el.drawerBackdrop.classList.remove("hidden");
+    wakeRenderer();
   }
 
   function closeDrawer() {
@@ -3342,6 +3380,7 @@
     el.sideDrawer.classList.remove("open");
     el.drawerBackdrop.classList.add("hidden");
     document.querySelectorAll(".dock-btn").forEach((b) => b.classList.remove("active"));
+    wakeRenderer();
   }
 
   function syncDrawerPanels() {
@@ -3419,13 +3458,13 @@
 
     el.btnZoomIn.addEventListener("click", () => {
       state.cam.userMoved = true;
-      state.cam.targetScale = Math.min(3.4, state.cam.targetScale * 1.28);
+      state.cam.targetScale = manualZoomScale(state.cam.targetScale, 1.28);
       wakeRenderer();
     });
 
     el.btnZoomOut.addEventListener("click", () => {
       state.cam.userMoved = true;
-      state.cam.targetScale = Math.max(0.28, state.cam.targetScale * 0.78);
+      state.cam.targetScale = manualZoomScale(state.cam.targetScale, 0.78);
       wakeRenderer();
     });
 
@@ -3500,12 +3539,12 @@
         updateAlertStripOverflowCue();
         wakeRenderer();
       });
-      ro.observe(el.canvas);
-      if (el.topHud) ro.observe(el.topHud);
-      if (el.inspectCard) ro.observe(el.inspectCard);
-      if (el.planCard) ro.observe(el.planCard);
-      if (el.planWidget) ro.observe(el.planWidget);
-      if (el.planMenu) ro.observe(el.planMenu);
+      for (const node of [
+        el.mapStage, el.canvas, el.topHud, el.alertStripWrap, el.bottomDock,
+        el.inspectCard, el.planCard, el.planWidget, el.planMenu, el.sideDrawer, el.mapControls,
+      ]) {
+        ro.observe(node, { box: "border-box" });
+      }
     }
   }
 
