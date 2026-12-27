@@ -205,6 +205,12 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .await
         .unwrap();
     let js = std::str::from_utf8(&body).unwrap();
+    assert!(js.contains("plan.unscouted_traps"));
+    for mode in [PlanMode::SafeMaxProfit, PlanMode::BountyRaid] {
+        let tagline = mode.tagline_zh();
+        assert!(html.contains(tagline), "missing {mode:?} description in /");
+        assert!(js.contains(tagline), "missing {mode:?} tagline in app.js");
+    }
     assert!(js.contains("isBossTile"));
     assert!(js.contains("planned_curio_action") && js.contains("plan-highlighted"));
     for marker in [

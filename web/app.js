@@ -1663,7 +1663,7 @@
     safe_max_profit: {
       icon: "🛡",
       name: "潜行搜刮",
-      tagline: "不增加战斗，只搜刮无副作用的祖产与金币宝石，优先祖产",
+      tagline: "不增加战斗与未侦查陷阱，只搜刮无副作用的祖产与金币宝石，优先祖产",
       forwardStroke: "rgba(86, 224, 170, 0.96)",
       backtrackStroke: "rgba(116, 208, 255, 0.95)",
       turnFill: "rgba(18, 46, 58, 0.96)",
@@ -1674,7 +1674,7 @@
     bounty_raid: {
       icon: "⚔",
       name: "赏金攻坚",
-      tagline: "只搜刮无副作用的祖产与金币宝石（祖产优先），每多打 1 场至少多拿 1 处房间或 2 处走廊战利品",
+      tagline: "只搜刮无副作用的祖产与金币宝石（祖产优先），每多遇 1 场战斗或未侦查陷阱至少多拿 1 处房间或 2 处走廊战利品",
       forwardStroke: "rgba(255, 120, 74, 0.97)",
       backtrackStroke: "rgba(244, 170, 255, 0.95)",
       turnFill: "rgba(54, 20, 38, 0.96)",
@@ -1889,9 +1889,14 @@
     el.planStrategyName.textContent = plan.mode_name || meta.name;
 
     const totalLootItems = getLootExpectationItems(plan.expected_loot);
+    const unscoutedTraps = plan.unscouted_traps || 0;
+    const scoutedTraps = Math.max(0, (plan.traps || 0) - unscoutedTraps);
 
     // Concise 1-line summary when minimized into a slim floating bar
     const minParts = [`${plan.total_steps}步`, `${plan.battles}战`];
+    if (unscoutedTraps > 0) {
+      minParts.push(`${unscoutedTraps}未侦查陷阱`);
+    }
     for (const item of totalLootItems) {
       minParts.push(`${item.label}${item.text}`);
     }
@@ -1912,16 +1917,19 @@
         metrics.push(`<span class="route-pill ok">已完成</span>`);
       }
       metrics.push(`<span class="route-pill">${plan.total_steps} 步</span>`);
-      if (plan.battles === 0) {
-        metrics.push(`<span class="route-pill ok">0 战</span>`);
-      } else {
-        const battleCls =
-          isProfit || isBounty
-            ? plan.extra_battles > 0
-              ? "bounty"
-              : "mandatory"
-            : "danger";
-        metrics.push(`<span class="route-pill ${battleCls}">${plan.battles} 战</span>`);
+      const hazardCls =
+        isProfit || isBounty
+          ? plan.extra_battles > 0
+            ? "bounty"
+            : "mandatory"
+          : "danger";
+      const battleCls = plan.battles === 0 ? "ok" : hazardCls;
+      metrics.push(`<span class="route-pill ${battleCls}">${plan.battles} 战</span>`);
+      if (unscoutedTraps > 0) {
+        metrics.push(`<span class="route-pill ${hazardCls}">${unscoutedTraps} 未侦查陷阱</span>`);
+      }
+      if (scoutedTraps > 0) {
+        metrics.push(`<span class="route-pill ok">${scoutedTraps} 已侦查陷阱</span>`);
       }
       for (const item of totalLootItems) {
         metrics.push(
@@ -1935,9 +1943,6 @@
         const shovels = supplyStock("shovel");
         const cls = plan.obstacles > shovels ? "danger" : "ok";
         metrics.push(`<span class="route-pill ${cls}">${plan.obstacles} 障碍</span>`);
-      }
-      if (plan.traps > 0) {
-        metrics.push(`<span class="route-pill">${plan.traps} 陷阱</span>`);
       }
       if (plan.hunger_checks > 0) {
         const food = supplyStock("food");
