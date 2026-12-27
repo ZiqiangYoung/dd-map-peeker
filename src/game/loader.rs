@@ -5,12 +5,13 @@ use crate::dson::{DsonValue, parse_file};
 use crate::error::{PeekerError, Result};
 use crate::game::catalog::{CurioRisk, OutcomeTone};
 use crate::game::discovery::make_profile_label;
+use crate::game::hunger::annotate_map_hunger_risk;
 use crate::game::localization::GameLocalization;
 use crate::game::mash::{MashCatalog, encounter_matches_kill_goal, mash_name_matches_kill_goal};
 use crate::game::model::{
     AlertSeverity, Area, AreaKind, CurioInfo, CurioInteraction, CurioOutcomeEntry, DungeonMap,
-    ExpeditionSnapshot, ExpeditionStats, HeroInfo, Knowledge, LootItem, ObjectiveCategory,
-    ObjectiveRef, SupplyStack, TacticalAlert, Tile, TileContent,
+    ExpeditionSnapshot, ExpeditionStats, HeroInfo, HungerRiskStatus, Knowledge, LootItem,
+    ObjectiveCategory, ObjectiveRef, SupplyStack, TacticalAlert, Tile, TileContent,
 };
 
 /// Strictly read-only loader using built-in fallback localization and no local mash tables.
@@ -126,6 +127,20 @@ fn load_expedition_from_docs(
         .and_then(DsonValue::as_str)
         .filter(|s| !s.is_empty() && *s != "none")
         .map(str::to_string);
+    let retreat_room = raid_root
+        .and_then(|r| r.get_path(&["party", "retreat_room"]))
+        .and_then(DsonValue::as_str)
+        .filter(|s| !s.is_empty() && *s != "none")
+        .map(str::to_string);
+    let hunger_room_buffer = raid_root
+        .and_then(|r| r.get_path(&["party", "hunger_room_buffer"]))
+        .and_then(DsonValue::as_i32)
+        .or_else(|| {
+            raid_root
+                .and_then(|r| r.get_path(&["party", "inventory", "hunger_room_buffer"]))
+                .and_then(DsonValue::as_i32)
+        })
+        .unwrap_or(0);
     let in_battle = raid_root
         .and_then(|r| r.get("inbattle"))
         .and_then(DsonValue::as_bool)
@@ -187,6 +202,8 @@ fn load_expedition_from_docs(
         in_area,
         in_tile_index,
         last_room_id,
+        retreat_room,
+        hunger_room_buffer,
         in_battle,
         entrance_id,
         party,
@@ -674,6 +691,7 @@ fn build_dungeon_map(
                 gy,
                 knowledge: tile_knowledge,
                 content,
+                hunger_risk: None,
                 is_boss: false,
                 curio,
                 encounter,
@@ -775,9 +793,34 @@ pub fn recompute_stats_and_alerts_with_loc(
     snap: &mut ExpeditionSnapshot,
     loc: &GameLocalization,
 ) {
+    annotate_map_hunger_risk(snap);
     let mut stats = ExpeditionStats::default();
+    let mut buffered_hunger = Vec::new();
 
     for area in snap.map.areas.values() {
+        let ep = area
+            .endpoints
+            .as_ref()
+            .map(|(a, b)| format!("{a}↔{b}"))
+            .unwrap_or_default();
+        for tile in &area.tiles {
+            let Some(risk) = tile.hunger_risk else {
+                continue;
+            };
+            let (list, status) = match risk.status {
+                HungerRiskStatus::Active => (&mut stats.hunger_list, "可触发".to_string()),
+                HungerRiskStatus::Buffered => (
+                    &mut buffered_hunger,
+                    format!("抵达时剩余缓冲 {} 个房间", risk.buffer_on_arrival),
+                ),
+            };
+            list.push(ObjectiveRef {
+                area_id: area.id.clone(),
+                tile_key: Some(tile.key.clone()),
+                category: ObjectiveCategory::Hunger,
+                summary: format!("{} ({}) {} · {}", area.id, ep, tile.key, status),
+            });
+        }
         match area.kind {
             AreaKind::Room => {
                 if !area.is_secret {
@@ -860,11 +903,6 @@ pub fn recompute_stats_and_alerts_with_loc(
                 }
             }
             AreaKind::Corridor => {
-                let ep = area
-                    .endpoints
-                    .as_ref()
-                    .map(|(a, b)| format!("{a}↔{b}"))
-                    .unwrap_or_default();
                 for tile in &area.tiles {
                     if tile.content.has_battle() {
                         stats.corridor_battles += 1;
@@ -900,15 +938,6 @@ pub fn recompute_stats_and_alerts_with_loc(
                                 area_id: area.id.clone(),
                                 tile_key: Some(tile.key.clone()),
                                 category: ObjectiveCategory::Obstacle,
-                                summary: format!("{} ({}) {}", area.id, ep, tile.key),
-                            });
-                        }
-                        TileContent::HungerCheck => {
-                            stats.hunger_checks += 1;
-                            stats.hunger_list.push(ObjectiveRef {
-                                area_id: area.id.clone(),
-                                tile_key: Some(tile.key.clone()),
-                                category: ObjectiveCategory::Hunger,
                                 summary: format!("{} ({}) {}", area.id, ep, tile.key),
                             });
                         }
@@ -949,6 +978,11 @@ pub fn recompute_stats_and_alerts_with_loc(
             }
         }
     }
+
+    // Keep active checks first so a food alert always targets an active tile.
+    stats.hunger_checks = stats.hunger_list.len();
+    stats.buffered_hunger_checks = buffered_hunger.len();
+    stats.hunger_list.extend(buffered_hunger);
 
     // Generate smart tactical alerts by cross-referencing map hazards against inventory!
     let mut alerts = Vec::new();
@@ -1012,7 +1046,7 @@ pub fn recompute_stats_and_alerts_with_loc(
         alerts.push(TacticalAlert {
             severity: AlertSeverity::Warning,
             message: format!(
-                "{food_label}预警！图上仍有 {} 处饥饿检定(约需 {} 份{food_label})，当前剩余 {} 份",
+                "{food_label}预警！图上有 {} 处可触发的饥饿检定（约需 {} 份{food_label}），当前剩余 {} 份",
                 stats.hunger_checks, needed_food, food
             ),
             short_message: Some(format!(
@@ -1056,6 +1090,77 @@ mod tests {
 
     fn object<const N: usize>(fields: [(&str, DsonValue); N]) -> DsonValue {
         Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+
+    #[test]
+    fn raid_party_hunger_fields_prefer_direct_buffer_and_preserve_negative_values() {
+        let pos = object([("mappos", FloatArray(vec![0.0, 0.0]))]);
+        let room = object([("tiles", object([("tile0", pos)]))]);
+        let areas = object([("areas", object([("rm_a", room)]))]);
+        let dynamic = object([
+            ("static_save", object([("base_root", areas)])),
+            ("areas", object([])),
+        ]);
+        let map = object([("static_dynamic", dynamic)]);
+        let map_doc = object([("base_root", object([("map", map)]))]);
+        let load = |party| {
+            let raid_doc = object([("base_root", object([("party", party)]))]);
+            load_expedition_from_docs(
+                Path::new("test_profile"),
+                &map_doc,
+                Some(&raid_doc),
+                &GameLocalization::fallback_only(),
+                &MashCatalog::empty(),
+            )
+            .unwrap()
+        };
+        let inventory = object([("hunger_room_buffer", Int(2))]);
+        let snap = load(object([
+            ("retreat_room", Str("rm_a".into())),
+            ("hunger_room_buffer", Int(-1)),
+            ("inventory", inventory.clone()),
+        ]));
+        assert_eq!(snap.retreat_room.as_deref(), Some("rm_a"));
+        assert_eq!(snap.hunger_room_buffer, -1);
+        let snap = load(object([
+            ("retreat_room", Str("none".into())),
+            ("inventory", inventory),
+        ]));
+        assert_eq!(snap.retreat_room, None);
+        assert_eq!(snap.hunger_room_buffer, 2);
+        let snap = load(object([("retreat_room", Str(String::new()))]));
+        assert_eq!(snap.retreat_room, None);
+        assert_eq!(snap.hunger_room_buffer, 0);
+    }
+
+    #[test]
+    fn food_warning_counts_and_targets_only_active_checks() {
+        let mut snap = build_demo_expedition();
+        snap.supplies.remove("food");
+        snap.hunger_room_buffer = 1;
+        recompute_stats_and_alerts(&mut snap);
+        assert_eq!(snap.stats.hunger_checks, 1);
+        assert_eq!(snap.stats.buffered_hunger_checks, 1);
+        let list = &snap.stats.hunger_list;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].area_id, "cr_i");
+        assert!(list[0].summary.contains("可触发"));
+        assert_eq!(list[1].area_id, "cr_d");
+        assert!(list[1].summary.contains("1 个房间"));
+        let alert = snap
+            .alerts
+            .iter()
+            .find(|a| a.message.contains("饥饿"))
+            .unwrap();
+        assert_eq!(alert.target_area.as_deref(), Some("cr_i"));
+        assert_eq!(alert.target_tile_key.as_deref(), Some("tile1"));
+        assert!(alert.message.contains("约需 4 份"));
+
+        snap.hunger_room_buffer = 2;
+        recompute_stats_and_alerts(&mut snap);
+        assert_eq!(snap.stats.hunger_checks, 0);
+        assert_eq!(snap.stats.buffered_hunger_checks, 2);
+        assert!(!snap.alerts.iter().any(|a| a.message.contains("饥饿")));
     }
 
     // Each room supplies its id, content, mash_type and mash_name as saved in the map.

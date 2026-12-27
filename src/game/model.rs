@@ -44,6 +44,10 @@ pub struct ExpeditionSnapshot {
     pub in_tile_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_room_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retreat_room: Option<String>,
+    #[serde(default)]
+    pub hunger_room_buffer: i32,
     pub in_battle: bool,
     pub entrance_id: String,
     pub party: Vec<HeroInfo>,
@@ -367,6 +371,20 @@ pub struct EncounterInfo {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HungerRiskStatus {
+    Active,
+    Buffered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TileHungerRisk {
+    pub status: HungerRiskStatus,
+    pub min_rooms_to_reach: usize,
+    pub buffer_on_arrival: i32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Tile {
     pub index: usize,
@@ -379,6 +397,8 @@ pub struct Tile {
     pub gy: i32,
     pub knowledge: Knowledge,
     pub content: TileContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunger_risk: Option<TileHungerRisk>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_boss: bool,
     pub curio: Option<CurioInfo>,
@@ -388,6 +408,11 @@ pub struct Tile {
 }
 
 impl Tile {
+    pub fn is_active_hunger(&self) -> bool {
+        self.hunger_risk
+            .is_some_and(|risk| risk.status == HungerRiskStatus::Active)
+    }
+
     pub fn is_unscouted_trap(&self) -> bool {
         self.content == TileContent::Trap && !self.knowledge.is_revealed()
     }
@@ -543,7 +568,10 @@ pub struct ExpeditionStats {
     pub corridor_battles: usize,
     pub traps: usize,
     pub obstacles: usize,
+    /// Hunger checks where even the fewest room entries exhaust the current buffer.
     pub hunger_checks: usize,
+    #[serde(default)]
+    pub buffered_hunger_checks: usize,
     pub curios_total: usize,
     pub quest_objectives: Vec<ObjectiveRef>,
     pub secret_locations: Vec<ObjectiveRef>,
