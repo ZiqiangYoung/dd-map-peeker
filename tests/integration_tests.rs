@@ -9,10 +9,12 @@ use dd_map_peeker::game::assets::AssetResolver;
 use dd_map_peeker::game::catalog::{CURIO_DEFS, CurioRisk, OutcomeTone};
 use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_with_loc};
 use dd_map_peeker::game::localization::GameLocalization;
-use dd_map_peeker::game::mash::MashCatalog;
+use dd_map_peeker::game::mash::{MashCatalog, build_encounter_info};
 use dd_map_peeker::game::model::{AreaKind, CurioInfo, ExpeditionSnapshot, Knowledge, TileContent};
 use dd_map_peeker::game::pathfinder::{compute_route, compute_route_from_tile};
-use dd_map_peeker::game::planner::{PlanMode, PlannedCurioAction, WaypointKind, compute_auto_plan};
+use dd_map_peeker::game::planner::{
+    AutoRoutePlan, PlanMode, PlannedCurioAction, WaypointKind, compute_auto_plan,
+};
 use dd_map_peeker::web::build_router;
 use dd_map_peeker::web::state::WebAppState;
 
@@ -203,6 +205,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .await
         .unwrap();
     let js = std::str::from_utf8(&body).unwrap();
+    assert!(js.contains("isBossTile"));
     assert!(js.contains("planned_curio_action") && js.contains("plan-highlighted"));
     for marker in [
         "enc.formation",
@@ -1426,6 +1429,126 @@ const PLAN_MODES: [PlanMode; 3] = [
     PlanMode::SafeMaxProfit,
     PlanMode::BountyRaid,
 ];
+
+fn assert_boss_finish(plan: &AutoRoutePlan, room: &str) {
+    assert!(plan.feasible && !plan.completed, "{:?}", plan.mode);
+    assert_eq!(plan.steps.last().unwrap().area_id, room);
+    let boss = plan.waypoints.last().unwrap();
+    assert_eq!(boss.kind, WaypointKind::Boss);
+    assert_eq!(boss.area_id, room);
+    assert_eq!(boss.step_index, plan.total_steps);
+    assert!(boss.has_battle);
+    if plan.mode == PlanMode::SafeMaxProfit {
+        assert_eq!(plan.extra_battles, 0);
+    }
+}
+
+#[test]
+fn all_modes_finish_at_boss_encounters_on_plain_battle_tiles() {
+    let loc = GameLocalization::fallback_only();
+    for (quest, goal, mash_type, name, monster) in [
+        ("kill_boss", "kill_hag_A", "boss", None, "hag_A"),
+        (
+            "kill_boss",
+            "kill_crow_A",
+            "named",
+            Some("crow_1"),
+            "crow_A",
+        ),
+        (
+            "kill_statue",
+            "kill_statue_C",
+            "named",
+            Some("named_statue_boss_1"),
+            "statue_head_C",
+        ),
+    ] {
+        let mut snap = build_demo_expedition();
+        snap.quest_type = quest.into();
+        snap.goal_ids = vec![goal.into()];
+        let tile = &mut snap.map.areas.get_mut("rm_g").unwrap().tiles[0];
+        tile.content = TileContent::Battle;
+        tile.curio = None;
+        tile.encounter = Some(build_encounter_info(
+            mash_type,
+            Some(0),
+            name.map(str::to_owned),
+            &[monster.into()],
+            &loc,
+        ));
+        for mode in PLAN_MODES {
+            assert_boss_finish(&compute_auto_plan(&snap, mode).unwrap(), "rm_g");
+        }
+    }
+}
+
+#[test]
+fn courtyard_boss_and_chest_share_one_waypoint_and_one_key() {
+    let mut snap = bounty_corridor();
+    snap.quest_type = "kill_boss".into();
+    snap.goal_ids = vec!["kill_countess_D".into()];
+    snap.dungeon_id = "courtyard".into();
+    snap.supplies.clear();
+    set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 1);
+    put_curio(&mut snap, "rm_b", 0, "cc_treasure_chest");
+    let tile = &mut snap.map.areas.get_mut("rm_b").unwrap().tiles[0];
+    tile.content = TileContent::BattleAndTreasure;
+    tile.is_boss = true;
+
+    for mode in PLAN_MODES {
+        let plan = compute_auto_plan(&snap, mode).unwrap();
+        assert_boss_finish(&plan, "rm_b");
+        assert_eq!((plan.waypoints.len(), plan.curios_collected), (1, 1));
+        let boss = &plan.waypoints[0];
+        assert_eq!(boss.expected_loot, plan.expected_loot);
+        assert_eq!(boss.expected_loot.heirloom, 9.84); // (2 + 48/178) * 26/6
+        assert_eq!(boss.expected_loot.wealth, 0.49); // 88/178
+        assert_eq!(
+            boss.planned_curio_action,
+            Some(PlannedCurioAction::Supply {
+                supply_id: "skeleton_key".into(),
+            })
+        );
+        assert_eq!(plan.supplies_needed.len(), 1);
+        assert_eq!(plan.supplies_needed[0].id, "skeleton_key");
+        assert_eq!(plan.supplies_needed[0].needed, 1);
+    }
+}
+
+#[test]
+fn cleared_boss_finishes_the_quest_but_allows_safe_pickups() {
+    let mut snap = bounty_corridor();
+    snap.quest_type = "kill_boss".into();
+    snap.goal_ids = vec!["kill_hag_A".into()];
+    put_curio(&mut snap, "cr_a", 2, "crate");
+    for content in [TileContent::Empty, TileContent::EmptyRoom] {
+        let tile = &mut snap.map.areas.get_mut("rm_b").unwrap().tiles[0];
+        tile.content = content;
+        tile.is_boss = true;
+        tile.encounter = Some(build_encounter_info(
+            "boss",
+            Some(0),
+            None,
+            &["hag_A".into()],
+            &GameLocalization::fallback_only(),
+        ));
+        for mode in PLAN_MODES {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            assert!(plan.feasible && plan.completed, "{content:?} {mode:?}");
+            assert_eq!(plan.battles, 0);
+            assert!(
+                plan.waypoints
+                    .iter()
+                    .all(|wp| wp.kind != WaypointKind::Boss)
+            );
+            if mode == PlanMode::FastestQuest {
+                assert_eq!(plan.total_steps, 0);
+            } else {
+                assert_eq!(plan.curios_collected, 1);
+            }
+        }
+    }
+}
 
 fn assert_ignored_on_boss_path(ids: &[&str], supplies: &[&str]) {
     let mut snap = bounty_corridor();
