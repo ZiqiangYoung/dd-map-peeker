@@ -671,31 +671,26 @@ impl Stops<'_> {
         };
         let orders = if nodes.len() <= EXACT_LIMIT {
             solver.exact()
-        } else {
-            let weights = stock
-                .map(|stock| {
-                    nodes
-                        .iter()
-                        .map(|&n| supply::subset_routing_weights(ctx, &[n], stock)[1])
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let deviation = weights.iter().max().copied();
-            let mut orders = solver.heuristic(&weights, deviation);
+        } else if let Some(stock) = stock {
+            let mut value = supply::routing_value(ctx, nodes, stock);
+            let deviation = (0..nodes.len()).map(|i| value(1 << i)).max();
+            let mut orders = solver.heuristic(&mut value, deviation);
             // If just the optional loot made this a large problem, also
             // try exact quest skeletons. Prefix indices survive projection.
-            if !weights.is_empty() && required_points > 0 && required_points <= EXACT_LIMIT {
+            if required_points > 0 && required_points <= EXACT_LIMIT {
                 let skeleton = paths.submatrix(&(0..=required_points).collect::<Vec<_>>());
                 let core = VisitOrderSolver {
                     paths: &skeleton,
                     ..solver
                 };
                 for mut order in core.exact() {
-                    solver.insert_profit_stops(&mut order, &weights, deviation);
+                    solver.insert_profit_stops(&mut order, &mut value, deviation);
                     orders.push(order);
                 }
             }
             orders
+        } else {
+            solver.heuristic(&mut |_| 0, None)
         };
         orders
             .into_iter()

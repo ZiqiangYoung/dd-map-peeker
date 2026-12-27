@@ -264,23 +264,19 @@ fn supply_display_order(id: &str) -> usize {
     }
 }
 
-/// Each bit denotes a target, in the same order as the routing masks.
-/// Only scarce supplies couple choices. Merge overlapping consumer masks
-/// transitively and solve each local subset once.
-pub(super) fn subset_routing_weights(
-    ctx: &PlannerContext,
-    targets: &[usize],
-    stock: &Stock,
-) -> Vec<i64> {
+/// Merge consumers of scarce supplies into disjoint groups. A target
+/// using a key or shovel can couple otherwise independent choices.
+fn competition_groups(ctx: &PlannerContext, targets: &[usize], stock: &Stock) -> Vec<u128> {
     let mut consumers = HashMap::new();
+    let mut independent = 0u128;
     for (bit, &node) in targets.iter().enumerate() {
+        independent |= 1u128 << bit;
         let p = ctx.nodes[node].profile;
         for (id, _) in [p.rec, p.alt].into_iter().flatten() {
-            *consumers.entry(id).or_insert(0usize) |= 1 << bit;
+            *consumers.entry(id).or_insert(0u128) |= 1 << bit;
         }
     }
     let mut groups = Vec::new();
-    let mut independent = (1usize << targets.len()) - 1;
     for (id, mut mask) in consumers {
         let count = stock.get(id).copied().unwrap_or(0);
         if count <= 0 || count >= mask.count_ones() as i32 {
@@ -301,35 +297,61 @@ pub(super) fn subset_routing_weights(
         groups.push(independent.isolate_lowest_one());
         independent &= independent - 1;
     }
-    let mut values = vec![0; 1 << targets.len()];
-    for group in groups {
-        let mut mask = group;
-        while mask != 0 {
-            let items: Vec<_> = targets
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| mask & (1 << i) != 0)
-                .map(|(_, &node)| Item {
-                    node,
-                    prof: ctx.nodes[node].profile,
-                    coverage_weight: 0,
-                })
-                .collect();
-            values[mask] = items
-                .iter()
-                .zip(match_supplies(&items, stock))
-                .map(|(item, s)| item.prof.outcome_for(s).routing_weight())
-                .sum();
-            mask = (mask - 1) & group;
-        }
-        for mask in 1..values.len() {
-            let local = mask & group;
-            if local != mask {
-                values[mask] += values[local];
-            }
-        }
+    groups
+}
+
+fn group_weight(ctx: &PlannerContext, targets: &[usize], stock: &Stock, mask: u128) -> i64 {
+    let items: Vec<_> = targets
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1u128 << i) != 0)
+        .map(|(_, &node)| Item {
+            node,
+            prof: ctx.nodes[node].profile,
+            coverage_weight: 0,
+        })
+        .collect();
+    items
+        .iter()
+        .zip(match_supplies(&items, stock))
+        .map(|(item, s)| item.prof.outcome_for(s).routing_weight())
+        .sum()
+}
+
+/// Both solvers price the same set of stops against the remaining inventory.
+/// Cache only the local masks actually queried. Large maps never allocate a
+/// table of size 2^n, and changing one branch does not reprice unrelated loot.
+pub(super) fn routing_value<'a>(
+    ctx: &'a PlannerContext,
+    targets: &'a [usize],
+    stock: &'a Stock,
+) -> impl FnMut(u128) -> i64 + 'a {
+    let groups = competition_groups(ctx, targets, stock);
+    let mut cache = HashMap::new();
+    move |covered| {
+        groups
+            .iter()
+            .map(|&group| {
+                let local = group & covered;
+                if local == 0 {
+                    return 0;
+                }
+                *cache
+                    .entry(local)
+                    .or_insert_with(|| group_weight(ctx, targets, stock, local))
+            })
+            .sum()
     }
-    values
+}
+
+pub(super) fn subset_routing_weights(
+    ctx: &PlannerContext,
+    targets: &[usize],
+    stock: &Stock,
+) -> Vec<i64> {
+    (0..1u128 << targets.len())
+        .map(routing_value(ctx, targets, stock))
+        .collect()
 }
 
 #[derive(Default)]

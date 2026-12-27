@@ -272,7 +272,11 @@ impl VisitOrderSolver<'_> {
 
     /// Build a nearest-neighbor skeleton for each allowed finish, then
     /// explicitly retain incidental required stops before changing any legs.
-    pub fn heuristic(&self, profit: &[i64], max_deviation: Option<i64>) -> Vec<Vec<usize>> {
+    pub fn heuristic(
+        &self,
+        value: &mut impl FnMut(Mask) -> i64,
+        max_deviation: Option<i64>,
+    ) -> Vec<Vec<usize>> {
         let p = self.paths;
         if p.points.is_empty() {
             return vec![];
@@ -321,23 +325,15 @@ impl VisitOrderSolver<'_> {
             // of the interior cannot change that set or the fixed endpoints.
             self.two_opt_improve(&mut order, &p.pair_dist, end);
             order.extend(end);
-            if !profit.is_empty() {
-                self.insert_profit_stops(&mut order, profit, max_deviation);
-            }
+            self.insert_profit_stops(&mut order, value, max_deviation);
             if !self.valid(&order) {
                 continue;
             }
-            let covered = p.coverage(&order);
-            let value: i64 = profit
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| covered & bit(i + 1) != 0)
-                .map(|(_, v)| v)
-                .sum();
+            let reward = value(p.coverage(&order));
             keep_best(
                 &mut best,
                 (
-                    travel(&order, &p.pair_dist, None).saturating_sub(value),
+                    travel(&order, &p.pair_dist, None).saturating_sub(reward),
                     order,
                 ),
                 self.top_k,
@@ -346,12 +342,11 @@ impl VisitOrderSolver<'_> {
         best.into_iter().map(|(_, order)| order).collect()
     }
 
-    /// Profit entries follow bit order. Filter by minimum deviation from
-    /// the original skeleton, not the growing sequence of detours.
+    /// Measure insertion deviation against the original skeleton before adding stops.
     pub(super) fn insert_profit_stops(
         &self,
         order: &mut Vec<usize>,
-        profit: &[i64],
+        value: &mut impl FnMut(Mask) -> i64,
         limit: Option<i64>,
     ) {
         let p = self.paths;
@@ -373,13 +368,14 @@ impl VisitOrderSolver<'_> {
         };
         let candidates: Vec<_> = (1..p.points.len())
             .filter(|&n| {
-                profit[n - 1] > 0
+                value(bit(n)) > 0
                     && limit
                         .is_none_or(|cut| positions(order.len()).any(|i| delta(order, i, n) <= cut))
             })
             .collect();
         loop {
             let covered = p.coverage(order);
+            let current = value(covered);
             let mut best = None;
             for &n in &candidates {
                 if covered & bit(n) != 0 {
@@ -396,13 +392,9 @@ impl VisitOrderSolver<'_> {
                     if !self.valid(&trial) || covered & !hit != 0 {
                         continue;
                     }
-                    let reward: i64 = profit
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, _)| hit & !covered & bit(j + 1) != 0)
-                        .map(|(_, v)| v)
-                        .sum();
-                    let gain = reward - cost;
+                    // A newly covered chest may merely replace an existing
+                    // use of the same key. Count only the net increase.
+                    let gain = value(hit) - current - cost;
                     if gain > 0 && best.as_ref().is_none_or(|(old, _)| gain > *old) {
                         best = Some((gain, trial));
                     }
@@ -551,7 +543,7 @@ mod tests {
         for order in exact {
             assert_eq!(p.stitch(&order).unwrap(), [0, 1, 2, 3, 4]);
         }
-        assert_eq!(solver.heuristic(&[], None), vec![vec![0, 3, 1, 2]]);
+        assert_eq!(solver.heuristic(&mut |_| 0, None), vec![vec![0, 3, 1, 2]]);
     }
 
     #[test]
@@ -570,7 +562,8 @@ mod tests {
         assert_eq!(solver.exact(), vec![vec![0, 1]]);
         solver.subset_value = Some(&[0, 0, 10, 10]);
         assert_eq!(p.stitch(&solver.exact()[0]).unwrap(), [0, 1, 2, 3, 4, 3, 2]);
-        assert_eq!(solver.heuristic(&[0, 10], Some(3)), vec![vec![0, 1]]);
-        assert_eq!(solver.heuristic(&[0, 10], Some(4)), vec![vec![0, 2, 1]]);
+        let mut value = |mask: Mask| solver.subset_value.unwrap()[mask as usize];
+        assert_eq!(solver.heuristic(&mut value, Some(3)), vec![vec![0, 1]]);
+        assert_eq!(solver.heuristic(&mut value, Some(4)), vec![vec![0, 2, 1]]);
     }
 }

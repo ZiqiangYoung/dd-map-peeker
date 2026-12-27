@@ -258,7 +258,9 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         rule.contains(".formation-grid {")
             && rule.contains("grid-template-columns: repeat(4, minmax(0, 1fr))")
     }));
-    assert!(css.contains(".follow-party-control") && css.contains("#followPartyStatus:not(:empty)"));
+    assert!(
+        css.contains(".follow-party-control") && css.contains("#followPartyStatus:not(:empty)")
+    );
     assert!(css.contains(".formation-sprite") && css.contains(".formation-empty"));
     assert!(css.contains(".encounter-card .formation-grid"));
     assert!(css.contains(".encounter-target .formation-grid"));
@@ -578,7 +580,10 @@ fn planner_fastest_quest_gather_and_mid_corridor_backtrack() {
         "backtracking out of cr_e avoids cr_e[2] and rm_e battles: {:?}",
         plan_f
     );
-    assert!(plan_f.turnaround_count >= 1, "expected mid-corridor turnaround");
+    assert!(
+        plan_f.turnaround_count >= 1,
+        "expected mid-corridor turnaround"
+    );
     assert!(plan_f.backtrack_steps > 0, "expected backtrack steps");
     let cr_e_wp = plan_f
         .waypoints
@@ -692,7 +697,11 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
             .any(|w| w.area_id == "cr_e" && w.tile_index == 4)
     );
     assert!(plan.waypoints.iter().any(|w| w.area_id == "sec0"));
-    assert!(plan.waypoints.iter().any(|w| w.area_id == "cr_j" && w.tile_index == 3));
+    assert!(
+        plan.waypoints
+            .iter()
+            .any(|w| w.area_id == "cr_j" && w.tile_index == 3)
+    );
     assert!(
         plan.waypoints
             .iter()
@@ -705,8 +714,7 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
     assert!(!plan.steps.iter().any(|s| s.area_id == "rm_h"));
     assert!(!plan.steps.iter().any(|s| s.area_id == "rm_j"));
     assert!(
-        plan
-            .steps
+        plan.steps
             .iter()
             .any(|s| s.area_id == "cr_b" && s.tile_index == 3)
     );
@@ -777,12 +785,18 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
     let mut done_i = done_snap.clone();
     done_i.in_area = "rm_i".into();
     done_i.in_tile_index = Some(0);
-    let plan_i = compute_auto_plan(&done_i, PlanMode::SafeMaxProfit).expect("safe profit from rm_i");
+    let plan_i =
+        compute_auto_plan(&done_i, PlanMode::SafeMaxProfit).expect("safe profit from rm_i");
     assert!(plan_i.completed);
     assert_eq!(plan_i.battles, 0);
     assert_eq!(plan_i.hunger_checks, 0);
     assert!(plan_i.waypoints.iter().any(|w| w.area_id == "sec0"));
-    assert!(plan_i.waypoints.iter().any(|w| w.area_id == "cr_j" && w.tile_index == 3));
+    assert!(
+        plan_i
+            .waypoints
+            .iter()
+            .any(|w| w.area_id == "cr_j" && w.tile_index == 3)
+    );
     assert!(plan_i.expected_loot.wealth >= 4.0 && plan_i.expected_loot.heirloom >= 1.0);
 
     // Starting mid-corridor in cr_h[1] (quest already done): stop at the iron maiden
@@ -800,7 +814,12 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
     assert_eq!(plan_mid.battles, 0);
     assert_eq!(plan_mid.start_area, "cr_h");
     assert_eq!(plan_mid.start_tile_index, 1);
-    assert!(plan_mid.waypoints.iter().any(|w| w.area_id == "cr_h" && w.tile_index == 2));
+    assert!(
+        plan_mid
+            .waypoints
+            .iter()
+            .any(|w| w.area_id == "cr_h" && w.tile_index == 2)
+    );
 }
 
 #[test]
@@ -1068,7 +1087,10 @@ fn localization_enforces_three_tier_priority_and_preserves_tactics() {
 
     // Official XML curio hashes resolve even if absent from tactical catalog
     let xml_only_hash = dd_hash_i32("custom_xml_curio");
-    assert_eq!(loc.curio_id_from_hash(xml_only_hash), Some("custom_xml_curio"));
+    assert_eq!(
+        loc.curio_id_from_hash(xml_only_hash),
+        Some("custom_xml_curio")
+    );
     assert_eq!(loc.curio_name("custom_xml_curio"), "仅存在于XML的新奇物");
     assert_eq!(
         loc.curio_description("custom_xml_curio").as_deref(),
@@ -1077,7 +1099,10 @@ fn localization_enforces_three_tier_priority_and_preserves_tactics() {
 
     // Canonical game curio hash for Weald eerie spiderweb (`cosmic_spiderweb` = -2101263498)
     assert_eq!(dd_hash_i32("cosmic_spiderweb"), -2_101_263_498);
-    assert_eq!(loc.curio_id_from_hash(-2_101_263_498), Some("cosmic_spiderweb"));
+    assert_eq!(
+        loc.curio_id_from_hash(-2_101_263_498),
+        Some("cosmic_spiderweb")
+    );
     assert_eq!(loc.curio_name("eerie_spiderweb"), "诡异的蛛网");
 
     // 2. Tier 2: Built-in Chinese fallback when absent from XML (e.g. instant-loot curios)
@@ -1301,10 +1326,19 @@ fn reversed_corridor_pathfinding_and_auto_plan_backtracking() {
     assert_eq!(plan.start_area, "cr_e");
     assert_eq!(plan.start_tile_index, 5);
     assert_eq!(plan.battles, 2); // only rm_g & rm_d mandatory battles
-    assert!(!plan.steps[1].is_backtrack, "step 5->4 is forward in reversed corridor");
-    assert!(plan.steps[1].is_turnaround, "turnaround must occur at cr_e[4]");
+    assert!(
+        !plan.steps[1].is_backtrack,
+        "step 5->4 is forward in reversed corridor"
+    );
+    assert!(
+        plan.steps[1].is_turnaround,
+        "turnaround must occur at cr_e[4]"
+    );
     assert!(plan.steps[2].is_backtrack, "step 4->5 is backtrack");
-    assert!(plan.steps[3].is_backtrack, "re-entering origin room rm_f is backtrack");
+    assert!(
+        plan.steps[3].is_backtrack,
+        "re-entering origin room rm_f is backtrack"
+    );
     let cr_e_wp = plan
         .waypoints
         .iter()
@@ -2716,7 +2750,11 @@ fn supply_dp_prioritizes_heirlooms_then_wealth_and_reassigns_multi_supply_curios
 
     let plan3 = compute_auto_plan(&snap3, PlanMode::SafeMaxProfit).unwrap();
     assert_eq!(plan3.waypoints.len(), 1);
-    let wp_grave = plan3.waypoints.iter().find(|w| w.area_id == "rm_b").unwrap();
+    let wp_grave = plan3
+        .waypoints
+        .iter()
+        .find(|w| w.area_id == "rm_b")
+        .unwrap();
     assert_eq!(wp_grave.recommended_supply.as_deref(), Some("shovel"));
     assert_eq!(plan3.supplies_needed.len(), 1);
 
@@ -2805,7 +2843,11 @@ fn fastest_quest_reports_path_interactive_supplies_and_expected_loot_categories(
 
     for mode in PLAN_MODES {
         let plan = compute_auto_plan(&snap, mode).unwrap();
-        assert!(!plan.summary.contains('$'), "summary must never contain `$`: {}", plan.summary);
+        assert!(
+            !plan.summary.contains('$'),
+            "summary must never contain `$`: {}",
+            plan.summary
+        );
         assert!(!plan.summary.contains("额外夺宝战"));
         assert!(!plan.summary.contains("次走廊中途折返"));
         assert!(
@@ -3258,6 +3300,292 @@ mod hunger_routing {
                 assert_eq!(path(&plan), path(&baseline), "{mode:?}, buffer {buffer}");
                 assert_plan_hunger(&plan, checks, passes, shortage);
             }
+        }
+    }
+}
+
+mod routing_regressions {
+    use super::*;
+    use TileContent::{Battle, EmptyRoom, Obstacle, QuestRoom};
+
+    // Only topology matters here. Corridor lengths exclude the room entry.
+    fn dungeon(
+        rooms: &[(&str, TileContent)],
+        halls: &[(&str, &str, &str, usize)],
+    ) -> ExpeditionSnapshot {
+        let mut snap = bounty_corridor();
+        snap.in_area = "S".into();
+        snap.in_tile_index = None;
+        snap.entrance_id = "S".into();
+        snap.retreat_room = Some("S".into());
+        snap.last_room_id = None;
+        snap.supplies.clear();
+        snap.map.coord_index.clear();
+        let areas = &mut snap.map.areas;
+        let mut start = areas.remove("rm_a").unwrap();
+        let room = areas.remove("rm_b").unwrap();
+        let hall = areas.remove("cr_a").unwrap();
+        start.id = "S".into();
+        areas.insert(start.id.clone(), start);
+        for &(id, content) in rooms {
+            let mut area = room.clone();
+            area.id = id.into();
+            area.tiles[0].content = content;
+            areas.insert(id.into(), area);
+        }
+        for &(id, a, b, len) in halls {
+            let mut area = hall.clone();
+            area.id = id.into();
+            area.endpoints = Some((a.into(), b.into()));
+            area.tiles = vec![hall.tiles[2].clone(); len];
+            for (i, tile) in area.tiles.iter_mut().enumerate() {
+                tile.index = i;
+                tile.key = format!("tile{i}");
+            }
+            areas.insert(id.into(), area);
+        }
+        snap
+    }
+
+    fn plan(snap: &ExpeditionSnapshot, mode: PlanMode) -> AutoRoutePlan {
+        let route = compute_auto_plan(snap, mode).unwrap();
+        assert!(route.feasible, "{mode:?}: {}", route.summary);
+        route
+    }
+
+    fn hub_map(gate: TileContent) -> ExpeditionSnapshot {
+        let mut snap = dungeon(
+            &[("A", QuestRoom), ("B", QuestRoom), ("H", gate)],
+            &[
+                ("sa", "S", "A", 2),
+                ("sb", "S", "B", 2),
+                ("ab", "A", "B", 2),
+                ("sh", "S", "H", 3),
+                ("ha", "H", "A", 3),
+                ("hb", "H", "B", 3),
+            ],
+        );
+        for id in ["sa", "sb", "ab"] {
+            snap.map.areas.get_mut(id).unwrap().tiles[1].content = gate;
+        }
+        snap
+    }
+
+    fn assert_shared_hub(route: &AutoRoutePlan) {
+        // The direct triangle costs six steps and two distinct gates.
+        // Either optimal tour takes four spokes but pays for H only once.
+        let rooms: Vec<_> = route
+            .steps
+            .iter()
+            .filter(|s| s.is_room)
+            .map(|s| s.area_id.as_str())
+            .collect();
+        assert!(
+            rooms == ["S", "H", "A", "H", "B"] || rooms == ["S", "H", "B", "H", "A"],
+            "{rooms:?}"
+        );
+        assert_eq!(route.total_steps, 16);
+        assert_eq!(route.waypoints.len(), 2);
+        assert!(
+            route
+                .waypoints
+                .iter()
+                .all(|w| w.kind == WaypointKind::Quest)
+        );
+    }
+
+    #[test]
+    fn shared_battle_hub_beats_three_individually_shorter_edges() {
+        let snap = hub_map(Battle);
+        for mode in [PlanMode::FastestQuest, PlanMode::SafeMaxProfit] {
+            let route = plan(&snap, mode);
+            assert_eq!((route.battles, route.extra_battles), (1, 0));
+            assert_shared_hub(&route);
+        }
+    }
+
+    #[test]
+    fn fastest_reuses_one_cleared_obstacle_at_every_shovel_stock() {
+        let mut snap = hub_map(Obstacle);
+        for stock in [0, 1, 5] {
+            set_supply_stock(&mut snap, "shovel", "铁铲", stock);
+            let route = plan(&snap, PlanMode::FastestQuest);
+            assert_eq!((route.battles, route.obstacles), (0, 1));
+            assert_shared_hub(&route);
+            let shovel = route
+                .supplies_needed
+                .iter()
+                .find(|s| s.id == "shovel")
+                .unwrap();
+            assert_eq!((shovel.needed, shovel.in_stock), (1, stock));
+        }
+    }
+
+    #[test]
+    fn safe_prices_the_second_obstacle_as_a_hand_dig() {
+        let mut snap = dungeon(
+            &[("A", QuestRoom)],
+            &[("short", "S", "A", 9), ("long", "S", "A", 29)],
+        );
+        for pos in [2, 6] {
+            snap.map.areas.get_mut("short").unwrap().tiles[pos].content = Obstacle;
+        }
+        // 10 * 4 + 35 + 200 > 30 * 4, whereas 10 * 4 + 2 * 35 < 30 * 4.
+        for (stock, via, steps, obstacles) in [(1, "long", 30, 0), (2, "short", 10, 2)] {
+            set_supply_stock(&mut snap, "shovel", "铁铲", stock);
+            let route = plan(&snap, PlanMode::SafeMaxProfit);
+            assert_eq!((route.total_steps, route.obstacles), (steps, obstacles));
+            assert!(route.steps[1..steps].iter().all(|s| s.area_id == via));
+            assert_eq!(route.steps[steps].area_id, "A");
+        }
+    }
+
+    #[test]
+    fn large_safe_route_spends_one_key_near_the_quest_skeleton() {
+        let mut snap = dungeon(
+            &[
+                ("junction", EmptyRoom),
+                ("goal", QuestRoom),
+                ("near", EmptyRoom),
+                ("far", EmptyRoom),
+            ],
+            &[
+                ("main", "S", "junction", 17),
+                ("finish", "junction", "goal", 2),
+                ("spur", "junction", "near", 1),
+                ("detour", "S", "far", 11),
+            ],
+        );
+        // Thirteen free pickups plus two competing chests force the large-map solver.
+        for i in 1..=13 {
+            put_curio(&mut snap, "main", i, "sack");
+        }
+        // The strongbox is closer to S and worth 52 more routing points,
+        // but its round trip adds 24 steps instead of four.
+        put_curio(&mut snap, "far", 0, "locked_strongbox");
+        put_curio(&mut snap, "near", 0, "locked_sarcophagus");
+        set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 1);
+        let route = plan(&snap, PlanMode::SafeMaxProfit);
+        let keyed: Vec<_> = route
+            .waypoints
+            .iter()
+            .filter(|w| w.recommended_supply.as_deref() == Some("skeleton_key"))
+            .map(|w| w.area_id.as_str())
+            .collect();
+        assert_eq!(keyed, ["near"]);
+        assert_eq!((route.total_steps, route.curios_collected), (25, 14));
+        assert!(!route.steps.iter().any(|s| s.area_id == "detour"));
+        assert_eq!(route.steps.last().unwrap().area_id, "goal");
+
+        set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 2);
+        let both = plan(&snap, PlanMode::SafeMaxProfit);
+        assert_eq!((both.total_steps, both.curios_collected), (49, 15));
+    }
+
+    #[test]
+    fn bounty_chooses_the_short_entrance_in_both_room_id_orders() {
+        for (short, long) in [("A", "Z"), ("Z", "A")] {
+            let mut snap = dungeon(
+                &[(short, Battle), (long, Battle), ("loot", EmptyRoom)],
+                &[
+                    ("short_in", "S", short, 1),
+                    ("short_out", short, "loot", 1),
+                    ("long_in", "S", long, 4),
+                    ("long_out", long, "loot", 4),
+                ],
+            );
+            put_curio(&mut snap, "loot", 0, "crate");
+            let route = plan(&snap, PlanMode::BountyRaid);
+            assert_eq!(
+                (route.battles, route.extra_battles, route.total_steps),
+                (1, 1, 4)
+            );
+            let rooms: Vec<_> = route
+                .steps
+                .iter()
+                .filter(|s| s.is_room)
+                .map(|s| s.area_id.as_str())
+                .collect();
+            assert_eq!(rooms, ["S", short, "loot"]);
+            assert_eq!(route.waypoints[0].area_id, "loot");
+        }
+    }
+
+    #[test]
+    fn bounty_reserves_one_key_for_each_independent_branch() {
+        let mut snap = dungeon(
+            &[("A1", EmptyRoom), ("A2", EmptyRoom), ("B", EmptyRoom)],
+            &[
+                ("left", "S", "A1", 3),
+                ("extra", "A1", "A2", 1),
+                ("right", "S", "B", 3),
+            ],
+        );
+        for id in ["left", "right"] {
+            snap.map.areas.get_mut(id).unwrap().tiles[1].content = Battle;
+        }
+        // Unconstrained allocation would buy both high-yield chests on A.
+        // One room on each side pays the two independent two-unit quotas.
+        for id in ["A1", "A2"] {
+            put_curio(&mut snap, id, 0, "heirloom_chest");
+        }
+        put_curio(&mut snap, "B", 0, "locked_strongbox");
+        set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 2);
+        let route = plan(&snap, PlanMode::BountyRaid);
+        assert_eq!((route.battles, route.extra_battles), (2, 2));
+        assert_eq!(route.waypoints.len(), 2);
+        assert!(
+            route
+                .waypoints
+                .iter()
+                .all(|w| w.recommended_supply.as_deref() == Some("skeleton_key"))
+        );
+        assert!(route.waypoints.iter().any(|w| w.area_id == "B"));
+        assert!(
+            route
+                .waypoints
+                .iter()
+                .any(|w| matches!(w.area_id.as_str(), "A1" | "A2"))
+        );
+        assert_eq!(route.supplies_needed[0].needed, 2);
+    }
+
+    #[test]
+    fn sparse_indices_agree_on_standing_tile_pickup_and_quest() {
+        let mut snap = dungeon(&[("A", EmptyRoom)], &[("hall", "S", "A", 4)]);
+        let hall = snap.map.areas.get_mut("hall").unwrap();
+        for (tile, index) in hall.tiles.iter_mut().zip([0, 2, 5, 7]) {
+            tile.index = index;
+            tile.key = format!("tile{index}");
+        }
+        put_curio(&mut snap, "hall", 2, "crate");
+        put_curio(&mut snap, "hall", 3, "reliquary");
+        snap.in_area = "hall".into();
+        snap.in_tile_index = Some(2);
+        let path = compute_route_from_tile(&snap.map, "hall", Some(2), "hall", Some(7)).unwrap();
+        let indices: Vec<_> = path.tiles.iter().map(|t| t.tile_index).collect();
+        assert_eq!(indices, [2, 5, 7]);
+        for mode in PLAN_MODES {
+            let route = plan(&snap, mode);
+            assert_eq!(
+                (route.start_area.as_str(), route.start_tile_index),
+                ("hall", 2)
+            );
+            assert_eq!(
+                route.steps.iter().map(|s| s.tile_index).collect::<Vec<_>>(),
+                indices,
+                "{mode:?}"
+            );
+            let stops: Vec<_> = route
+                .waypoints
+                .iter()
+                .map(|w| (w.step_index, w.tile_index, w.kind))
+                .collect();
+            assert_eq!(
+                stops,
+                [(1, 5, WaypointKind::Curio), (2, 7, WaypointKind::Quest)],
+                "{mode:?}"
+            );
         }
     }
 }
