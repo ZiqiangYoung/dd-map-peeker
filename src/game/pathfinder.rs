@@ -3,7 +3,8 @@ use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use serde::Serialize;
 
-use crate::game::model::{AreaKind, DungeonMap, TileContent};
+use crate::game::hunger::{HungerSimState, simulate_path_hunger};
+use crate::game::model::{AreaKind, DungeonMap, ExpeditionSnapshot, TileContent};
 
 /// A single tile coordinate along a computed point-to-point shortest route.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -33,6 +34,8 @@ pub struct RoutePlan {
     pub obstacles: usize,
     pub traps: usize,
     pub hunger_checks: usize,
+    #[serde(default)]
+    pub buffered_hunger_passes: usize,
     pub curios: usize,
 }
 
@@ -75,6 +78,22 @@ pub fn compute_route(map: &DungeonMap, from_area: &str, to_area: &str) -> Option
     compute_route_from_tile(map, from_area, None, to_area, None)
 }
 
+/// Compute a shortest route with the party's saved hunger buffer and last room.
+pub fn compute_route_for_snapshot(
+    snap: &ExpeditionSnapshot,
+    to_area: &str,
+    to_tile_index: Option<usize>,
+) -> Option<RoutePlan> {
+    compute_route_with_hunger(
+        &snap.map,
+        &snap.in_area,
+        snap.in_tile_index,
+        to_area,
+        to_tile_index,
+        HungerSimState::from_snapshot(snap),
+    )
+}
+
 /// Compute the shortest route from `(from_area, from_tile_index)` to `(to_area, to_tile_index)`
 /// at exact tile granularity so mid-corridor starts, reversed corridors, and secret doors
 /// report accurate distances, hazards, and polylines.
@@ -84,6 +103,35 @@ pub fn compute_route_from_tile(
     from_tile_index: Option<usize>,
     to_area: &str,
     to_tile_index: Option<usize>,
+) -> Option<RoutePlan> {
+    let area = map.area(from_area)?;
+    let last_room = match area.kind {
+        AreaKind::Room => Some(area.id.clone()),
+        AreaKind::Corridor => area
+            .endpoints
+            .as_ref()
+            .map(|(a, b)| if area.reversed { b.clone() } else { a.clone() }),
+    };
+    compute_route_with_hunger(
+        map,
+        from_area,
+        from_tile_index,
+        to_area,
+        to_tile_index,
+        HungerSimState {
+            buffer: 0,
+            last_room,
+        },
+    )
+}
+
+fn compute_route_with_hunger(
+    map: &DungeonMap,
+    from_area: &str,
+    from_tile_index: Option<usize>,
+    to_area: &str,
+    to_tile_index: Option<usize>,
+    initial_hunger: HungerSimState,
 ) -> Option<RoutePlan> {
     let start_area = map.areas.get(from_area)?;
     let dest_area = map.areas.get(to_area)?;
@@ -234,7 +282,13 @@ pub fn compute_route_from_tile(
     let mut battles = 0usize;
     let mut obstacles = 0usize;
     let mut traps = 0usize;
-    let mut hunger_checks = 0usize;
+    let hunger = simulate_path_hunger(
+        initial_hunger,
+        node_path.iter().map(|&id| {
+            let n = &nodes[id];
+            (n.area_id.as_str(), n.is_room, n.content)
+        }),
+    );
     let mut curios = 0usize;
     let mut seen_nodes = HashSet::new();
 
@@ -270,7 +324,6 @@ pub fn compute_route_from_tile(
             match n.content {
                 TileContent::Obstacle => obstacles += 1,
                 TileContent::Trap => traps += 1,
-                TileContent::HungerCheck => hunger_checks += 1,
                 _ => {}
             }
             if n.has_curio {
@@ -290,7 +343,8 @@ pub fn compute_route_from_tile(
         battles,
         obstacles,
         traps,
-        hunger_checks,
+        hunger_checks: hunger.triggered_checks,
+        buffered_hunger_passes: hunger.suppressed_passes,
         curios,
     })
 }

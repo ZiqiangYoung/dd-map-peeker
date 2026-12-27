@@ -12,7 +12,7 @@ use crate::game::loader::load_expedition_with_loc_and_mash;
 use crate::game::localization::GameLocalization;
 use crate::game::mash::MashCatalog;
 use crate::game::model::{ExpeditionSnapshot, ProfileCandidate};
-use crate::game::pathfinder::{RoutePlan, compute_route_from_tile};
+use crate::game::pathfinder::{RoutePlan, compute_route_for_snapshot};
 use crate::game::planner::{AutoRoutePlan, PlanMode, compute_auto_plan_with_loc};
 use crate::watcher::{SaveWatcher, WatchEvent};
 
@@ -243,13 +243,9 @@ impl WebAppState {
     ) -> Option<RoutePlan> {
         let guard = self.inner.read().await;
         match &guard.state {
-            ViewState::Active { snapshot } => compute_route_from_tile(
-                &snapshot.map,
-                &snapshot.in_area,
-                snapshot.in_tile_index,
-                target_area,
-                target_tile,
-            ),
+            ViewState::Active { snapshot } => {
+                compute_route_for_snapshot(snapshot, target_area, target_tile)
+            }
             _ => None,
         }
     }
