@@ -6,7 +6,6 @@
   const ROOM_SIZE = 64;
   const INDICATOR_W = 51;
   const INDICATOR_H = 48;
-  const ROTATE_STORAGE_KEY = "dd_map_peeker_rotated_v1";
 
   const MAP_SPRITE_NAMES = [
     "hall_clear",
@@ -72,19 +71,6 @@
     secret_entrance: "隐藏房间入口",
   };
 
-  function detectInitialRotationPreference() {
-    try {
-      const saved = localStorage.getItem(ROTATE_STORAGE_KEY);
-      if (saved === "1") return true;
-      if (saved === "0") return false;
-    } catch {
-      // Ignore storage restrictions
-    }
-    // On tall portrait smartphones (e.g. 20:9 3200x1440), default to 90° portrait map rotation
-    // so horizontal dungeons fill the tall viewport cleanly while keeping all icons upright.
-    return window.innerWidth < 720 && window.innerHeight > window.innerWidth * 1.25;
-  }
-
   // =========================================================================
   // Application State
   // =========================================================================
@@ -96,10 +82,7 @@
     sprites: new Map(),
     spritesLoaded: 0,
 
-    // Portrait 90° CW grid rotation (keeps all sprites, badges, and text upright)
-    mapRotated: detectInitialRotationPreference(),
-
-    // Camera (projected world pixel coordinates -> screen CSS pixels)
+    // Camera (world pixel coordinates -> screen CSS pixels)
     cam: {
       x: 0,
       y: 0,
@@ -165,7 +148,6 @@
     dungeonName: document.getElementById("dungeonName"),
     difficultyBadge: document.getElementById("difficultyBadge"),
     battleBadge: document.getElementById("battleBadge"),
-    rotateBadge: document.getElementById("rotateBadge"),
     questType: document.getElementById("questType"),
     roomProgress: document.getElementById("roomProgress"),
     hungerBufferSep: document.getElementById("hungerBufferSep"),
@@ -180,7 +162,6 @@
     mapControls: document.getElementById("mapControls"),
     btnCenterParty: document.getElementById("btnCenterParty"),
     btnFitMap: document.getElementById("btnFitMap"),
-    btnRotateMap: document.getElementById("btnRotateMap"),
     btnZoomIn: document.getElementById("btnZoomIn"),
     btnZoomOut: document.getElementById("btnZoomOut"),
     btnLegend: document.getElementById("btnLegend"),
@@ -365,7 +346,7 @@
   }
 
   // =========================================================================
-  // Helpers & Projected Grid Coordinates
+  // Helpers & Grid Coordinates
   // =========================================================================
 
   function escapeHtml(str) {
@@ -376,23 +357,7 @@
       .replace(/"/g, "&quot;");
   }
 
-  /**
-   * Project normalized dungeon grid coordinates (mx, my) into world pixel space.
-   * When `state.mapRotated` is true, applies an exact rigid 90° clockwise rotation:
-   *   East (+mx) -> Down (+y), North (-my) -> Right (+x), South (+my) -> Left (-x),
-   * preserving turn chirality while keeping all room/corridor icons & labels upright.
-   */
   function gridToWorld(mx, my) {
-    if (state.mapRotated) {
-      const maxMy =
-        state.snapshot && state.snapshot.map && Number.isFinite(state.snapshot.map.bounds_h)
-          ? state.snapshot.map.bounds_h
-          : 14;
-      return {
-        x: (maxMy - my) * TILE_SIZE,
-        y: mx * TILE_SIZE,
-      };
-    }
     return {
       x: mx * TILE_SIZE,
       y: my * TILE_SIZE,
@@ -683,35 +648,6 @@
     el.mapControls.style.bottom = `${Math.round(finalBottom)}px`;
   }
 
-  function syncRotationUi() {
-    if (el.btnRotateMap) {
-      el.btnRotateMap.classList.toggle("active", state.mapRotated);
-      el.btnRotateMap.setAttribute("aria-pressed", String(state.mapRotated));
-    }
-    if (el.rotateBadge) {
-      el.rotateBadge.classList.toggle(
-        "hidden",
-        !(state.mapRotated && state.snapshot)
-      );
-    }
-  }
-
-  function toggleMapRotation() {
-    state.mapRotated = !state.mapRotated;
-    try {
-      localStorage.setItem(ROTATE_STORAGE_KEY, state.mapRotated ? "1" : "0");
-    } catch {
-      // Ignore storage restrictions
-    }
-    state.partyPos.initialized = false;
-    syncRotationUi();
-    fitMapToView(false);
-    if (!el.inspectCard.classList.contains("hidden")) {
-      renderInspectCard();
-    }
-    wakeRenderer();
-  }
-
   function getCanvasViewportInsets() {
     const rect = el.canvas.getBoundingClientRect();
     const isDesktop = window.innerWidth >= 920;
@@ -774,9 +710,8 @@
     let targetWorldX = centerX + (rightExtra / 2) / targetScale;
     let targetWorldY = centerY;
 
-    // If unrotated on a narrow portrait screen and the dungeon is ultra-wide (fitScale < 0.52),
-    // start at a comfortable readable zoom around the party so corridor tiles aren't microscopic.
-    if (smartInitialFocus && isMobile && !state.mapRotated && targetScale < 0.52) {
+    // On narrow screens, start near the party if fitting the full map makes tiles too small.
+    if (smartInitialFocus && isMobile && targetScale < 0.52) {
       const party = getPartyWorldPos(snap);
       if (party) {
         targetScale = 0.72;
@@ -2354,7 +2289,6 @@
       renderTargetsPanel(snap);
       renderSuppliesPanel(snap);
       renderPartyPanel(snap, envelope);
-      syncRotationUi();
 
       const source = envelope.active_source;
       const dungeonKey = `${source.mode}|${source.dir || ""}|${snap.profile_label}|${snap.dungeon_id}|${snap.entrance_id}|${snap.map.width}x${snap.map.height}`;
@@ -2377,7 +2311,6 @@
       state.snapshot = null;
       clearSelection();
       clearAutoPlan();
-      syncRotationUi();
       el.standbyOverlay.classList.remove("hidden");
       el.alertStripWrap.classList.add("hidden");
       el.bgBackdrop.style.backgroundImage = `url("/assets/bg/town")`;
@@ -3483,8 +3416,6 @@
     });
 
     el.btnFitMap.addEventListener("click", () => fitMapToView(false));
-    el.btnRotateMap.addEventListener("click", toggleMapRotation);
-    el.rotateBadge.addEventListener("click", toggleMapRotation);
 
     el.btnZoomIn.addEventListener("click", () => {
       state.cam.userMoved = true;
@@ -3655,7 +3586,6 @@
   // Bootstrap
   // =========================================================================
 
-  syncRotationUi();
   preloadSprites();
   setupCanvasGestures();
   setupUiControls();
