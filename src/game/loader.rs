@@ -808,11 +808,8 @@ pub fn recompute_stats_and_alerts_with_loc(
                 continue;
             };
             let (list, status) = match risk.status {
-                HungerRiskStatus::Active => (&mut stats.hunger_list, "可触发".to_string()),
-                HungerRiskStatus::Buffered => (
-                    &mut buffered_hunger,
-                    format!("抵达时剩余缓冲 {} 个房间", risk.buffer_on_arrival),
-                ),
+                HungerRiskStatus::Active => (&mut stats.hunger_list, "会触发"),
+                HungerRiskStatus::Buffered => (&mut buffered_hunger, "暂不触发"),
             };
             list.push(ObjectiveRef {
                 area_id: area.id.clone(),
@@ -1046,7 +1043,7 @@ pub fn recompute_stats_and_alerts_with_loc(
         alerts.push(TacticalAlert {
             severity: AlertSeverity::Warning,
             message: format!(
-                "{food_label}预警！图上有 {} 处可触发的饥饿检定（约需 {} 份{food_label}），当前剩余 {} 份",
+                "{food_label}预警！图上有 {} 处会触发的饥饿点（约需 {} 份{food_label}），当前剩余 {} 份",
                 stats.hunger_checks, needed_food, food
             ),
             short_message: Some(format!(
@@ -1146,9 +1143,9 @@ mod tests {
         let list = &snap.stats.hunger_list;
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].area_id, "cr_i");
-        assert!(list[0].summary.contains("可触发"));
+        assert!(list[0].summary.ends_with("会触发"));
         assert_eq!(list[1].area_id, "cr_d");
-        assert!(list[1].summary.contains("1 个房间"));
+        assert!(list[1].summary.ends_with("暂不触发"));
         let alert = snap
             .alerts
             .iter()
@@ -1170,14 +1167,14 @@ mod tests {
         assert_eq!(snap.stats.hunger_checks, 0);
         assert_eq!(snap.stats.buffered_hunger_checks, 2);
         assert_eq!(snap.stats.hunger_list.len(), 2);
-        for (id, rooms) in [("cr_d", 2), ("cr_i", 1)] {
+        for id in ["cr_d", "cr_i"] {
             let item = snap
                 .stats
                 .hunger_list
                 .iter()
                 .find(|o| o.area_id == id)
                 .unwrap();
-            assert!(item.summary.contains(&format!("缓冲 {rooms} 个房间")));
+            assert!(item.summary.ends_with("暂不触发"));
         }
         assert!(!snap.alerts.iter().any(|a| a.message.contains("饥饿")));
     }

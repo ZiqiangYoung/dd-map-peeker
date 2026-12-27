@@ -2423,10 +2423,10 @@
     el.roomProgress.textContent = `已探 ${snap.stats.visited_rooms}/${snap.stats.total_rooms} 房`;
     const buf = snap.hunger_room_buffer ?? 0;
     el.hungerBufferStatus.classList.toggle("buffered-hunger", buf > 0);
-    el.hungerBufferStatus.textContent = buf > 0 ? `缓冲免疫 ${buf} 房` : "饥饿就绪";
+    el.hungerBufferStatus.textContent = buf > 0 ? `${buf} 房内不饿` : "踩到会饿";
     const tip = buf > 0
-      ? `再进入 ${buf} 个不同房间后，踩到饥饿点就会触发。走廊中途折返原房不计。`
-      : "踩到任一饥饿点都会触发检定。全队进食需 4 份食物，触发后缓冲重置为 2 房。";
+      ? `再进 ${buf} 个不同房间前，踩到饥饿点不会触发（中途折返原房不算）。`
+      : "再踩到饥饿点会触发进食（4 份食物），触发后 2 房内不再饿。";
     el.hungerBufferStatus.title = tip;
     el.hungerBufferTip.textContent = tip;
 
@@ -2557,7 +2557,7 @@
     if (area.kind === "room") {
       el.inspectSub.textContent = tile ? contentLabel(tile.content) : "";
     } else {
-      const label = isBufferedHungerTile(tile) ? "饥饿点 (免疫)" : contentLabel(tile?.content);
+      const label = isBufferedHungerTile(tile) ? "饥饿点 (暂不触发)" : contentLabel(tile?.content);
       el.inspectSub.textContent = tile
         ? `第 ${state.selectedTileIndex + 1}/${area.tiles.length} 格 · ${label}`
         : "";
@@ -2648,15 +2648,15 @@
       const risk = tile.hunger_risk;
       const buffered = isBufferedHungerTile(tile);
       const buf = snap.hunger_room_buffer ?? 0;
-      const badge = buffered ? "缓冲免疫" : `必触发 · 需 4 份${foodName}`;
+      const badge = buffered ? "暂不触发" : `会触发 · 4 份${foodName}`;
       const tone = buffered ? "ok" : food >= 4 ? "caution" : "danger";
       let tip;
       if (buffered) {
-        tip = `当前缓冲 ${buf} 房，直达时还剩 ${risk.buffer_on_arrival} 房，本次不会触发。饥饿点不会消失，缓冲耗尽后再踩仍会触发。`;
+        tip = "现在直接走过去不会触发；但此点不会消失，后面多过几个房间再回来仍会触发。";
       } else if (buf > 0 && risk) {
-        tip = `当前缓冲 ${buf} 房，直达至少要进入 ${risk.min_rooms_to_reach} 个不同房间。抵达时缓冲已耗尽，除非途中先触发饥饿或扎营重置缓冲。`;
+        tip = `走到这里要过 ${risk.min_rooms_to_reach} 个房间，到时已过免饿期，踩中会触发进食（4 份${foodName}）。`;
       } else {
-        tip = `缓冲已耗尽，踩上此格就会触发饥饿，全队进食需 4 份${foodName}。触发后获得 2 房缓冲，饥饿点仍会保留。`;
+        tip = `踩中会触发全队进食（需 4 份${foodName}）；触发后 2 房内不再触发，但此点不会消失。`;
       }
       parts.push(`
         <div class="curio-card">
@@ -2728,12 +2728,12 @@
   function appendHungerPills(pills, route) {
     const checks = route.hunger_checks ?? 0;
     const skipped = route.buffered_hunger_passes ?? 0;
-    if (checks > 0 || skipped > 0) {
+    if (checks > 0) {
       const tone = checks * 4 > supplyStock("food") ? "danger" : "";
       pills.push(`<span class="route-pill ${tone}">饥饿 ${checks} 次</span>`);
     }
     if (skipped > 0) {
-      pills.push(`<span class="route-pill ok">缓冲跳过 ${skipped} 次饥饿</span>`);
+      pills.push(`<span class="route-pill ok">免饿跳过 ${skipped} 处</span>`);
     }
   }
 
@@ -3366,8 +3366,8 @@
         return "走廊障碍物 (需要铲子)";
       case "hunger":
         return isBufferedHungerTile(tile)
-          ? `饥饿点 · 缓冲免疫 (直达剩 ${tile.hunger_risk.buffer_on_arrival} 房)`
-          : "饥饿检定 · 必触发 (需 4 份食物)";
+          ? "饥饿点 · 暂不触发"
+          : "饥饿检定 · 会触发 (需 4 份食物)";
       case "trap":
         return "走廊陷阱";
       case "danger_curio":
