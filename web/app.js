@@ -93,6 +93,10 @@
       initialized: false,
       userMoved: false,
       lastDungeonKey: null,
+      followLocked: false,
+      followOffsetX: 0,
+      followOffsetY: 0,
+      followOffsetInitialized: false,
     },
     followParty: false,
 
@@ -254,6 +258,7 @@
       const next = Boolean(enabled);
       const changed = state.followParty !== next;
       state.followParty = next;
+      state.cam.followLocked = false;
       button.setAttribute("aria-pressed", String(next));
       button.classList.toggle("active", next);
       if (persist) {
@@ -267,6 +272,9 @@
         if (changed) showStatus("");
       } else if (changed || message !== undefined) {
         showStatus(message ?? (next ? "视角追随已开启" : "视角追随已关闭"));
+      }
+      if (next || changed) {
+        wakeRenderer();
       }
     }
 
@@ -767,6 +775,74 @@
     state.cam.targetY = wy + (viewport.viewH / 2 - viewport.centerY) / scale;
   }
 
+  function getFollowTargetOffset() {
+    const viewport = getVisibleViewportRect();
+    if (viewport.width > 0 && viewport.height > 0) {
+      return {
+        x: viewport.centerX - viewport.viewW / 2,
+        y: viewport.centerY - viewport.viewH / 2,
+        valid: true,
+      };
+    }
+    return {
+      x: state.cam.followOffsetX,
+      y: state.cam.followOffsetY,
+      valid: false,
+    };
+  }
+
+  function resolveFollowEntryScale() {
+    if (!state.cam.initialized) return 1.15;
+    return Math.max(0.6, Math.min(2.4, state.cam.targetScale));
+  }
+
+  function alignFollowOffsetImmediate() {
+    const offset = getFollowTargetOffset();
+    if (!offset.valid) return;
+    const cam = state.cam;
+    cam.followOffsetX = offset.x;
+    cam.followOffsetY = offset.y;
+    cam.followOffsetInitialized = true;
+    const party = state.partyPos.initialized
+      ? state.partyPos
+      : getPartyWorldPos(state.snapshot);
+    if (party) {
+      cam.x = party.x - cam.followOffsetX / cam.scale;
+      cam.y = party.y - cam.followOffsetY / cam.scale;
+      cam.targetX = cam.x;
+      cam.targetY = cam.y;
+    }
+  }
+
+  function lockFollowCameraImmediate(scale = resolveFollowEntryScale()) {
+    const party = getPartyWorldPos(state.snapshot);
+    if (!party) return false;
+
+    syncFloatingControlsAndInsets();
+    const offset = getFollowTargetOffset();
+    state.partyPos.x = party.x;
+    state.partyPos.y = party.y;
+    state.partyPos.initialized = true;
+
+    const cam = state.cam;
+    if (offset.valid) {
+      cam.followOffsetX = offset.x;
+      cam.followOffsetY = offset.y;
+      cam.followOffsetInitialized = true;
+    }
+    cam.scale = scale;
+    cam.targetScale = scale;
+    cam.x = party.x - cam.followOffsetX / scale;
+    cam.y = party.y - cam.followOffsetY / scale;
+    cam.targetX = cam.x;
+    cam.targetY = cam.y;
+    cam.initialized = true;
+    cam.userMoved = false;
+    cam.followLocked = true;
+    wakeRenderer();
+    return true;
+  }
+
   function viewportFitScale(viewport, worldW, worldH, maxScale) {
     const padX = Math.min(window.innerWidth < 920 ? 10 : 28, viewport.width / 4);
     const padY = Math.min(10, viewport.height / 4);
@@ -889,9 +965,10 @@
 
     resizeCanvas();
 
-    const camDx = state.cam.targetX - state.cam.x;
-    const camDy = state.cam.targetY - state.cam.y;
-    const camDs = state.cam.targetScale - state.cam.scale;
+    const cam = state.cam;
+    const camDx = cam.targetX - cam.x;
+    const camDy = cam.targetY - cam.y;
+    const camDs = cam.targetScale - cam.scale;
     const camMoving =
       Math.abs(camDx) > 0.06 ||
       Math.abs(camDy) > 0.06 ||
@@ -899,17 +976,39 @@
 
     const snap = state.snapshot;
     const partyTarget = snap ? getPartyWorldPos(snap) : null;
-    const partyMoving =
+    const partyMoving = Boolean(
       partyTarget &&
-      state.partyPos.initialized &&
-      (Math.abs(partyTarget.x - state.partyPos.x) > 0.1 ||
-        Math.abs(partyTarget.y - state.partyPos.y) > 0.1);
+        (!state.partyPos.initialized ||
+          Math.abs(partyTarget.x - state.partyPos.x) > 0.08 ||
+          Math.abs(partyTarget.y - state.partyPos.y) > 0.08)
+    );
+
+    const followActive = Boolean(state.followParty && partyTarget);
+    let followTargetOffset = null;
+    let followOffsetMoving = false;
+    let followFlyIn = false;
+    if (followActive) {
+      followTargetOffset = getFollowTargetOffset();
+      if (cam.followLocked) {
+        if (cam.followOffsetInitialized) {
+          followOffsetMoving =
+            Math.abs(followTargetOffset.x - cam.followOffsetX) > 0.25 ||
+            Math.abs(followTargetOffset.y - cam.followOffsetY) > 0.25;
+        } else if (followTargetOffset.valid) {
+          followOffsetMoving = true;
+        }
+      } else {
+        followFlyIn = true;
+      }
+    }
 
     const activeInteraction =
       state.needsImmediateDraw ||
       state.pointers.size > 0 ||
       camMoving ||
-      partyMoving;
+      partyMoving ||
+      followOffsetMoving ||
+      followFlyIn;
 
     // Skip ambient map pulses behind the mobile drawer. Camera movement and
     // incoming map changes still draw immediately under the blurred backdrop.
@@ -926,16 +1025,113 @@
     const viewW = rect.width;
     const viewH = rect.height;
 
-    // Smooth camera interpolation
+    // Advance party indicator position before camera calculation to avoid 1-frame lag.
+    if (partyTarget) {
+      if (!state.partyPos.initialized) {
+        state.partyPos.x = partyTarget.x;
+        state.partyPos.y = partyTarget.y;
+        state.partyPos.initialized = true;
+      } else {
+        const pdx = partyTarget.x - state.partyPos.x;
+        const pdy = partyTarget.y - state.partyPos.y;
+        if (Math.abs(pdx) > 0.08 || Math.abs(pdy) > 0.08) {
+          state.partyPos.x += pdx * 0.24;
+          state.partyPos.y += pdy * 0.24;
+        }
+        if (
+          Math.abs(partyTarget.x - state.partyPos.x) <= 0.08 &&
+          Math.abs(partyTarget.y - state.partyPos.y) <= 0.08
+        ) {
+          state.partyPos.x = partyTarget.x;
+          state.partyPos.y = partyTarget.y;
+        }
+      }
+    }
+
+    // Smooth camera interpolation (or same-frame locked party follow)
     const ease = 0.2;
-    if (camMoving) {
-      state.cam.x += camDx * ease;
-      state.cam.y += camDy * ease;
-      state.cam.scale += camDs * ease;
+    if (followActive) {
+      if (Math.abs(camDs) > 0.0006) {
+        cam.scale += camDs * ease;
+      }
+      if (Math.abs(cam.targetScale - cam.scale) <= 0.0006) {
+        cam.scale = cam.targetScale;
+      }
+
+      if (!cam.initialized) {
+        const scale = resolveFollowEntryScale();
+        if (followTargetOffset.valid) {
+          cam.followOffsetX = followTargetOffset.x;
+          cam.followOffsetY = followTargetOffset.y;
+          cam.followOffsetInitialized = true;
+        }
+        cam.scale = scale;
+        cam.targetScale = scale;
+        cam.x = state.partyPos.x - cam.followOffsetX / cam.scale;
+        cam.y = state.partyPos.y - cam.followOffsetY / cam.scale;
+        cam.targetX = cam.x;
+        cam.targetY = cam.y;
+        cam.initialized = true;
+        cam.followLocked = true;
+      } else if (cam.followLocked) {
+        if (!cam.followOffsetInitialized) {
+          if (followTargetOffset.valid) {
+            cam.followOffsetX = followTargetOffset.x;
+            cam.followOffsetY = followTargetOffset.y;
+            cam.followOffsetInitialized = true;
+          }
+        } else {
+          const odx = followTargetOffset.x - cam.followOffsetX;
+          const ody = followTargetOffset.y - cam.followOffsetY;
+          if (Math.abs(odx) > 0.25 || Math.abs(ody) > 0.25) {
+            cam.followOffsetX += odx * ease;
+            cam.followOffsetY += ody * ease;
+          }
+          if (
+            Math.abs(followTargetOffset.x - cam.followOffsetX) <= 0.25 &&
+            Math.abs(followTargetOffset.y - cam.followOffsetY) <= 0.25
+          ) {
+            cam.followOffsetX = followTargetOffset.x;
+            cam.followOffsetY = followTargetOffset.y;
+          }
+        }
+        cam.x = state.partyPos.x - cam.followOffsetX / cam.scale;
+        cam.y = state.partyPos.y - cam.followOffsetY / cam.scale;
+        cam.targetX = cam.x;
+        cam.targetY = cam.y;
+      } else {
+        cam.targetX = state.partyPos.x - followTargetOffset.x / cam.targetScale;
+        cam.targetY = state.partyPos.y - followTargetOffset.y / cam.targetScale;
+        cam.x += (cam.targetX - cam.x) * ease;
+        cam.y += (cam.targetY - cam.y) * ease;
+
+        const screenDx = (state.partyPos.x - cam.x) * cam.scale - followTargetOffset.x;
+        const screenDy = (state.partyPos.y - cam.y) * cam.scale - followTargetOffset.y;
+        if (
+          Math.hypot(screenDx, screenDy) < 0.75 &&
+          Math.abs(cam.targetScale - cam.scale) <= 0.0006
+        ) {
+          cam.scale = cam.targetScale;
+          cam.followLocked = true;
+          cam.followOffsetX = followTargetOffset.x;
+          cam.followOffsetY = followTargetOffset.y;
+          if (followTargetOffset.valid) {
+            cam.followOffsetInitialized = true;
+          }
+          cam.x = state.partyPos.x - cam.followOffsetX / cam.scale;
+          cam.y = state.partyPos.y - cam.followOffsetY / cam.scale;
+          cam.targetX = cam.x;
+          cam.targetY = cam.y;
+        }
+      }
+    } else if (camMoving) {
+      cam.x += camDx * ease;
+      cam.y += camDy * ease;
+      cam.scale += camDs * ease;
     } else {
-      state.cam.x = state.cam.targetX;
-      state.cam.y = state.cam.targetY;
-      state.cam.scale = state.cam.targetScale;
+      cam.x = cam.targetX;
+      cam.y = cam.targetY;
+      cam.scale = cam.targetScale;
     }
 
     // Clear transparently so #bgBackdrop regional artwork lends atmospheric depth in outer 20:9 bands
@@ -946,7 +1142,6 @@
       return;
     }
 
-    const cam = state.cam;
     ctx.save();
     ctx.translate(viewW / 2, viewH / 2);
     ctx.scale(cam.scale, cam.scale);
@@ -1016,14 +1211,6 @@
 
     // 7. Party Location Indicator (original indicator.png, 51x48, exact panel.map.darkest bounce)
     if (partyTarget) {
-      if (!state.partyPos.initialized) {
-        state.partyPos.x = partyTarget.x;
-        state.partyPos.y = partyTarget.y;
-        state.partyPos.initialized = true;
-      } else {
-        state.partyPos.x += (partyTarget.x - state.partyPos.x) * 0.24;
-        state.partyPos.y += (partyTarget.y - state.partyPos.y) * 0.24;
-      }
       drawPartyIndicator(state.partyPos.x, state.partyPos.y, nowMs);
     }
 
@@ -1829,9 +2016,11 @@
       if (state.selectedAreaId) renderInspectCard();
       renderAutoPlanCard(); // Syncs sheet visibility and floating controls after layout.
 
-      if (frame) {
+      if (frame && !state.followParty) {
         requestAnimationFrame(() => {
-          if (state.autoPlan === plan && !state.selectedAreaId) frameAutoPlan(plan);
+          if (state.autoPlan === plan && !state.selectedAreaId && !state.followParty) {
+            frameAutoPlan(plan);
+          }
         });
       } else {
         wakeRenderer();
@@ -2382,9 +2571,30 @@
       if (state.cam.lastDungeonKey !== dungeonKey) {
         state.cam.lastDungeonKey = dungeonKey;
         state.partyPos.initialized = false;
+        state.cam.followLocked = false;
         clearSelection();
         clearAutoPlan();
-        requestAnimationFrame(() => fitMapToView(true, true));
+        if (state.followParty) {
+          const locked = lockFollowCameraImmediate();
+          requestAnimationFrame(() => {
+            if (state.cam.lastDungeonKey !== dungeonKey || !state.snapshot) return;
+            if (state.followParty) {
+              const scale = locked ? state.cam.targetScale : resolveFollowEntryScale();
+              if (!lockFollowCameraImmediate(scale)) fitMapToView(true, true);
+            } else if (!locked) {
+              fitMapToView(true, true);
+            }
+          });
+        } else {
+          requestAnimationFrame(() => {
+            if (state.cam.lastDungeonKey !== dungeonKey || !state.snapshot) return;
+            if (state.followParty) {
+              if (!lockFollowCameraImmediate()) fitMapToView(true, true);
+            } else {
+              fitMapToView(true, true);
+            }
+          });
+        }
       } else {
         if (state.selectedAreaId) {
           selectLocation(state.selectedAreaId, state.selectedTileIndex, false);
@@ -2396,6 +2606,7 @@
       }
     } else {
       state.snapshot = null;
+      state.cam.followLocked = false;
       clearSelection();
       clearAutoPlan();
       el.standbyOverlay.classList.remove("hidden");
@@ -3575,7 +3786,12 @@
       resizeCanvas();
       syncFloatingControlsAndInsets();
       updateAlertStripOverflowCue();
-      if (state.snapshot && !state.cam.userMoved) {
+      if (state.followParty && state.snapshot) {
+        if (state.cam.followLocked) {
+          alignFollowOffsetImmediate();
+        }
+        wakeRenderer();
+      } else if (state.snapshot && !state.cam.userMoved) {
         fitMapToView(true);
       } else {
         wakeRenderer();
