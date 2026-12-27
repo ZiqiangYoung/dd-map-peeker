@@ -1,9 +1,17 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
+use crate::game::graph::DungeonGraph;
 use crate::game::localization::GameLocalization;
-use crate::game::model::{ExpeditionSnapshot, TileContent};
+use crate::game::mash::encounter_matches_kill_goal;
+use crate::game::model::{CurioInfo, ExpeditionSnapshot, Knowledge, TileContent};
 
+mod access;
+mod eval;
 mod loot;
+mod routing;
+mod supply;
 
 /// Supported automatic optimal route planning modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,4 +249,124 @@ impl CurioYieldProfile {
         alt: None,
         is_treasure: false,
     };
+}
+
+struct PlannerContext<'a> {
+    snap: &'a ExpeditionSnapshot,
+    graph: DungeonGraph<'a>,
+    nodes: Vec<NodeMeta<'a>>,
+}
+
+struct NodeMeta<'a> {
+    is_secret: bool,
+    knowledge: Knowledge,
+    content: TileContent,
+    is_boss: bool,
+    curio: Option<&'a CurioInfo>,
+    profile: CurioYieldProfile,
+    encounter_summary: Option<&'a str>,
+}
+
+impl<'a> PlannerContext<'a> {
+    fn new(snap: &'a ExpeditionSnapshot) -> Self {
+        let graph = DungeonGraph::from_map(&snap.map);
+        let tables = loot::LootTables::new(snap);
+        let nodes = graph
+            .nodes
+            .iter()
+            .map(|id| {
+                let area = &snap.map.areas[id.area_id];
+                let tile = &area.tiles[id.vec_pos];
+                NodeMeta {
+                    is_secret: area.is_secret,
+                    knowledge: tile.knowledge,
+                    content: tile.content,
+                    is_boss: tile.is_boss_battle()
+                        || (tile.content.has_battle()
+                            && tile.encounter.as_ref().is_some_and(|e| {
+                                encounter_matches_kill_goal(&e.monster_ids, &snap.goal_ids)
+                            })),
+                    curio: tile.curio.as_ref(),
+                    profile: tables.profile(tile.content, tile.curio.as_ref()),
+                    encounter_summary: tile.encounter.as_ref().map(|e| e.summary.as_str()),
+                }
+            })
+            .collect();
+        Self { snap, graph, nodes }
+    }
+
+    fn is_unscouted_trap(&self, node: usize) -> bool {
+        let n = &self.nodes[node];
+        n.content == TileContent::Trap && !n.knowledge.is_revealed()
+    }
+
+    fn has_combat_hazard(&self, node: usize) -> bool {
+        self.nodes[node].content.has_battle() || self.is_unscouted_trap(node)
+    }
+
+    fn is_obstacle(&self, node: usize) -> bool {
+        self.nodes[node].content == TileContent::Obstacle
+    }
+
+    /// Only credit units for a selected material interaction.
+    fn bounty_loot_units(&self, node: usize) -> usize {
+        let n = &self.nodes[node];
+        if self.graph.nodes[node].is_room || n.is_secret || n.content == TileContent::SecretTreasure
+        {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+struct TargetSpec {
+    kind: WaypointKind,
+    title: String,
+    detail: String,
+    recommended_supply: Option<String>,
+}
+
+type QuestMap = HashMap<usize, TargetSpec>;
+
+/// Nested quotas may overlap. A parent includes both the loot and the cost
+/// of all its descendants, while siblings have disjoint node sets.
+#[derive(Debug, Clone)]
+struct BranchQuota {
+    nodes: Vec<usize>,
+    required: usize,
+}
+
+impl CurioOutcome {
+    fn is_actionable(self) -> bool {
+        self.loot != LootUnits::ZERO
+    }
+
+    fn routing_weight(self) -> i64 {
+        (1000 * self.loot.heirloom + 100 * self.loot.wealth) / LootUnits::SCALE
+    }
+}
+
+impl CurioYieldProfile {
+    fn has_any_action(&self) -> bool {
+        self.bare.is_actionable()
+            || self.rec.is_some_and(|(_, o)| o.is_actionable())
+            || self.alt.is_some_and(|(_, o)| o.is_actionable())
+    }
+
+    fn outcome_for(&self, supply: Option<&str>) -> CurioOutcome {
+        if let Some(s) = supply {
+            if let Some((rec_id, out)) = self.rec
+                && rec_id == s
+            {
+                return out;
+            }
+            if let Some((alt_id, out)) = self.alt
+                && alt_id == s
+            {
+                return out;
+            }
+        }
+        self.bare
+    }
 }

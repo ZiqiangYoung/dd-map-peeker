@@ -128,11 +128,15 @@ impl<'a> DungeonGraph<'a> {
     }
 
     pub fn bfs(&self, start: usize) -> ShortestPathTree {
-        self.bfs_until(start, |_| false).0
+        self.bfs_until(start, |_| false, |_| true).0
+    }
+
+    pub fn bfs_allowed(&self, start: usize, blocked: &[bool]) -> ShortestPathTree {
+        self.bfs_until(start, |_| false, |v| !blocked[v]).0
     }
 
     pub fn bfs_path_to(&self, start: usize, goal: impl Fn(usize) -> bool) -> Option<Vec<usize>> {
-        let (tree, end) = self.bfs_until(start, goal);
+        let (tree, end) = self.bfs_until(start, goal, |_| true);
         tree.reconstruct_path(end?)
     }
 
@@ -140,6 +144,7 @@ impl<'a> DungeonGraph<'a> {
         &self,
         start: usize,
         goal: impl Fn(usize) -> bool,
+        allowed: impl Fn(usize) -> bool,
     ) -> (ShortestPathTree, Option<usize>) {
         let mut tree = ShortestPathTree::new(self.nodes.len(), start);
         let mut queue = VecDeque::from([start]);
@@ -148,7 +153,7 @@ impl<'a> DungeonGraph<'a> {
                 return (tree, Some(u));
             }
             for &v in &self.adj[u] {
-                if tree.dist[v] == i64::MAX {
+                if tree.dist[v] == i64::MAX && allowed(v) {
                     tree.dist[v] = tree.dist[u] + 1;
                     tree.prev[v] = Some(u);
                     queue.push_back(v);
