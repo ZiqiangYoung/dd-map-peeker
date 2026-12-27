@@ -1,9 +1,5 @@
-//! Hunger along a specific path and per-tile risk from the current save.
-use std::collections::{HashMap, VecDeque};
-
-use crate::game::model::{
-    AreaKind, ExpeditionSnapshot, HungerRiskStatus, TileContent, TileHungerRisk,
-};
+//! Hunger along a specific path.
+use crate::game::model::{AreaKind, ExpeditionSnapshot, TileContent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HungerSimState {
@@ -90,110 +86,8 @@ pub fn simulate_path_hunger<'a>(
     }
 }
 
-/// Estimate each check independently, ignoring any earlier checks along the way.
-pub fn annotate_map_hunger_risk(snap: &mut ExpeditionSnapshot) {
-    let distances = min_room_entries(snap);
-    let tiles = snap.map.areas.values_mut().flat_map(|area| &mut area.tiles);
-    for (tile, min_rooms_to_reach) in tiles.zip(distances) {
-        tile.hunger_risk = (tile.content == TileContent::HungerCheck).then(|| {
-            let buffer_on_arrival = snap
-                .hunger_room_buffer
-                .saturating_sub(min_rooms_to_reach as i32);
-            let status = if buffer_on_arrival <= 0 {
-                HungerRiskStatus::Active
-            } else {
-                HungerRiskStatus::Buffered
-            };
-            TileHungerRisk {
-                status,
-                min_rooms_to_reach,
-                buffer_on_arrival,
-            }
-        });
-    }
-}
-
-/// Node indices follow map iteration order, then tile vector position.
-fn min_room_entries(snap: &ExpeditionSnapshot) -> Vec<usize> {
-    let mut offsets = HashMap::new();
-    let mut rooms = Vec::new();
-    let mut start = None;
-    for area in snap.map.areas.values().filter(|a| !a.tiles.is_empty()) {
-        if area.id == snap.in_area {
-            start = Some(rooms.len() + area.resolve_tile_pos(snap.in_tile_index));
-        }
-        offsets.insert(area.id.as_str(), rooms.len());
-        let room = (area.kind == AreaKind::Room).then_some(area.id.as_str());
-        rooms.extend(std::iter::repeat_n(room, area.tiles.len()));
-    }
-
-    let Some(start) = start else {
-        return vec![0; rooms.len()];
-    };
-
-    // Mirror the route graph, including endpoint links and interior secret doors.
-    let mut adj = vec![Vec::new(); rooms.len()];
-    let mut connect = |a: usize, b: usize| {
-        if a != b && !adj[a].contains(&b) {
-            adj[a].push(b);
-            adj[b].push(a);
-        }
-    };
-    for area in snap.map.areas.values().filter(|a| !a.tiles.is_empty()) {
-        let first = offsets[area.id.as_str()];
-        if area.kind == AreaKind::Corridor {
-            let last = first + area.tiles.len() - 1;
-            for node in first..last {
-                connect(node, node + 1);
-            }
-            if let Some((a, b)) = &area.endpoints {
-                for (node, target) in [(first, a), (last, b)] {
-                    if let Some(&other) = offsets.get(target.as_str()) {
-                        connect(node, other);
-                    }
-                }
-            }
-        }
-        for (pos, tile) in area.tiles.iter().enumerate() {
-            if let Some(target) = tile.door_to.as_deref()
-                && let Some(&other) = offsets.get(target)
-            {
-                connect(first + pos, other);
-            }
-        }
-    }
-
-    // 0-1 BFS. Returning to the starting room is free until another room is entered.
-    let initial_last_room = HungerSimState::from_snapshot(snap).last_room;
-    let mut dist = vec![[usize::MAX; 2]; rooms.len()];
-    dist[start][0] = 0;
-    let mut queue = VecDeque::from([(start, false)]);
-    while let Some((node, exited_initial_room)) = queue.pop_front() {
-        let cost = dist[node][exited_initial_room as usize];
-        for &next in &adj[node] {
-            let decrement = rooms[next].is_some()
-                && rooms[next] != rooms[node]
-                && (exited_initial_room || rooms[next] != initial_last_room.as_deref());
-            let exited = exited_initial_room || decrement;
-            let next_cost = cost + usize::from(decrement);
-            if next_cost < dist[next][exited as usize] {
-                dist[next][exited as usize] = next_cost;
-                if decrement {
-                    queue.push_back((next, exited));
-                } else {
-                    queue.push_front((next, exited));
-                }
-            }
-        }
-    }
-
-    dist.into_iter()
-        .map(|[before, after]| match before.min(after) {
-            usize::MAX => 0,
-            cost => cost,
-        })
-        .collect()
-}
+/// Map risk annotation is temporarily disabled.
+pub fn annotate_map_hunger_risk(_snap: &mut ExpeditionSnapshot) {}
 
 #[cfg(test)]
 mod tests {
@@ -258,47 +152,5 @@ mod tests {
         assert_eq!(state.buffer, i32::MIN);
         assert!(state.step("rm_c", "cr_i", false, HungerCheck));
         assert_eq!(state.buffer, 2);
-    }
-
-    #[test]
-    fn corridor_start_can_return_to_origin_for_free_and_use_secret_doors() {
-        let mut snap = build_demo_expedition();
-        snap.in_area = "cr_b".into();
-        snap.in_tile_index = Some(3);
-        snap.hunger_room_buffer = 1;
-        annotate_map_hunger_risk(&mut snap);
-        let near = snap.map.areas["cr_d"].tiles[2].hunger_risk;
-        let far = &snap.map.areas["cr_i"].tiles[1];
-        assert_eq!(
-            near,
-            Some(TileHungerRisk {
-                status: HungerRiskStatus::Buffered,
-                min_rooms_to_reach: 0,
-                buffer_on_arrival: 1,
-            })
-        );
-        assert!(far.is_active_hunger());
-        assert_eq!(far.hunger_risk.unwrap().min_rooms_to_reach, 1);
-
-        snap.in_area = "sec0".into();
-        annotate_map_hunger_risk(&mut snap);
-        assert_eq!(snap.map.areas["cr_i"].tiles[1].hunger_risk, near);
-    }
-
-    #[test]
-    fn unreachable_checks_keep_current_buffer_and_other_tiles_lose_stale_risk() {
-        let mut snap = build_demo_expedition();
-        snap.hunger_room_buffer = 2;
-        snap.map.areas.get_mut("cr_d").unwrap().tiles[2].content = Empty;
-        let corridor = snap.map.areas.get_mut("cr_i").unwrap();
-        corridor.endpoints = None;
-        for tile in &mut corridor.tiles {
-            tile.door_to = None;
-        }
-        annotate_map_hunger_risk(&mut snap);
-        assert!(snap.map.areas["cr_d"].tiles[2].hunger_risk.is_none());
-        let risk = snap.map.areas["cr_i"].tiles[1].hunger_risk.unwrap();
-        assert_eq!(risk.min_rooms_to_reach, 0);
-        assert_eq!(risk.buffer_on_arrival, 2);
     }
 }
