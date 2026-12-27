@@ -372,21 +372,21 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .unwrap();
     let plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(plan["mode"], "fastest_quest");
-    assert_eq!(plan["hunger_checks"], 1);
+    assert_eq!(plan["hunger_checks"], 0);
     assert_eq!(plan["buffered_hunger_passes"], 0);
     assert_eq!(plan["mode_name"], "速通撤离");
-    assert_eq!(plan["unscouted_traps"], 1);
-    assert_eq!(plan["extra_battles"], 1);
+    assert_eq!(plan["unscouted_traps"], 0);
+    assert_eq!(plan["extra_battles"], 0);
     let stops = plan["waypoints"].as_array().unwrap();
     assert_eq!(stops.iter().filter(|wp| wp["kind"] == "quest").count(), 3);
-    assert_eq!(stops.len(), 5);
-    assert_eq!(stops[0]["area_id"], "rm_e");
+    assert_eq!(stops.len(), 7);
+    assert_eq!(stops[0]["area_id"], "cr_b");
     assert_eq!(
         stops[0]["planned_curio_action"],
-        serde_json::json!({"type": "supply", "supply_id": "skeleton_key"})
+        serde_json::json!({"type": "supply", "supply_id": "holy_water"})
     );
-    assert_eq!(stops[3]["area_id"], "cr_m");
-    assert_eq!(stops[3]["planned_curio_action"]["type"], "bare");
+    assert_eq!(stops[5]["area_id"], "cr_m");
+    assert_eq!(stops[5]["planned_curio_action"]["type"], "bare");
 
     let resp = app
         .clone()
@@ -541,19 +541,21 @@ fn planner_fastest_quest_gather_and_mid_corridor_backtrack() {
     let plan = compute_auto_plan(&snap, PlanMode::FastestQuest).expect("fastest quest plan");
     assert!(plan.feasible);
     assert!(!plan.completed);
-    assert_eq!(plan.curios_collected, 2);
+    assert_eq!(plan.curios_collected, 4);
     assert_eq!(
         plan.waypoints.iter().map(|wp| wp.kind).collect::<Vec<_>>(),
         [
-            WaypointKind::Treasure,
+            WaypointKind::Curio,
+            WaypointKind::Curio,
             WaypointKind::Quest,
+            WaypointKind::Curio,
             WaypointKind::Quest,
             WaypointKind::Curio,
             WaypointKind::Quest,
         ]
     );
-    assert_eq!(plan.expected_loot.heirloom, 19.0); // Keyed chest and crate
-    assert_eq!(plan.expected_loot.wealth, 0.0);
+    assert_eq!(plan.expected_loot.heirloom, 3.0); // Crate on cr_m
+    assert_eq!(plan.expected_loot.wealth, 6.8);
     assert!(plan.total_steps > 0);
 
     // Starting at rm_f: optimal fastest route dips into cr_e[5->4] for holy_relic,
@@ -1931,24 +1933,18 @@ mod trap_routing {
     }
 
     #[test]
-    fn fastest_unscouted_traps_match_the_battle_detour_threshold() {
-        // Five extra steps cost 500, six cost 600. A battle costs 550.
+    fn fastest_avoids_battles_and_unscouted_traps_on_either_detour() {
         for extra_steps in [5, 6] {
             let mut control = quest_with_bypass(Knowledge::Hidden, extra_steps);
             control.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Battle;
             let battle = compute_auto_plan(&control, PlanMode::FastestQuest).unwrap();
-            let crossed = usize::from(extra_steps == 6);
-            assert_counts(&battle, crossed, 0, 0, crossed);
+            assert_counts(&battle, 0, 0, 0, 0);
             for knowledge in UNSCOUTED {
                 let snap = quest_with_bypass(knowledge, extra_steps);
                 let plan = compute_auto_plan(&snap, PlanMode::FastestQuest).unwrap();
                 assert_eq!(plan.total_steps, battle.total_steps, "{knowledge:?}");
-                if extra_steps == 5 {
-                    assert_crossing(&plan, "bypass", 12);
-                } else {
-                    assert_crossing(&plan, "cr_a", 7);
-                }
-                assert_counts(&plan, 0, crossed, crossed, crossed);
+                assert_crossing(&plan, "bypass", 7 + extra_steps);
+                assert_counts(&plan, 0, 0, 0, 0);
             }
         }
     }
@@ -2972,9 +2968,8 @@ mod hunger_routing {
     }
 
     #[test]
-    fn all_modes_charge_the_same_tile_twice_after_visiting_other_rooms() {
-        // Two quest branches from B. Visit the shorter branch first, then
-        // return through the same check on the way to the farther objective.
+    fn hunger_checks_follow_the_chosen_quest_branch_order() {
+        // Visiting the shorter branch first triggers H again on the return.
         // F -- E -- H -- B -- C -- D -- J -- I
         let mut snap = empty_map(
             "rm_b",
@@ -2999,6 +2994,13 @@ mod hunger_routing {
                 .filter(|(_, s)| s.area_id == "cr_d" && s.tile_index == 2)
                 .map(|(i, _)| i)
                 .collect();
+            if mode == PlanMode::FastestQuest {
+                // Finish on the shorter branch to save a meal.
+                assert_eq!(crossings.len(), 1);
+                assert_eq!(plan.steps.last().unwrap().area_id, "rm_f");
+                assert_plan_hunger(&plan, 1, 0, false);
+                continue;
+            }
             assert_eq!(crossings.len(), 2, "{mode:?}");
             let rooms: Vec<_> = plan.steps[crossings[0]..crossings[1]]
                 .iter()
