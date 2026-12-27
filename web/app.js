@@ -94,6 +94,7 @@
       userMoved: false,
       lastDungeonKey: null,
     },
+    followParty: false,
 
     // Smooth party indicator animation
     partyPos: {
@@ -233,6 +234,55 @@
 
   function wakeRenderer() {
     state.needsImmediateDraw = true;
+  }
+
+  function setupFollowParty() {
+    const button = document.getElementById("btnFollowParty");
+    const status = document.getElementById("followPartyStatus");
+    const key = "dd_map_peeker_follow_party_v1";
+    let messageTimer;
+
+    function showStatus(message) {
+      clearTimeout(messageTimer);
+      status.textContent = message;
+      if (message) {
+        messageTimer = setTimeout(() => { status.textContent = ""; }, 2200);
+      }
+    }
+
+    function setFollowParty(enabled, { persist = true, silent = false, message } = {}) {
+      const next = Boolean(enabled);
+      const changed = state.followParty !== next;
+      state.followParty = next;
+      button.setAttribute("aria-pressed", String(next));
+      button.classList.toggle("active", next);
+      if (persist) {
+        try {
+          localStorage.setItem(key, next ? "1" : "0");
+        } catch {
+          // Keep the in-memory preference.
+        }
+      }
+      if (silent) {
+        if (changed) showStatus("");
+      } else if (changed || message !== undefined) {
+        showStatus(message ?? (next ? "视角追随已开启" : "视角追随已关闭"));
+      }
+    }
+
+    let preferred = false;
+    try {
+      preferred = localStorage.getItem(key) === "1";
+    } catch {
+      // The toggle still works for this session without storage.
+    }
+    setFollowParty(preferred, { persist: false, silent: true });
+
+    button.addEventListener("click", () => {
+      setFollowParty(!state.followParty);
+    });
+
+    return setFollowParty;
   }
 
   function setupKeepAwake() {
@@ -3628,6 +3678,7 @@
   preloadSprites();
   setupCanvasGestures();
   setupUiControls();
+  const setFollowParty = setupFollowParty();
   const syncKeepAwake = setupKeepAwake();
   fetchInitialState();
   connectWebSocket();

@@ -62,6 +62,18 @@
               <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
             </svg>
           </button>
+          <div class="follow-party-control">
+            <button id="btnFollowParty" class="ctrl-btn" type="button" title="视角追随队伍" aria-label="视角追随队伍" aria-pressed="false" aria-describedby="followPartyStatus">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9.5 15a5.5 5.5 0 1 1 5.5-5.5" />
+                <circle cx="9.5" cy="9.5" r="1.8" fill="currentColor" stroke="none" />
+                <path d="M9.5 2v2M2 9.5h2" />
+                <path d="M15.5 15v-1.5a2 2 0 0 1 4 0V15" />
+                <rect x="13.5" y="15" width="8" height="6" rx="1.5" />
+              </svg>
+            </button>
+            <span id="followPartyStatus" role="status"></span>
+          </div>
           <button id="btnFitMap" class="ctrl-btn" type="button" title="全图适配" aria-label="全图适配">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
@@ -333,6 +345,7 @@
         </div>
         <p class="legend-footnote">
           饥饿点触发后不会消失，仅 2 房内不再触发（进不同房间减 1，中途折返不减）。<br />
+          点击右侧锁定准星按钮可开启视角追随，队伍移动时视角自动跟进居中。<br />
           点击右侧太阳按钮可开启远征常亮，回城或切到后台时自动暂停。<br />
           轻点任意房间或走廊格可透视敌方阵容与补给匹配，双击空白区域可快速放大/复原。左下角「自动寻路」可按当前位置实时规划「速通撤离 / 潜行搜刮 / 赏金攻坚」三种战术路线，并支持「仅看图」极简悬浮。
         </p>

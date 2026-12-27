@@ -758,6 +758,7 @@ button {
   box-shadow: 0 0 14px rgba(245, 198, 72, 0.28);
 }
 
+.follow-party-control,
 .keep-awake-control {
   position: relative;
 }
@@ -766,11 +767,13 @@ button {
   border: 1px dashed var(--dd-gold);
 }
 
+#followPartyStatus:not(:empty),
 #keepAwakeStatus:not(:empty) {
   position: absolute;
   top: 50%;
   right: calc(100% + 8px);
   transform: translateY(-50%);
+  z-index: 2;
   padding: 6px 10px;
   border: 1px solid var(--border-gold);
   border-radius: 8px;
@@ -787,7 +790,7 @@ button {
   }
 
   .ctrl-btn {
-    height: 35px;
+    height: 32px;
   }
 }
 
@@ -1975,14 +1978,15 @@ button {
 }
 
 @media (max-width: 919px) and (orientation: portrait) {
-  .map-stage:has(.inspect-card:not(.hidden)) .map-controls {
+  .map-stage:has(.inspect-card:not(.hidden), .plan-card:not(.hidden), .plan-menu:not(.hidden)) .map-controls {
     flex-wrap: wrap-reverse;
     max-height: max(42px, var(--space-above-sheet));
   }
 }
 
 @media (max-width: 919px) and (orientation: landscape) {
-  .inspect-card {
+  .inspect-card,
+  .plan-card {
     right: calc(var(--safe-right) + 62px);
   }
 }
