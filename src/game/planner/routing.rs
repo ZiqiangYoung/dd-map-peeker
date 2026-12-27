@@ -39,6 +39,38 @@ impl PairwisePaths {
         Self::from_trees(points, trees)
     }
 
+    /// A final boss is a destination only. Attach its cheapest incoming
+    /// edge after the search so that no leg uses the boss as a shortcut.
+    pub fn weighted_to_terminal(
+        graph: &DungeonGraph,
+        points: Vec<usize>,
+        enter_cost: impl Fn(usize) -> Option<i64>,
+        terminal: usize,
+    ) -> Self {
+        let trees = points
+            .iter()
+            .map(|&n| {
+                let mut tree = graph.dijkstra(n, |v| {
+                    if v == terminal || n == terminal {
+                        None
+                    } else {
+                        enter_cost(v)
+                    }
+                });
+                if terminal != n
+                    && let Some(cost) = enter_cost(terminal)
+                    && let Some(&prev) = graph.adj[terminal].iter().min_by_key(|&&u| tree.dist[u])
+                    && tree.dist[prev] != i64::MAX
+                {
+                    tree.dist[terminal] = tree.dist[prev].saturating_add(cost);
+                    tree.prev[terminal] = Some(prev);
+                }
+                Rc::new(tree)
+            })
+            .collect();
+        Self::from_trees(points, trees)
+    }
+
     fn from_trees(points: Vec<usize>, trees: Vec<Rc<ShortestPathTree>>) -> Self {
         assert!(points.len() <= Mask::BITS as usize + 1);
         let mut bits = HashMap::new();
@@ -316,7 +348,12 @@ impl VisitOrderSolver<'_> {
 
     /// Profit entries follow bit order. Filter by minimum deviation from
     /// the original skeleton, not the growing sequence of detours.
-    fn insert_profit_stops(&self, order: &mut Vec<usize>, profit: &[i64], limit: Option<i64>) {
+    pub(super) fn insert_profit_stops(
+        &self,
+        order: &mut Vec<usize>,
+        profit: &[i64],
+        limit: Option<i64>,
+    ) {
         let p = self.paths;
         let positions = |len| 1..=len - usize::from(self.allowed_end_mask.is_some());
         let delta = |seq: &[usize], i: usize, n: usize| {

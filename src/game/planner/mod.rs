@@ -10,6 +10,7 @@ use crate::game::model::{CurioInfo, ExpeditionSnapshot, Knowledge, TileContent};
 mod access;
 mod eval;
 mod loot;
+mod modes;
 mod routing;
 mod supply;
 
@@ -170,18 +171,20 @@ pub struct AutoRoutePlan {
     pub warnings: Vec<String>,
 }
 
-/// Automatic planning is temporarily disabled.
-pub fn compute_auto_plan(_snap: &ExpeditionSnapshot, _mode: PlanMode) -> Option<AutoRoutePlan> {
-    None
+/// Plan a route with the bundled localization.
+pub fn compute_auto_plan(snap: &ExpeditionSnapshot, mode: PlanMode) -> Option<AutoRoutePlan> {
+    compute_auto_plan_with_loc(snap, mode, &GameLocalization::fallback_only())
 }
 
-/// Automatic planning with localization is temporarily disabled.
+/// An empty map has no standing tile and therefore no route.
 pub fn compute_auto_plan_with_loc(
-    _snap: &ExpeditionSnapshot,
-    _mode: PlanMode,
-    _loc: &GameLocalization,
+    snap: &ExpeditionSnapshot,
+    mode: PlanMode,
+    loc: &GameLocalization,
 ) -> Option<AutoRoutePlan> {
-    None
+    let ctx = PlannerContext::new(snap);
+    let start = ctx.graph.resolve_snapshot_start(snap)?;
+    Some(modes::plan(&ctx, start, mode, loc))
 }
 
 /// Fixed-point quantities used by the loot tables.
