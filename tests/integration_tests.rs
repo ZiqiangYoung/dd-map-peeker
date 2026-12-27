@@ -1835,6 +1835,287 @@ fn room_objectives_only_mark_an_actually_selected_curio() {
     }
 }
 
+mod trap_routing {
+    use super::*;
+
+    const UNSCOUTED: [Knowledge; 2] = [Knowledge::Hidden, Knowledge::Unexplored];
+    const REVEALED: [Knowledge; 2] = [Knowledge::Scouted, Knowledge::Visited];
+
+    fn corridor(knowledge: Knowledge) -> ExpeditionSnapshot {
+        let mut snap = bounty_corridor();
+        let trap = &mut snap.map.areas.get_mut("cr_a").unwrap().tiles[1];
+        trap.content = TileContent::Trap;
+        trap.knowledge = knowledge;
+        snap
+    }
+
+    // The original corridor takes seven steps from rm_a to rm_b.
+    fn add_bypass(snap: &mut ExpeditionSnapshot, extra_steps: usize) {
+        let mut bypass = snap.map.areas["cr_a"].clone();
+        bypass.id = "bypass".into();
+        let empty = bypass.tiles[2].clone();
+        let exit = bypass.tiles.pop().unwrap();
+        bypass.tiles[1] = empty.clone();
+        bypass.tiles.resize(bypass.tiles.len() + extra_steps, empty);
+        bypass.tiles.push(exit);
+        for (i, tile) in bypass.tiles.iter_mut().enumerate() {
+            tile.index = i;
+            tile.key = format!("tile{i}");
+        }
+        snap.map.areas.insert(bypass.id.clone(), bypass);
+    }
+
+    fn quest_with_bypass(knowledge: Knowledge, extra_steps: usize) -> ExpeditionSnapshot {
+        let mut snap = corridor(knowledge);
+        add_bypass(&mut snap, extra_steps);
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::QuestRoom;
+        snap
+    }
+
+    fn assert_counts(
+        plan: &AutoRoutePlan,
+        battles: usize,
+        traps: usize,
+        unseen: usize,
+        extra: usize,
+    ) {
+        assert!(plan.feasible, "{}", plan.summary);
+        assert_eq!(plan.battles, battles, "{}", plan.summary);
+        assert_eq!(plan.traps, traps, "{}", plan.summary);
+        assert_eq!(plan.unscouted_traps, unseen, "{}", plan.summary);
+        assert_eq!(plan.extra_battles, extra, "{}", plan.summary);
+        if unseen == 0 {
+            assert!(!plan.summary.contains("未侦查陷阱"));
+        } else {
+            assert!(plan.summary.contains(&format!("{unseen} 未侦查陷阱")));
+        }
+    }
+
+    fn assert_crossing(plan: &AutoRoutePlan, via: &str, steps: usize) {
+        assert_eq!(plan.total_steps, steps, "{}", plan.summary);
+        assert_eq!(plan.steps[0].area_id, "rm_a");
+        assert!(plan.steps[1..steps].iter().all(|s| s.area_id == via));
+        assert_eq!(plan.steps[steps].area_id, "rm_b");
+    }
+
+    #[test]
+    fn fastest_unscouted_traps_match_the_battle_detour_threshold() {
+        // Five extra steps cost 500, six cost 600. A battle costs 550.
+        for extra_steps in [5, 6] {
+            let mut control = quest_with_bypass(Knowledge::Hidden, extra_steps);
+            control.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Battle;
+            let battle = compute_auto_plan(&control, PlanMode::FastestQuest).unwrap();
+            let crossed = usize::from(extra_steps == 6);
+            assert_counts(&battle, crossed, 0, 0, crossed);
+            for knowledge in UNSCOUTED {
+                let snap = quest_with_bypass(knowledge, extra_steps);
+                let plan = compute_auto_plan(&snap, PlanMode::FastestQuest).unwrap();
+                assert_eq!(plan.total_steps, battle.total_steps, "{knowledge:?}");
+                if extra_steps == 5 {
+                    assert_crossing(&plan, "bypass", 12);
+                } else {
+                    assert_crossing(&plan, "cr_a", 7);
+                }
+                assert_counts(&plan, 0, crossed, crossed, crossed);
+            }
+        }
+    }
+
+    #[test]
+    fn fastest_revealed_traps_cost_nothing() {
+        for knowledge in REVEALED {
+            let mut snap = quest_with_bypass(knowledge, 1);
+            // Two old 80-point penalties would outweigh the one-step saving.
+            let second = &mut snap.map.areas.get_mut("cr_a").unwrap().tiles[3];
+            second.content = TileContent::Trap;
+            second.knowledge = knowledge;
+            let plan = compute_auto_plan(&snap, PlanMode::FastestQuest).unwrap();
+            assert_crossing(&plan, "cr_a", 7);
+            assert_counts(&plan, 0, 2, 0, 0);
+        }
+    }
+
+    #[test]
+    fn safe_quest_avoids_unscouted_traps_even_on_long_detours() {
+        for knowledge in UNSCOUTED {
+            let snap = quest_with_bypass(knowledge, 10);
+            let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+            assert_crossing(&plan, "bypass", 17);
+            assert_counts(&plan, 0, 0, 0, 0);
+        }
+    }
+
+    #[test]
+    fn safe_quest_breaks_trap_and_battle_ties_by_loot_then_distance() {
+        for (short, long) in [
+            (TileContent::Trap, TileContent::Battle),
+            (TileContent::Battle, TileContent::Trap),
+        ] {
+            let mut snap = quest_with_bypass(Knowledge::Hidden, 1);
+            snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = short;
+            let guard = &mut snap.map.areas.get_mut("bypass").unwrap().tiles[1];
+            guard.content = long;
+            guard.knowledge = Knowledge::Unexplored;
+
+            let direct = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+            assert_crossing(&direct, "cr_a", 7);
+
+            put_curio(&mut snap, "bypass", 2, "ancestors_knapsack");
+            let richer = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+            assert_crossing(&richer, "bypass", 8);
+            assert_eq!(richer.curios_collected, 1);
+            assert!(!richer.expected_loot.is_empty());
+
+            for (plan, guard) in [(&direct, short), (&richer, long)] {
+                if guard == TileContent::Trap {
+                    assert_counts(plan, 0, 1, 1, 0);
+                } else {
+                    assert_counts(plan, 1, 0, 0, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn safe_sweep_blocks_only_unscouted_traps() {
+        for knowledge in UNSCOUTED {
+            let mut snap = corridor(knowledge);
+            put_curio(&mut snap, "rm_b", 0, "heirloom_chest");
+            let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+            assert!(plan.completed && plan.waypoints.is_empty());
+            assert_eq!(plan.total_steps, 0);
+            assert_counts(&plan, 0, 0, 0, 0);
+        }
+
+        // A one-step bypass exposes even a small residual trap surcharge.
+        let mut snap = corridor(Knowledge::Scouted);
+        add_bypass(&mut snap, 1);
+        put_curio(&mut snap, "rm_b", 0, "heirloom_chest");
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[1].content = TileContent::Empty;
+        let empty = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+        assert_crossing(&empty, "cr_a", 7);
+        assert_eq!(empty.expected_loot.heirloom, 16.0);
+        for knowledge in REVEALED {
+            let tile = &mut snap.map.areas.get_mut("cr_a").unwrap().tiles[1];
+            tile.content = TileContent::Trap;
+            tile.knowledge = knowledge;
+            let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).unwrap();
+            assert!(plan.completed);
+            assert_eq!(
+                serde_json::to_value(&plan.steps).unwrap(),
+                serde_json::to_value(&empty.steps).unwrap()
+            );
+            assert_eq!(plan.expected_loot, empty.expected_loot);
+            assert_counts(&plan, 0, 1, 0, 0);
+        }
+    }
+
+    #[test]
+    fn bounty_trap_requires_two_corridor_pickups_or_one_room() {
+        for knowledge in UNSCOUTED {
+            let mut snap = corridor(knowledge);
+            put_curio(&mut snap, "cr_a", 3, "ancestors_knapsack");
+            let skipped = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+            assert_counts(&skipped, 0, 0, 0, 0);
+            assert_eq!((skipped.total_steps, skipped.curios_collected), (0, 0));
+
+            put_curio(&mut snap, "cr_a", 4, "ancestors_knapsack");
+            let two = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+            assert_counts(&two, 0, 1, 1, 1);
+            assert_eq!(two.curios_collected, 2);
+
+            let mut snap = corridor(knowledge);
+            put_curio(&mut snap, "rm_b", 0, "heirloom_chest");
+            let room = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+            assert_counts(&room, 0, 1, 1, 1);
+            assert_eq!(room.expected_loot.heirloom, 16.0);
+        }
+    }
+
+    #[test]
+    fn bounty_serial_trap_and_battle_need_separate_rewards() {
+        let mut snap = corridor(Knowledge::Unexplored);
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[2].content = TileContent::Battle;
+        put_curio(&mut snap, "rm_b", 0, "heirloom_chest");
+        let skipped = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+        assert_counts(&skipped, 0, 0, 0, 0);
+        assert_eq!(skipped.total_steps, 0);
+
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[1].knowledge = Knowledge::Scouted;
+        let scouted = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+        assert_counts(&scouted, 1, 1, 0, 1);
+        assert_eq!(scouted.expected_loot.heirloom, 16.0);
+
+        snap.map.areas.get_mut("cr_a").unwrap().tiles[1].knowledge = Knowledge::Unexplored;
+        for i in [3, 4] {
+            put_curio(&mut snap, "cr_a", i, "ancestors_knapsack");
+        }
+        let both = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+        assert_counts(&both, 1, 1, 1, 2);
+        assert_eq!(both.curios_collected, 3);
+    }
+
+    #[test]
+    fn bounty_uses_a_free_bypass_only_until_the_trap_is_revealed() {
+        let mut snap = corridor(Knowledge::Hidden);
+        add_bypass(&mut snap, 2);
+        put_curio(&mut snap, "rm_b", 0, "heirloom_chest");
+        let plan = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+        assert_crossing(&plan, "bypass", 9);
+        assert_counts(&plan, 0, 0, 0, 0);
+        assert_eq!(plan.expected_loot.heirloom, 16.0);
+
+        for knowledge in REVEALED {
+            snap.map.areas.get_mut("cr_a").unwrap().tiles[1].knowledge = knowledge;
+            let direct = compute_auto_plan(&snap, PlanMode::BountyRaid).unwrap();
+            assert_crossing(&direct, "cr_a", 7);
+            assert_counts(&direct, 0, 1, 0, 0);
+            assert_eq!(direct.expected_loot, plan.expected_loot);
+        }
+    }
+
+    #[test]
+    fn starting_on_an_unscouted_trap_is_free_in_all_modes() {
+        let mut snap = corridor(Knowledge::Hidden);
+        snap.in_area = "cr_a".into();
+        snap.in_tile_index = Some(1);
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::QuestRoom;
+        for mode in PLAN_MODES {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            assert_eq!(plan.steps[0].tile_index, 1);
+            assert_eq!(plan.total_steps, 5, "{mode:?}");
+            assert_eq!(plan.steps.last().unwrap().area_id, "rm_b");
+            assert_counts(&plan, 0, 0, 0, 0);
+        }
+    }
+
+    #[test]
+    fn backtracking_counts_a_mandatory_trap_once_in_all_modes() {
+        // From cr_a[3], collect the relic at [1] and return to rm_b via [2].
+        let mut snap = bounty_corridor();
+        snap.in_area = "cr_a".into();
+        snap.in_tile_index = Some(3);
+        snap.last_room_id = Some("rm_b".into());
+        let trap = &mut snap.map.areas.get_mut("cr_a").unwrap().tiles[2];
+        trap.content = TileContent::Trap;
+        trap.knowledge = Knowledge::Unexplored;
+        put_curio(&mut snap, "cr_a", 1, "reliquary");
+        snap.map.areas.get_mut("rm_b").unwrap().tiles[0].content = TileContent::QuestRoom;
+        for mode in PLAN_MODES {
+            let plan = compute_auto_plan(&snap, mode).unwrap();
+            let crossings: Vec<_> = plan
+                .steps
+                .iter()
+                .filter(|s| s.area_id == "cr_a" && s.tile_index == 2)
+                .map(|s| s.is_backtrack)
+                .collect();
+            assert_eq!(crossings, [false, true], "{mode:?}");
+            assert_eq!(plan.turnaround_count, 1);
+            assert_counts(&plan, 0, 1, 1, 0);
+        }
+    }
+}
+
 #[test]
 fn bounty_counts_only_new_material_loot_and_does_not_charge_for_combat() {
     let mut snap = bounty_corridor();
