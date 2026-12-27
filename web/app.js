@@ -129,6 +129,7 @@
     pointers: new Map(),
     dragStart: null,
     dragMoved: false,
+    hadMultiTouch: false,
     pinchStartDist: 1,
     pinchStartScale: 1,
     pinchAnchorWorld: { x: 0, y: 0 },
@@ -922,6 +923,15 @@
     const scale = desiredScale
       ? Math.max(0.4, Math.min(2.8, desiredScale))
       : Math.max(state.cam.targetScale, 1.08);
+    if (state.followParty) {
+      const party = getPartyWorldPos(state.snapshot);
+      if (party && Math.hypot(wx - party.x, wy - party.y) <= 1) {
+        state.cam.targetScale = scale;
+        wakeRenderer();
+        return;
+      }
+      setFollowParty(false);
+    }
     state.cam.userMoved = true;
     setCameraTarget(wx, wy, scale, viewport);
     wakeRenderer();
@@ -2321,17 +2331,22 @@
       wakeRenderer();
 
       if (state.pointers.size === 1) {
+        state.hadMultiTouch = false;
         state.dragStart = {
           x: ev.clientX,
           y: ev.clientY,
-          camX: state.cam.targetX,
-          camY: state.cam.targetY,
+          camX: state.cam.x,
+          camY: state.cam.y,
         };
         state.dragMoved = false;
       } else if (state.pointers.size === 2) {
+        state.hadMultiTouch = true;
+        state.dragStart = null;
         reanchorPinch();
         state.dragMoved = true;
       } else if (state.pointers.size > 2) {
+        state.hadMultiTouch = true;
+        state.dragStart = null;
         state.dragMoved = true;
       }
     });
@@ -2340,10 +2355,21 @@
       if (!state.pointers.has(ev.pointerId)) return;
       state.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
 
-      if (state.pointers.size === 1 && state.dragStart) {
-        const dx = ev.clientX - state.dragStart.x;
-        const dy = ev.clientY - state.dragStart.y;
-        if (Math.hypot(dx, dy) > 6) {
+      if (state.pointers.size === 1 && !state.hadMultiTouch && state.dragStart) {
+        let dx = ev.clientX - state.dragStart.x;
+        let dy = ev.clientY - state.dragStart.y;
+        if (!state.dragMoved && Math.hypot(dx, dy) > 6) {
+          if (state.followParty) {
+            state.dragStart = {
+              x: ev.clientX,
+              y: ev.clientY,
+              camX: state.cam.x,
+              camY: state.cam.y,
+            };
+            dx = 0;
+            dy = 0;
+            setFollowParty(false);
+          }
           state.dragMoved = true;
           state.cam.userMoved = true;
         }
@@ -2357,13 +2383,29 @@
       } else if (state.pointers.size === 2) {
         const [a, b] = Array.from(state.pointers.values());
         const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-        const rect = canvas.getBoundingClientRect();
-        const midX = (a.x + b.x) / 2 - rect.left;
-        const midY = (a.y + b.y) / 2 - rect.top;
-
         const nextScale = manualZoomScale(state.pinchStartScale, dist / state.pinchStartDist);
         state.cam.scale = nextScale;
         state.cam.targetScale = nextScale;
+
+        if (state.followParty) {
+          if (state.cam.followLocked) {
+            const party = state.partyPos.initialized
+              ? state.partyPos
+              : getPartyWorldPos(state.snapshot);
+            if (party) {
+              state.cam.x = party.x - state.cam.followOffsetX / nextScale;
+              state.cam.y = party.y - state.cam.followOffsetY / nextScale;
+              state.cam.targetX = state.cam.x;
+              state.cam.targetY = state.cam.y;
+            }
+          }
+          wakeRenderer();
+          return;
+        }
+
+        const rect = canvas.getBoundingClientRect();
+        const midX = (a.x + b.x) / 2 - rect.left;
+        const midY = (a.y + b.y) / 2 - rect.top;
         state.cam.userMoved = true;
 
         // Keep initial world anchor locked 1:1 under the live 2-finger midpoint (pan + zoom!)
@@ -2376,23 +2418,32 @@
     });
 
     function onPointerEnd(ev) {
+      if (!state.pointers.has(ev.pointerId)) return;
       const wasSingleTap =
-        state.pointers.size === 1 && !state.dragMoved && ev.type === "pointerup";
+        state.pointers.size === 1 &&
+        !state.dragMoved &&
+        !state.hadMultiTouch &&
+        ev.type === "pointerup";
       state.pointers.delete(ev.pointerId);
 
       if (state.pointers.size === 2) {
         // Recover cleanly without camera jump if a 3rd palm/edge touch lifts
         reanchorPinch();
       } else if (state.pointers.size === 1) {
-        const remaining = Array.from(state.pointers.values())[0];
-        state.dragStart = {
-          x: remaining.x,
-          y: remaining.y,
-          camX: state.cam.targetX,
-          camY: state.cam.targetY,
-        };
+        if (state.hadMultiTouch) {
+          state.dragStart = null;
+        } else {
+          const remaining = Array.from(state.pointers.values())[0];
+          state.dragStart = {
+            x: remaining.x,
+            y: remaining.y,
+            camX: state.cam.x,
+            camY: state.cam.y,
+          };
+        }
       } else {
         state.dragStart = null;
+        state.hadMultiTouch = false;
       }
 
       if (wasSingleTap) {
@@ -2410,8 +2461,14 @@
         if (hit) {
           selectLocation(hit.areaId, hit.tileIndex, false);
         } else if (isDoubleTap) {
-          // Standard mobile map double-tap: zoom in to tapped spot if zoomed out, otherwise reset fit
-          if (state.cam.targetScale < 1.15) {
+          if (state.followParty) {
+            state.cam.targetScale =
+              state.cam.targetScale < 1.35
+                ? Math.min(2.2, state.cam.targetScale * 1.65)
+                : 0.95;
+            wakeRenderer();
+          } else if (state.cam.targetScale < 1.15) {
+            // Standard mobile map double-tap: zoom in to tapped spot if zoomed out, otherwise reset fit
             focusWorldPoint(world.x, world.y, Math.min(2.0, state.cam.targetScale * 1.9));
           } else {
             fitMapToView(false);
@@ -2430,17 +2487,22 @@
     canvas.addEventListener("pointerup", onPointerEnd);
     canvas.addEventListener("pointercancel", onPointerEnd);
 
-    // Desktop mouse wheel zoom anchored at cursor
+    // Desktop mouse wheel zoom anchored at cursor (or party when follow is active)
     canvas.addEventListener(
       "wheel",
       (ev) => {
         ev.preventDefault();
+        const factor = ev.deltaY < 0 ? 1.15 : 0.87;
+        const nextScale = manualZoomScale(state.cam.targetScale, factor);
+        if (state.followParty) {
+          state.cam.targetScale = nextScale;
+          wakeRenderer();
+          return;
+        }
         const rect = canvas.getBoundingClientRect();
         const sx = ev.clientX - rect.left;
         const sy = ev.clientY - rect.top;
         const before = screenToWorld(sx, sy);
-        const factor = ev.deltaY < 0 ? 1.15 : 0.87;
-        const nextScale = manualZoomScale(state.cam.targetScale, factor);
         state.cam.userMoved = true;
         state.cam.targetScale = nextScale;
         const cx = rect.width / 2;
@@ -3712,19 +3774,32 @@
 
     el.btnCenterParty.addEventListener("click", () => {
       const p = getPartyWorldPos(state.snapshot);
-      if (p) focusWorldPoint(p.x, p.y, 1.35);
+      if (!p) return;
+      if (state.followParty) {
+        if (state.cam.targetScale < 1.15) {
+          state.cam.targetScale = 1.35;
+        }
+        wakeRenderer();
+        return;
+      }
+      focusWorldPoint(p.x, p.y, 1.35);
     });
 
-    el.btnFitMap.addEventListener("click", () => fitMapToView(false));
+    el.btnFitMap.addEventListener("click", () => {
+      if (state.followParty) {
+        setFollowParty(false);
+      }
+      fitMapToView(false);
+    });
 
     el.btnZoomIn.addEventListener("click", () => {
-      state.cam.userMoved = true;
+      if (!state.followParty) state.cam.userMoved = true;
       state.cam.targetScale = manualZoomScale(state.cam.targetScale, 1.28);
       wakeRenderer();
     });
 
     el.btnZoomOut.addEventListener("click", () => {
-      state.cam.userMoved = true;
+      if (!state.followParty) state.cam.userMoved = true;
       state.cam.targetScale = manualZoomScale(state.cam.targetScale, 0.78);
       wakeRenderer();
     });
@@ -3892,10 +3967,10 @@
   // =========================================================================
 
   preloadSprites();
-  setupCanvasGestures();
-  setupUiControls();
   const setFollowParty = setupFollowParty();
   const syncKeepAwake = setupKeepAwake();
+  setupCanvasGestures();
+  setupUiControls();
   fetchInitialState();
   connectWebSocket();
   requestAnimationFrame(renderFrame);
