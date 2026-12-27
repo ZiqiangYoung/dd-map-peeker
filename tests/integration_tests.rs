@@ -345,6 +345,8 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     let plan: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(plan["mode"], "fastest_quest");
     assert_eq!(plan["mode_name"], "速通撤离");
+    assert_eq!(plan["unscouted_traps"], 1);
+    assert_eq!(plan["extra_battles"], 1);
     let stops = plan["waypoints"].as_array().unwrap();
     assert_eq!(stops.iter().filter(|wp| wp["kind"] == "quest").count(), 3);
     assert_eq!(stops.len(), 5);
@@ -380,7 +382,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(!plan["summary"].as_str().unwrap().contains('$'));
     assert_eq!(
         plan["expected_loot"],
-        serde_json::json!({"heirloom": 21.21, "wealth": 1.01})
+        serde_json::json!({"heirloom": 8.41, "wealth": 12.91})
     );
     assert!(plan["turnaround_count"].as_u64().unwrap() >= 1);
     let wp_areas: Vec<&str> = plan["waypoints"]
@@ -389,7 +391,9 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .iter()
         .filter_map(|w| w["area_id"].as_str())
         .collect();
-    assert!(wp_areas.contains(&"rm_e"));
+    assert!(wp_areas.contains(&"rm_c"));
+    assert!(wp_areas.contains(&"sec0"));
+    assert!(!wp_areas.contains(&"rm_e"));
     assert!(wp_areas.contains(&"rm_d"));
     assert!(wp_areas.contains(&"rm_g"));
     assert!(wp_areas.contains(&"cr_e"));
@@ -610,8 +614,8 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
     let snap = build_demo_expedition();
 
     // 1. Demo gather quest from rm_b:
-    // Both paths require four fights for the three relics. The rm_e chest
-    // wins on heirlooms even though the rm_c route unlocks the secret room.
+    // Going through rm_e costs four battles plus the unscouted cr_f[2] trap.
+    // Via rm_c we can double back from the relic and reach rm_g through rm_d.
     let plan = compute_auto_plan(&snap, PlanMode::SafeMaxProfit).expect("safe profit plan");
     assert!(plan.feasible);
     assert!(!plan.completed);
@@ -621,9 +625,10 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
         plan
     );
     assert_eq!(plan.extra_battles, 0);
-    // Crypts L3: 4 H from the keyed chest, 2 A from the iron maiden and 0.75 H from the crate.
-    assert_eq!(plan.expected_loot.heirloom, 21.21);
-    assert_eq!(plan.expected_loot.wealth, 1.01);
+    assert_eq!((plan.traps, plan.unscouted_traps), (1, 0)); // Scouted cr_b[1].
+    // Heirlooms from the iron maiden (2.21), sarcophagus (3.2) and crate (3).
+    assert_eq!(plan.expected_loot.heirloom, 8.41);
+    assert_eq!(plan.expected_loot.wealth, 12.91);
     let crate_wp = plan
         .waypoints
         .iter()
@@ -645,24 +650,21 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
             .iter()
             .any(|w| w.area_id == "cr_e" && w.tile_index == 4)
     );
-    // Equal battle count: prefer the keyed chest over the wealth-rich secret room branch.
-    assert!(plan.waypoints.iter().any(|w| w.area_id == "rm_e"
-        && w.recommended_supply.as_deref() == Some("skeleton_key")));
+    assert!(plan.waypoints.iter().any(|w| w.area_id == "sec0"));
+    assert!(plan.waypoints.iter().any(|w| w.area_id == "cr_j" && w.tile_index == 3));
     assert!(
         plan.waypoints
             .iter()
             .any(|w| w.area_id == "cr_h" && w.tile_index == 2)
     );
-    assert!(
-        !plan
-            .steps
-            .iter()
-            .any(|s| s.area_id == "sec0" || s.area_id == "rm_c")
-    );
+    assert!(plan.waypoints.iter().any(
+        |wp| wp.area_id == "rm_c" && wp.planned_curio_action == Some(PlannedCurioAction::Bare)
+    ));
+    assert!(!plan.steps.iter().any(|s| s.area_id == "rm_e"));
     assert!(!plan.steps.iter().any(|s| s.area_id == "rm_h"));
     assert!(!plan.steps.iter().any(|s| s.area_id == "rm_j"));
     assert!(
-        !plan
+        plan
             .steps
             .iter()
             .any(|s| s.area_id == "cr_b" && s.tile_index == 3)
@@ -677,21 +679,21 @@ fn planner_safe_max_profit_completes_quest_with_min_battles_and_max_loot() {
     let last_wp = plan.waypoints.last().expect("at least one waypoint");
     assert!(matches!(last_wp.area_id.as_str(), "rm_d" | "rm_g" | "cr_e"));
 
-    // 2. Kill Boss quest (rm_g) from rm_b: minimum 3 battles (cr_b[3], rm_c, rm_g),
-    // collects sec0 & safe curios along the way, and ends at Boss room rm_g!
+    // 2. Boss routes via rm_d (four fights) and rm_e (three fights and cr_f[2])
+    // tie on risk. The keyed chest in rm_e wins on heirlooms.
     let mut boss_snap = build_demo_expedition();
     boss_snap.quest_type = "kill_boss".into();
     boss_snap.map.areas.get_mut("rm_g").unwrap().tiles[0].content = TileContent::BossBattle;
     let boss_plan =
         compute_auto_plan(&boss_snap, PlanMode::SafeMaxProfit).expect("boss safe profit plan");
     assert_eq!(boss_plan.battles, 3);
+    assert_eq!(boss_plan.unscouted_traps, 1);
     assert_eq!(boss_plan.extra_battles, 0);
-    assert_eq!(boss_plan.expected_loot.heirloom, 5.41);
-    assert_eq!(boss_plan.expected_loot.wealth, 12.91);
-    assert!(boss_plan.waypoints.iter().any(
-        |wp| wp.area_id == "rm_c" && wp.planned_curio_action == Some(PlannedCurioAction::Bare)
-    ));
-    assert!(boss_plan.waypoints.iter().any(|w| w.area_id == "sec0"));
+    assert_eq!(boss_plan.expected_loot.heirloom, 18.21);
+    assert_eq!(boss_plan.expected_loot.wealth, 1.01);
+    assert!(boss_plan.waypoints.iter().any(|w| w.area_id == "rm_e"
+        && w.recommended_supply.as_deref() == Some("skeleton_key")));
+    assert!(!boss_plan.waypoints.iter().any(|w| w.area_id == "sec0"));
     assert_eq!(
         boss_plan.waypoints.last().map(|w| w.area_id.as_str()),
         Some("rm_g"),
@@ -1296,16 +1298,18 @@ fn planner_bounty_raid_opens_guarded_chests_and_skips_unneeded_battles() {
     //    meaningless empty battles (rm_h, cr_h[4], cr_l[2])!
     assert!(bounty_plan.feasible);
     assert!(!bounty_plan.completed);
-    assert!(bounty_plan.extra_battles >= 1);
-    assert_eq!(bounty_plan.expected_loot.heirloom, 26.01);
-    assert_eq!(bounty_plan.expected_loot.wealth, 14.61);
+    assert_eq!(bounty_plan.extra_battles, 1); // rm_e guards one room pickup.
+    assert_eq!(bounty_plan.unscouted_traps, 0);
+    assert_eq!(bounty_plan.expected_loot.heirloom, 24.41);
+    assert_eq!(bounty_plan.expected_loot.wealth, 12.91);
     assert!(
         bounty_plan.expected_loot.total() > safe_plan.expected_loot.total(),
         "bounty_raid expected loot ({:?}) should exceed safe_max_profit ({:?})",
         bounty_plan.expected_loot,
         safe_plan.expected_loot
     );
-    assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_j"));
+    // One cabinet cannot justify both cr_k[4] and the fight in rm_j.
+    assert!(!bounty_plan.steps.iter().any(|s| s.area_id == "rm_j"));
     assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_d"));
     assert!(bounty_plan.waypoints.iter().any(|w| w.area_id == "rm_g"));
     assert!(

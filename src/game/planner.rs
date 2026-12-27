@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -15,9 +15,9 @@ mod loot;
 pub enum PlanMode {
     /// Fastest route from current position to satisfy the quest objective and extract to town.
     FastestQuest,
-    /// Strict minimum-battle route from current position to quest completion maximizing safe loot profit.
+    /// Minimize battles and unscouted traps, then maximize safe loot.
     SafeMaxProfit,
-    /// Each optional battle must unlock one room treasure or two corridor treasures.
+    /// Each optional battle or unscouted trap must unlock one room or two corridor pickups.
     #[serde(alias = "bounty")]
     BountyRaid,
 }
@@ -34,9 +34,11 @@ impl PlanMode {
     pub fn tagline_zh(self) -> &'static str {
         match self {
             Self::FastestQuest => "直奔任务目标，沿途只搜刮无副作用的祖产与金币宝石",
-            Self::SafeMaxProfit => "不增加战斗，只搜刮无副作用的祖产与金币宝石，优先祖产",
+            Self::SafeMaxProfit => {
+                "不增加战斗与未侦查陷阱，只搜刮无副作用的祖产与金币宝石，优先祖产"
+            }
             Self::BountyRaid => {
-                "只搜刮无副作用的祖产与金币宝石（祖产优先），每多打 1 场至少多拿 1 处房间或 2 处走廊战利品"
+                "只搜刮无副作用的祖产与金币宝石（祖产优先），每多遇 1 场战斗或未侦查陷阱至少多拿 1 处房间或 2 处走廊战利品"
             }
         }
     }
@@ -147,15 +149,27 @@ pub struct AutoRoutePlan {
     pub turnaround_count: usize,
     pub rooms_entered: usize,
     pub battles: usize,
-    /// Extra avoidable battles beyond the minimum required to complete the quest (always 0 for SafeMaxProfit).
+    /// Battles and unscouted traps above the quest minimum (always 0 for SafeMaxProfit).
     pub extra_battles: usize,
     pub obstacles: usize,
+    /// All distinct traps on the route, including revealed traps.
     pub traps: usize,
+    pub unscouted_traps: usize,
     pub hunger_checks: usize,
     pub curios_collected: usize,
     pub expected_loot: LootExpectation,
     pub supplies_needed: Vec<SupplyUsage>,
     pub warnings: Vec<String>,
+}
+
+impl AutoRoutePlan {
+    fn combat_hazards(&self) -> usize {
+        self.battles + self.unscouted_traps
+    }
+
+    fn safe_sort_key(&self, rank: i32) -> (usize, Reverse<i32>, usize) {
+        (self.combat_hazards(), Reverse(rank), self.total_steps)
+    }
 }
 
 // ============================================================================
@@ -178,6 +192,16 @@ struct TileNode {
     curio: Option<CurioInfo>,
     profile: CurioYieldProfile,
     encounter_summary: Option<String>,
+}
+
+impl TileNode {
+    fn is_unscouted_trap(&self) -> bool {
+        self.content == TileContent::Trap && !self.knowledge.is_revealed()
+    }
+
+    fn has_combat_hazard(&self) -> bool {
+        self.content.has_battle() || self.is_unscouted_trap()
+    }
 }
 
 struct TileGraph {
@@ -487,21 +511,16 @@ fn plan_fastest_quest(
     let food = snap.supply_count("food");
     let mandatory_nodes: HashSet<usize> = candidates.iter().map(|t| t.node).collect();
 
-    // Edge cost for fastest completion:
-    // 100 per tile step + moderate penalty for *optional* battles/hazards so
-    // clean shortcuts or mid-corridor backtracks that skip fights are naturally preferred.
+    // Penalize optional combat hazards, excluding the already occupied starting tile.
     let edge_cost = |_u: usize, v: usize| -> Option<i64> {
         let node = &graph.nodes[v];
         let mut cost = 100_i64;
-        if node.content.has_battle() && !mandatory_nodes.contains(&v) {
+        if v != start_node && node.has_combat_hazard() && !mandatory_nodes.contains(&v) {
             cost += 550;
         }
         match node.content {
             TileContent::Obstacle => {
                 cost += if shovels > 0 { 120 } else { 520 };
-            }
-            TileContent::Trap => {
-                cost += 80;
             }
             TileContent::HungerCheck => {
                 cost += if food >= 4 { 100 } else { 360 };
@@ -615,9 +634,15 @@ fn plan_fastest_quest(
 
     best_plan
         .map(|(_, mut plan)| {
-            let (b_min, _, _, _) =
-                compute_min_mandatory_battles(snap, graph, start_node, &candidates, effective_required);
-            plan.extra_battles = plan.battles.saturating_sub(b_min);
+            let (hazard_sets, _) = compute_min_mandatory_hazards(
+                snap,
+                graph,
+                start_node,
+                candidates,
+                effective_required,
+            );
+            let min_hazards = hazard_sets.first().map_or(0, BTreeSet::len);
+            plan.extra_battles = plan.combat_hazards().saturating_sub(min_hazards);
             plan
         })
         .unwrap_or_else(|| {
@@ -643,10 +668,9 @@ fn score_fastest_plan(snap: &ExpeditionSnapshot, plan: &AutoRoutePlan) -> i64 {
 
     (plan.total_steps as i64) * 100
         + (plan.backtrack_steps as i64) * 8
-        + (plan.battles as i64) * 550
+        + (plan.combat_hazards() as i64) * 550
         + (covered_obstacles as i64) * 120
         + (missing_shovels as i64) * 520
-        + (plan.traps as i64) * 80
         + (plan.hunger_checks as i64) * 100
         + (food_shortage as i64) * 260
 }
@@ -1609,7 +1633,18 @@ fn allocate_path_interactions(
 // Mode 2: Combat-Avoidance Safe Scavenging Route
 // ============================================================================
 
-const BATTLE_AVOID_WEIGHT: i64 = 1_000_000;
+const HAZARD_AVOID_WEIGHT: i64 = 1_000_000;
+
+// Combat hazards are handled separately by each mode's access rules.
+fn profit_step_cost(content: TileContent, shovels: i32, food: i32) -> i64 {
+    4 + match content {
+        TileContent::HungerCheck if food >= 4 => 24,
+        TileContent::HungerCheck => 110,
+        TileContent::Obstacle if shovels > 0 => 35,
+        TileContent::Obstacle => 200,
+        _ => 0,
+    }
+}
 
 fn plan_safe_max_profit(
     snap: &ExpeditionSnapshot,
@@ -1619,37 +1654,15 @@ fn plan_safe_max_profit(
 ) -> AutoRoutePlan {
     let (quest_targets, required_count, quest_desc) = identify_quest_targets(snap, graph, loc);
 
-    // If the quest is already completed, plan a strictly 0-battle sweep before returning.
+    // If the quest is already completed, plan a sweep without combat hazards before returning.
     if required_count == 0 {
         return plan_post_quest_safe_profit(snap, graph, start_node, &quest_desc, loc);
     }
 
-    let shovels = snap.supply_count("shovel");
-    let food = snap.supply_count("food");
-
-    // Stage 1: Minimize total battles required to complete the quest (strict combat avoidance).
-    let battle_first_cost = |_u: usize, v: usize| -> Option<i64> {
-        let node = &graph.nodes[v];
-        let mut cost = 4_i64;
-        if v != start_node && node.content.has_battle() {
-            cost += BATTLE_AVOID_WEIGHT;
-        }
-        match node.content {
-            TileContent::Trap => cost += 12,
-            TileContent::HungerCheck => cost += if food >= 4 { 24 } else { 110 },
-            TileContent::Obstacle => cost += if shovels > 0 { 35 } else { 200 },
-            _ => {}
-        }
-        Some(cost)
-    };
-
-    let start_bf_dijk = run_dijkstra(graph, start_node, battle_first_cost);
-    let mut warnings = Vec::new();
     let total_quest_before = quest_targets.len();
-    let reachable_quests: Vec<TargetSpec> = quest_targets
-        .into_iter()
-        .filter(|t| start_bf_dijk.dist[t.node] < i64::MAX)
-        .collect();
+    let (hazard_sets, reachable_quests) =
+        compute_min_mandatory_hazards(snap, graph, start_node, quest_targets, required_count);
+    let mut warnings = Vec::new();
     if reachable_quests.len() < total_quest_before {
         warnings.push("部分任务目标在当前地图拓扑中无法连通，已仅规划可达目标。".into());
     }
@@ -1667,117 +1680,26 @@ fn plan_safe_max_profit(
         );
     }
 
-    let q = reachable_quests.len();
-    let mut q_points = Vec::with_capacity(q + 1);
-    q_points.push(start_node);
-    for t in &reachable_quests {
-        q_points.push(t.node);
-    }
-
-    let mut q_dijks = Vec::with_capacity(q + 1);
-    q_dijks.push(start_bf_dijk);
-    for t in &reachable_quests {
-        q_dijks.push(run_dijkstra(graph, t.node, battle_first_cost));
-    }
-
-    let (q_pair_dist, q_cover_mask) = build_pairwise_tables(&q_points, &q_dijks);
-
-    let init_orders: Vec<Vec<usize>> = if q <= 15 {
-        solve_exact_subset_tsp(q, effective_required, &q_pair_dist, &q_cover_mask)
-    } else {
-        vec![solve_heuristic_subset_tsp(
-            q,
-            effective_required,
-            &q_pair_dist,
-            &q_dijks,
-            &q_points,
-        )]
-    };
-
-    let mut b_min = usize::MAX;
-    let mut backbone_battle_sets: Vec<BTreeSet<usize>> = Vec::new();
-    let mut seen_sets: HashSet<Vec<usize>> = HashSet::new();
-
-    let register_backbone_path =
-        |path: &[usize],
-         b_min: &mut usize,
-         sets: &mut Vec<BTreeSet<usize>>,
-         seen: &mut HashSet<Vec<usize>>| {
-            let bset = collect_unique_battles(path, start_node, graph);
-            let cnt = bset.len();
-            if cnt < *b_min {
-                *b_min = cnt;
-                sets.clear();
-                seen.clear();
-            }
-            if cnt == *b_min {
-                let key: Vec<usize> = bset.iter().copied().collect();
-                if seen.insert(key) {
-                    sets.push(bset);
-                }
-            }
-        };
-
-    for order in &init_orders {
-        let stitched = stitch_node_path(start_node, order, &q_points, &q_dijks);
-        register_backbone_path(
-            &stitched,
-            &mut b_min,
-            &mut backbone_battle_sets,
-            &mut seen_sets,
-        );
-    }
-
-    // Stage 1b: Discover alternative B_min-battle backbones that unlock rich non-battle Safe Zones
-    // (for example, choosing a different equal-battle corridor that opens up the Secret Room!).
-    let safe_zones = find_valuable_safe_zones(snap, graph, start_node);
-    for zone_anchor in safe_zones.into_iter().take(8) {
-        if let Some(alt_path) = find_min_battle_quest_path_via_anchor(
-            graph,
-            start_node,
-            &reachable_quests,
-            effective_required,
-            zone_anchor,
-            &q_points,
-            &q_dijks,
-            battle_first_cost,
-        ) {
-            register_backbone_path(
-                &alt_path,
-                &mut b_min,
-                &mut backbone_battle_sets,
-                &mut seen_sets,
-            );
-        }
-    }
-
-    // Stage 2: For each distinct B_min battle backbone, allow ONLY its mandatory battles (hard-blocking
-    // every other battle tile in the dungeon!) and solve the joint Quest + Safe Scavenging route.
+    // Block every hazard outside the selected minimum set.
     let mut best_plan: Option<(AutoRoutePlan, i32)> = None;
-    for allowed_battles in &backbone_battle_sets {
-        if let Some((plan, rank)) = solve_joint_quest_and_profit_on_allowed_battles(
+    for allowed_hazards in &hazard_sets {
+        let Some((plan, rank)) = solve_joint_quest_and_profit_on_allowed_hazards(
             snap,
             graph,
             start_node,
             &reachable_quests,
             effective_required,
             &quest_desc,
-            allowed_battles,
+            allowed_hazards,
             warnings.clone(),
             loc,
-        ) {
-            let is_better = match &best_plan {
-                None => true,
-                Some((best, best_rank)) => {
-                    plan.battles < best.battles
-                        || (plan.battles == best.battles
-                            && (rank > *best_rank
-                                || (rank == *best_rank && plan.total_steps < best.total_steps)))
-                }
-            };
-            if is_better {
-                best_plan = Some((plan, rank));
-            }
+        ) else {
+            continue;
+        };
+        if best_plan.as_ref().is_none_or(|(best, best_rank)| {
+            plan.safe_sort_key(rank) < best.safe_sort_key(*best_rank)
+        }) {
+            best_plan = Some((plan, rank));
         }
     }
 
@@ -1794,7 +1716,117 @@ fn plan_safe_max_profit(
     })
 }
 
-/// Post-quest 0-battle safe curio sweep (when all quest objectives are already completed).
+/// Return equally minimal sets of distinct combat hazards and the reachable quest targets.
+/// FastestQuest and SafeMaxProfit share this baseline for counting extra hazards.
+fn compute_min_mandatory_hazards(
+    snap: &ExpeditionSnapshot,
+    graph: &TileGraph,
+    start_node: usize,
+    quest_targets: Vec<TargetSpec>,
+    required_count: usize,
+) -> (Vec<BTreeSet<usize>>, Vec<TargetSpec>) {
+    let shovels = snap.supply_count("shovel");
+    let food = snap.supply_count("food");
+
+    let hazard_first_cost = |_u: usize, v: usize| -> Option<i64> {
+        let node = &graph.nodes[v];
+        let mut cost = profit_step_cost(node.content, shovels, food);
+        if v != start_node && node.has_combat_hazard() {
+            cost += HAZARD_AVOID_WEIGHT;
+        }
+        Some(cost)
+    };
+
+    let start_dijk = run_dijkstra(graph, start_node, hazard_first_cost);
+    let reachable_quests: Vec<_> = quest_targets
+        .into_iter()
+        .filter(|t| start_dijk.dist[t.node] < i64::MAX)
+        .collect();
+    let effective_required = required_count.min(reachable_quests.len());
+    if effective_required == 0 {
+        return (Vec::new(), reachable_quests);
+    }
+
+    let q = reachable_quests.len();
+    let mut q_points = Vec::with_capacity(q + 1);
+    q_points.push(start_node);
+    for t in &reachable_quests {
+        q_points.push(t.node);
+    }
+
+    let mut q_dijks = Vec::with_capacity(q + 1);
+    q_dijks.push(start_dijk);
+    for t in &reachable_quests {
+        q_dijks.push(run_dijkstra(graph, t.node, hazard_first_cost));
+    }
+
+    let (q_pair_dist, q_cover_mask) = build_pairwise_tables(&q_points, &q_dijks);
+
+    let init_orders: Vec<Vec<usize>> = if q <= 15 {
+        solve_exact_subset_tsp(q, effective_required, &q_pair_dist, &q_cover_mask)
+    } else {
+        vec![solve_heuristic_subset_tsp(
+            q,
+            effective_required,
+            &q_pair_dist,
+            &q_dijks,
+            &q_points,
+        )]
+    };
+
+    let mut min_hazards = usize::MAX;
+    let mut hazard_sets = Vec::new();
+    let mut register_path = |path: &[usize]| {
+        let hazards = collect_unique_hazards(path, start_node, graph);
+        if hazards.len() < min_hazards {
+            min_hazards = hazards.len();
+            hazard_sets.clear();
+        }
+        if hazards.len() == min_hazards && !hazard_sets.contains(&hazards) {
+            hazard_sets.push(hazards);
+        }
+    };
+
+    for order in &init_orders {
+        let stitched = stitch_node_path(start_node, order, &q_points, &q_dijks);
+        register_path(&stitched);
+    }
+
+    // Loot on a hazard tile belongs to no safe zone. Consider it separately so a
+    // guarded chest can win a tie between routes with the same hazard count.
+    let safe_zones = find_valuable_safe_zones(snap, graph, start_node);
+    let mut guarded_loot = Vec::new();
+    for (i, node) in graph.nodes.iter().enumerate() {
+        if node.has_combat_hazard() && !q_points.contains(&i) && q_dijks[0].dist[i] < i64::MAX {
+            let (out, _) = node.profile.best_interaction(|s| snap.supply_count(s));
+            if out.is_actionable() {
+                guarded_loot.push((Reverse(out.routing_weight()), i));
+            }
+        }
+    }
+    guarded_loot.sort_unstable();
+    let anchors = safe_zones
+        .into_iter()
+        .chain(guarded_loot.into_iter().map(|(_, i)| i));
+    for anchor in anchors.take(8) {
+        if let Some(alt_path) = find_min_hazard_quest_path_via_anchor(
+            graph,
+            start_node,
+            &reachable_quests,
+            effective_required,
+            anchor,
+            &q_points,
+            &q_dijks,
+            hazard_first_cost,
+        ) {
+            register_path(&alt_path);
+        }
+    }
+
+    (hazard_sets, reachable_quests)
+}
+
+/// Post-quest curio sweep without combat hazards.
 fn plan_post_quest_safe_profit(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
@@ -1807,17 +1839,10 @@ fn plan_post_quest_safe_profit(
 
     let safe_edge_cost = |_u: usize, v: usize| -> Option<i64> {
         let node = &graph.nodes[v];
-        if v != start_node && node.content.has_battle() {
+        if v != start_node && node.has_combat_hazard() {
             return None;
         }
-        let mut cost = 4_i64;
-        match node.content {
-            TileContent::Trap => cost += 12,
-            TileContent::HungerCheck => cost += if food >= 4 { 24 } else { 110 },
-            TileContent::Obstacle => cost += if shovels > 0 { 35 } else { 200 },
-            _ => {}
-        }
-        Some(cost)
+        Some(profit_step_cost(node.content, shovels, food))
     };
 
     let start_dijk = run_dijkstra(graph, start_node, safe_edge_cost);
@@ -1908,7 +1933,7 @@ fn plan_post_quest_safe_profit(
         plan.completed = true;
         if rank > 0
             && best_plan.as_ref().is_none_or(|(best, best_rank)| {
-                rank > *best_rank || (rank == *best_rank && plan.total_steps < best.total_steps)
+                plan.safe_sort_key(rank) < best.safe_sort_key(*best_rank)
             })
         {
             best_plan = Some((plan, rank));
@@ -1928,14 +1953,14 @@ fn plan_post_quest_safe_profit(
     })
 }
 
-fn collect_unique_battles(
+fn collect_unique_hazards(
     node_path: &[usize],
     start_node: usize,
     graph: &TileGraph,
 ) -> BTreeSet<usize> {
     let mut set = BTreeSet::new();
     for &nid in node_path.iter().skip(1) {
-        if nid != start_node && graph.nodes[nid].content.has_battle() {
+        if nid != start_node && graph.nodes[nid].has_combat_hazard() {
             set.insert(nid);
         }
     }
@@ -1978,7 +2003,7 @@ fn build_pairwise_tables(
     (pair_dist, cover_mask)
 }
 
-/// Find non-battle connected components ("Safe Zones") containing lootable curios/treasures,
+/// Find connected components free of combat hazards ("Safe Zones") containing lootable curios/treasures,
 /// returning each zone's richest anchor node sorted by total zone loot potential descending.
 fn find_valuable_safe_zones(
     snap: &ExpeditionSnapshot,
@@ -1990,7 +2015,7 @@ fn find_valuable_safe_zones(
     let mut zones: Vec<(i32, usize)> = Vec::new();
 
     for i in 0..n {
-        if visited[i] || (i != start_node && graph.nodes[i].content.has_battle()) {
+        if visited[i] || (i != start_node && graph.nodes[i].has_combat_hazard()) {
             continue;
         }
         let mut queue = VecDeque::new();
@@ -2002,7 +2027,7 @@ fn find_valuable_safe_zones(
 
         while let Some(u) = queue.pop_front() {
             let node = &graph.nodes[u];
-            if !node.content.has_battle() {
+            if !node.has_combat_hazard() {
                 let (out, _) = node.profile.best_interaction(|s| snap.supply_count(s));
                 let val = out.routing_weight();
                 if val > 0 {
@@ -2013,7 +2038,7 @@ fn find_valuable_safe_zones(
                 }
             }
             for &v in &graph.adj[u] {
-                if !visited[v] && (v == start_node || !graph.nodes[v].content.has_battle()) {
+                if !visited[v] && (v == start_node || !graph.nodes[v].has_combat_hazard()) {
                     visited[v] = true;
                     queue.push_back(v);
                 }
@@ -2031,10 +2056,10 @@ fn find_valuable_safe_zones(
     zones.into_iter().map(|(_, anchor)| anchor).collect()
 }
 
-/// Find a minimum-battle path from `start_node` that visits `anchor_node` AND completes
+/// Find a minimum-hazard path from `start_node` that visits `anchor_node` AND completes
 /// `effective_required` targets from `quest_targets` (ending at a quest target).
 #[allow(clippy::too_many_arguments)]
-fn find_min_battle_quest_path_via_anchor<F>(
+fn find_min_hazard_quest_path_via_anchor<F>(
     graph: &TileGraph,
     start_node: usize,
     quest_targets: &[TargetSpec],
@@ -2042,13 +2067,13 @@ fn find_min_battle_quest_path_via_anchor<F>(
     anchor_node: usize,
     q_points: &[usize],
     q_dijks: &[DijkstraResult],
-    battle_first_cost: F,
+    hazard_first_cost: F,
 ) -> Option<Vec<usize>>
 where
     F: Fn(usize, usize) -> Option<i64> + Copy,
 {
     let q = quest_targets.len();
-    let dijk_anchor = run_dijkstra(graph, anchor_node, battle_first_cost);
+    let dijk_anchor = run_dijkstra(graph, anchor_node, hazard_first_cost);
     if q_dijks[0].dist[anchor_node] == i64::MAX {
         return None;
     }
@@ -2164,7 +2189,7 @@ where
         seq.reverse();
         seq
     } else {
-        // Large-map heuristic: insert anchor into quest-only sequence at minimum battle-cost position
+        // Large-map heuristic: insert anchor into quest-only sequence at minimum hazard-cost position
         let mut base = solve_heuristic_subset_tsp(
             q,
             effective_required,
@@ -2210,7 +2235,7 @@ fn collect_profit_candidates(
     graph: &TileGraph,
     start_node: usize,
     start_dijk: &DijkstraResult,
-    allowed_battles: &BTreeSet<usize>,
+    allowed_hazards: &BTreeSet<usize>,
     loc: &GameLocalization,
 ) -> Vec<TargetSpec> {
     let mut raw_candidates: Vec<(i64, SupplyDpItem)> = Vec::new();
@@ -2218,7 +2243,7 @@ fn collect_profit_candidates(
         if start_dijk.dist[idx] == i64::MAX {
             continue;
         }
-        if idx != start_node && n.content.has_battle() && !allowed_battles.contains(&idx) {
+        if idx != start_node && n.has_combat_hazard() && !allowed_hazards.contains(&idx) {
             continue;
         }
         let profile = n.profile;
@@ -2274,37 +2299,29 @@ fn collect_profit_candidates(
     candidates
 }
 
-/// On the restricted graph allowing ONLY `allowed_battles` (zero extra battles!), jointly solve
+/// On the restricted graph allowing ONLY `allowed_hazards` (zero extra hazards!), jointly solve
 /// completing `effective_required` quest targets AND collecting the best subset of safe curios.
 #[allow(clippy::too_many_arguments)]
-fn solve_joint_quest_and_profit_on_allowed_battles(
+fn solve_joint_quest_and_profit_on_allowed_hazards(
     snap: &ExpeditionSnapshot,
     graph: &TileGraph,
     start_node: usize,
     quest_targets: &[TargetSpec],
     effective_required: usize,
     quest_desc: &str,
-    allowed_battles: &BTreeSet<usize>,
+    allowed_hazards: &BTreeSet<usize>,
     warnings: Vec<String>,
     loc: &GameLocalization,
 ) -> Option<(AutoRoutePlan, i32)> {
     let shovels = snap.supply_count("shovel");
     let food = snap.supply_count("food");
 
-    // STRICT ZERO-EXTRA-BATTLE CONSTRAINT: every battle outside `allowed_battles` is hard-blocked!
     let allowed_edge_cost = |_u: usize, v: usize| -> Option<i64> {
         let node = &graph.nodes[v];
-        if v != start_node && node.content.has_battle() && !allowed_battles.contains(&v) {
+        if v != start_node && node.has_combat_hazard() && !allowed_hazards.contains(&v) {
             return None;
         }
-        let mut cost = 4_i64;
-        match node.content {
-            TileContent::Trap => cost += 12,
-            TileContent::HungerCheck => cost += if food >= 4 { 24 } else { 110 },
-            TileContent::Obstacle => cost += if shovels > 0 { 35 } else { 200 },
-            _ => {}
-        }
-        Some(cost)
+        Some(profit_step_cost(node.content, shovels, food))
     };
 
     let start_dijk = run_dijkstra(graph, start_node, allowed_edge_cost);
@@ -2319,7 +2336,7 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
     }
 
     let profit_candidates =
-        collect_profit_candidates(snap, graph, start_node, &start_dijk, allowed_battles, loc);
+        collect_profit_candidates(snap, graph, start_node, &start_dijk, allowed_hazards, loc);
 
     let base_quest_map: HashMap<usize, TargetSpec> =
         quest_items.iter().map(|t| (t.node, t.clone())).collect();
@@ -2439,17 +2456,9 @@ fn solve_joint_quest_and_profit_on_allowed_battles(
             warnings.clone(),
             loc,
         );
-        // Verify all required quest targets are covered & zero extra battles
-        let is_better = match &best_plan {
-            None => true,
-            Some((best, best_rank)) => {
-                plan.battles < best.battles
-                    || (plan.battles == best.battles
-                        && (rank > *best_rank
-                            || (rank == *best_rank && plan.total_steps < best.total_steps)))
-            }
-        };
-        if is_better {
+        if best_plan.as_ref().is_none_or(|(best, best_rank)| {
+            plan.safe_sort_key(rank) < best.safe_sort_key(*best_rank)
+        }) {
             best_plan = Some((plan, rank));
         }
     }
@@ -2671,7 +2680,7 @@ fn solve_exact_joint_quest_profit_dp(
     orders
 }
 
-/// Large-map solver: build optimal quest sequence, then greedily insert worthwhile zero-extra-battle
+/// Large-map solver: build optimal quest sequence, then greedily insert worthwhile zero-extra-hazard
 /// stops at their best position before the final quest target.
 fn solve_insertion_quest_profit(
     q: usize,
@@ -2814,98 +2823,12 @@ fn solve_greedy_profit_order(
     order
 }
 
-fn compute_min_mandatory_battles(
-    snap: &ExpeditionSnapshot,
-    graph: &TileGraph,
-    start_node: usize,
-    quest_targets: &[TargetSpec],
-    required_count: usize,
-) -> (usize, Vec<TargetSpec>, usize, Vec<String>) {
-    if required_count == 0 {
-        return (0, Vec::new(), 0, Vec::new());
-    }
-
-    let shovels = snap.supply_count("shovel");
-    let food = snap.supply_count("food");
-    let battle_first_cost = |_u: usize, v: usize| -> Option<i64> {
-        let node = &graph.nodes[v];
-        let mut cost = 4_i64;
-        if v != start_node && node.content.has_battle() {
-            cost += BATTLE_AVOID_WEIGHT;
-        }
-        match node.content {
-            TileContent::Trap => cost += 12,
-            TileContent::HungerCheck => cost += if food >= 4 { 24 } else { 110 },
-            TileContent::Obstacle => cost += if shovels > 0 { 35 } else { 200 },
-            _ => {}
-        }
-        Some(cost)
-    };
-
-    let start_bf_dijk = run_dijkstra(graph, start_node, battle_first_cost);
-    let mut warnings = Vec::new();
-    let total_before = quest_targets.len();
-    let reachable: Vec<TargetSpec> = quest_targets
-        .iter()
-        .filter(|t| start_bf_dijk.dist[t.node] < i64::MAX)
-        .cloned()
-        .collect();
-    if reachable.len() < total_before {
-        warnings.push("部分任务目标在当前地图拓扑中无法连通，已仅规划可达目标。".into());
-    }
-
-    let effective_required = required_count.min(reachable.len());
-    if effective_required == 0 {
-        return (0, reachable, 0, warnings);
-    }
-
-    let q = reachable.len();
-    let mut q_points = Vec::with_capacity(q + 1);
-    q_points.push(start_node);
-    for t in &reachable {
-        q_points.push(t.node);
-    }
-
-    let mut q_dijks = Vec::with_capacity(q + 1);
-    q_dijks.push(start_bf_dijk);
-    for t in &reachable {
-        q_dijks.push(run_dijkstra(graph, t.node, battle_first_cost));
-    }
-
-    let (q_pair_dist, q_cover_mask) = build_pairwise_tables(&q_points, &q_dijks);
-    let init_orders: Vec<Vec<usize>> = if q <= 15 {
-        solve_exact_subset_tsp(q, effective_required, &q_pair_dist, &q_cover_mask)
-    } else {
-        vec![solve_heuristic_subset_tsp(
-            q,
-            effective_required,
-            &q_pair_dist,
-            &q_dijks,
-            &q_points,
-        )]
-    };
-
-    let mut b_min = usize::MAX;
-    for order in &init_orders {
-        let stitched = stitch_node_path(start_node, order, &q_points, &q_dijks);
-        let cnt = collect_unique_battles(&stitched, start_node, graph).len();
-        if cnt < b_min {
-            b_min = cnt;
-        }
-    }
-    if b_min == usize::MAX {
-        b_min = 0;
-    }
-
-    (b_min, reachable, effective_required, warnings)
-}
-
 // ============================================================================
 // Mode 3: Bounty Raid
 // ============================================================================
 
 // Only called for a selected loot interaction. One room or two corridor
-// pickups are required per optional encounter.
+// pickups are required per optional hazard.
 fn bounty_loot_units(node: &TileNode) -> usize {
     if node.is_room || node.is_secret || node.content == TileContent::SecretTreasure {
         2
@@ -2929,11 +2852,11 @@ fn bounty_reachable(graph: &TileGraph, start: usize, blocked: &[bool]) -> Vec<bo
     reached
 }
 
-/// Close one optional encounter at a time, starting with the most distant.
+/// Close one optional hazard at a time, starting with the most distant.
 /// Only loot that becomes unreachable counts. In an undirected map the regions
-/// cut off by individual encounters are nested or disjoint. Reserve a quota for
-/// every deeper encounter in the same region before crediting its entrance.
-fn prune_bounty_battles(
+/// cut off by individual hazards are nested or disjoint. Reserve a quota for
+/// every deeper hazard in the same region before crediting its entrance.
+fn prune_bounty_hazards(
     graph: &TileGraph,
     start: usize,
     optional: &[usize],
@@ -2943,20 +2866,20 @@ fn prune_bounty_battles(
     let mut reached = bounty_reachable(graph, start, blocked);
     loop {
         let mut changed = false;
-        for &battle in optional {
-            if !reached[battle] {
+        for &hazard in optional {
+            if !reached[hazard] {
                 continue;
             }
-            blocked[battle] = true;
+            blocked[hazard] = true;
             let without = bounty_reachable(graph, start, blocked);
             let lost = |&i: &usize| reached[i] && !without[i];
-            let fights = optional.iter().copied().filter(lost).count();
+            let hazard_count = optional.iter().copied().filter(lost).count();
             let units: usize = (0..loot.len()).filter(lost).map(|i| loot[i]).sum();
-            if units < 2 * fights {
+            if units < 2 * hazard_count {
                 reached = without;
                 changed = true;
             } else {
-                blocked[battle] = false;
+                blocked[hazard] = false;
             }
         }
         if !changed {
@@ -2975,7 +2898,7 @@ fn plan_bounty_raid(
     let completed = required_count == 0;
     let mut warnings = Vec::new();
 
-    // Pin the quest objectives and minimum battle set to the same feasible route
+    // Pin the quest objectives and minimum combat hazard set to the same feasible route
     // as SafeMaxProfit. This also handles interchangeable exploration targets.
     let mut mandatory = BTreeSet::new();
     let mut quest_map = HashMap::new();
@@ -2997,7 +2920,7 @@ fn plan_bounty_raid(
             .iter()
             .map(|s| graph.index_of[&(s.area_id.clone(), s.tile_index)])
             .collect();
-        mandatory = collect_unique_battles(&path, start_node, graph);
+        mandatory = collect_unique_hazards(&path, start_node, graph);
         let visited: HashSet<_> = path.into_iter().collect();
         for t in quest_targets {
             if visited.contains(&t.node) {
@@ -3009,9 +2932,8 @@ fn plan_bounty_raid(
         }
     }
 
-    let is_optional = |i: usize| {
-        i != start_node && graph.nodes[i].content.has_battle() && !mandatory.contains(&i)
-    };
+    let is_optional =
+        |i: usize| i != start_node && graph.nodes[i].has_combat_hazard() && !mandatory.contains(&i);
     let depth = run_dijkstra(graph, start_node, |_, v| Some(i64::from(is_optional(v))));
     let mut optional: Vec<_> = (0..graph.nodes.len())
         .filter(|&i| is_optional(i) && depth.dist[i] < i64::MAX)
@@ -3033,11 +2955,11 @@ fn plan_bounty_raid(
     }
 
     // For alternative entrances at equal depth, try closing the one
-    // without loot on the battle tile first.
+    // without loot on the hazard tile first.
     optional.sort_by_key(|&i| (std::cmp::Reverse(depth.dist[i]), loot[i]));
     let mut blocked = vec![false; graph.nodes.len()];
     loop {
-        let reached = prune_bounty_battles(graph, start_node, &optional, &mut blocked, &loot);
+        let reached = prune_bounty_hazards(graph, start_node, &optional, &mut blocked, &loot);
         let mut targets = Vec::new();
         for (i, &out) in outcomes.iter().enumerate() {
             if !reached[i] {
@@ -3068,7 +2990,7 @@ fn plan_bounty_raid(
         let mut retry = None;
         for path in paths {
             // Try heirloom-first matching. Only force gated pickups if giving
-            // them up would invalidate at least one optional battle.
+            // them up would invalidate at least one optional hazard.
             let mut candidate = None;
             for gated in [None, Some(loot.as_slice())] {
                 let (pruned, alloc) = allocate_and_trim_path(
@@ -3091,7 +3013,7 @@ fn plan_bounty_raid(
                 {
                     let mut checked = blocked.clone();
                     let available =
-                        prune_bounty_battles(graph, start_node, &optional, &mut checked, &actual);
+                        prune_bounty_hazards(graph, start_node, &optional, &mut checked, &actual);
                     if checked != blocked {
                         let retained: usize = (0..actual.len())
                             .filter(|&i| available[i])
@@ -3120,7 +3042,7 @@ fn plan_bounty_raid(
                 loc,
             );
             plan.completed = completed;
-            plan.extra_battles = plan.battles.saturating_sub(mandatory.len());
+            plan.extra_battles = plan.combat_hazards().saturating_sub(mandatory.len());
             if best.as_ref().is_none_or(|(prev, prev_rank)| {
                 rank > *prev_rank || (rank == *prev_rank && plan.total_steps < prev.total_steps)
             }) {
@@ -3181,26 +3103,7 @@ fn bounty_paths(
                 if blocked[v] {
                     return None;
                 }
-                Some(
-                    4 + match graph.nodes[v].content {
-                        TileContent::Trap => 12,
-                        TileContent::HungerCheck => {
-                            if food >= 4 {
-                                24
-                            } else {
-                                110
-                            }
-                        }
-                        TileContent::Obstacle => {
-                            if shovels > 0 {
-                                35
-                            } else {
-                                200
-                            }
-                        }
-                        _ => 0,
-                    },
-                )
+                Some(profit_step_cost(graph.nodes[v].content, shovels, food))
             })
         })
         .collect();
@@ -3492,6 +3395,7 @@ fn assemble_plan(
     let mut battles = 0usize;
     let mut obstacles = 0usize;
     let mut traps = 0usize;
+    let mut unscouted_traps = 0usize;
     let mut hunger_checks = 0usize;
 
     for &nid in node_path.iter().skip(1) {
@@ -3504,7 +3408,10 @@ fn assemble_plan(
         }
         match n.content {
             TileContent::Obstacle => obstacles += 1,
-            TileContent::Trap => traps += 1,
+            TileContent::Trap => {
+                traps += 1;
+                unscouted_traps += usize::from(n.is_unscouted_trap());
+            }
             TileContent::HungerCheck => hunger_checks += 1,
             _ => {}
         }
@@ -3521,15 +3428,11 @@ fn assemble_plan(
     let step_penalty = (forward_steps as i32) * 4 + (backtrack_steps as i32) * 5;
     let obstacle_penalty = (obstacles.min(shovels_stock) as i32) * 35
         + (obstacles.saturating_sub(shovels_stock) as i32) * 200;
-    let trap_penalty = (traps as i32) * 12;
     let covered_hunger = (food_stock / 4).min(hunger_checks);
     let uncovered_hunger = hunger_checks.saturating_sub(covered_hunger);
     let hunger_penalty = (covered_hunger as i32) * 24 + (uncovered_hunger as i32) * 110;
-    let route_rank = path_alloc.total_routing_weight
-        - step_penalty
-        - obstacle_penalty
-        - trap_penalty
-        - hunger_penalty;
+    let route_rank =
+        path_alloc.total_routing_weight - step_penalty - obstacle_penalty - hunger_penalty;
 
     if obstacles > shovels_stock {
         let shovel_label = loc.supply_name("shovel");
@@ -3550,6 +3453,9 @@ fn assemble_plan(
         format!("{total_steps} 步"),
         format!("{battles} 战"),
     ];
+    if unscouted_traps > 0 {
+        summary_parts.push(format!("{unscouted_traps} 未侦查陷阱"));
+    }
     summary_parts.extend(expected_units.summary_parts());
     if backtrack_steps > 0 {
         summary_parts.push(format!("折返 {backtrack_steps} 步"));
@@ -3578,6 +3484,7 @@ fn assemble_plan(
             extra_battles: 0,
             obstacles,
             traps,
+            unscouted_traps,
             hunger_checks,
             curios_collected,
             expected_loot: expected_units.to_expectation(),
@@ -3715,6 +3622,7 @@ fn empty_plan(
         extra_battles: 0,
         obstacles: 0,
         traps: 0,
+        unscouted_traps: 0,
         hunger_checks: 0,
         curios_collected: 0,
         expected_loot: LootExpectation::default(),

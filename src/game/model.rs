@@ -134,6 +134,10 @@ pub enum Knowledge {
 }
 
 impl Knowledge {
+    pub fn is_revealed(self) -> bool {
+        matches!(self, Self::Scouted | Self::Visited)
+    }
+
     pub fn from_code(code: i32) -> Self {
         match code {
             0 => Self::Hidden,
@@ -384,6 +388,10 @@ pub struct Tile {
 }
 
 impl Tile {
+    pub fn is_unscouted_trap(&self) -> bool {
+        self.content == TileContent::Trap && !self.knowledge.is_revealed()
+    }
+
     pub fn is_boss_battle(&self) -> bool {
         self.content.has_battle()
             && (self.is_boss
