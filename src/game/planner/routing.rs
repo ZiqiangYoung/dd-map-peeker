@@ -149,8 +149,9 @@ impl PairwisePaths {
 
 pub(super) struct VisitOrderSolver<'a> {
     pub paths: &'a PairwisePaths,
-    pub required_mask: Mask,
-    pub required_count: usize,
+    pub must_mask: Mask,
+    pub choice_mask: Mask,
+    pub choice_count: usize,
     pub allowed_end_mask: Option<Mask>,
     pub subset_value: Option<&'a [i64]>,
     pub top_k: usize,
@@ -172,14 +173,16 @@ fn keep_best<T: Ord>(list: &mut Vec<T>, value: T, k: usize) {
 
 impl VisitOrderSolver<'_> {
     fn covered(&self, mask: Mask) -> bool {
-        (mask & self.required_mask).count_ones() as usize >= self.required_count
+        (mask & self.must_mask) == self.must_mask
+            && (mask & self.choice_mask).count_ones() as usize >= self.choice_count
     }
 
     fn valid(&self, order: &[usize]) -> bool {
+        let Some(&last) = order.last() else {
+            return false;
+        };
         self.covered(self.paths.coverage(order))
-            && self
-                .allowed_end_mask
-                .is_none_or(|m| m & bit(*order.last().unwrap()) != 0)
+            && self.allowed_end_mask.is_none_or(|m| m & bit(last) != 0)
     }
 
     /// Held-Karp over actual coverage, including incidental visits. A state
@@ -295,13 +298,20 @@ impl VisitOrderSolver<'_> {
             loop {
                 let last = *order.last().unwrap();
                 let finish = end.map_or(0, |e| p.cover_mask[last][e]);
-                if self.covered(mask | finish) {
+                let combined = mask | finish;
+                if self.covered(combined) {
                     break;
                 }
+                let missing_must = self.must_mask & !combined;
+                let candidates = if missing_must != 0 {
+                    missing_must
+                } else {
+                    self.choice_mask & !combined
+                };
                 let next = (1..p.points.len())
                     .filter(|&i| {
                         Some(i) != end
-                            && self.required_mask & !mask & bit(i) != 0
+                            && candidates & bit(i) != 0
                             && p.pair_dist[last][i] != i64::MAX
                     })
                     .min_by_key(|&i| p.pair_dist[last][i]);
@@ -315,7 +325,7 @@ impl VisitOrderSolver<'_> {
             if !self.valid(&order) {
                 continue;
             }
-            let Some(mut order) = p.materialize(&order, self.required_mask) else {
+            let Some(mut order) = p.materialize(&order, self.must_mask | self.choice_mask) else {
                 continue;
             };
             if end.is_some() {
@@ -466,8 +476,9 @@ mod tests {
         let d = &p.pair_dist;
         let solver = VisitOrderSolver {
             paths: &p,
-            required_mask: 3,
-            required_count: 2,
+            must_mask: 3,
+            choice_mask: 0,
+            choice_count: 0,
             allowed_end_mask: None,
             subset_value: None,
             top_k: 1,
@@ -496,8 +507,9 @@ mod tests {
         let p = PairwisePaths::weighted(&g, vec![0, 3, 5, 1], |_| Some(1));
         let solver = VisitOrderSolver {
             paths: &p,
-            required_mask: 7,
-            required_count: 3,
+            must_mask: 7,
+            choice_mask: 0,
+            choice_count: 0,
             allowed_end_mask: None,
             subset_value: None,
             top_k: 1,
@@ -532,8 +544,9 @@ mod tests {
         let p = PairwisePaths::unweighted(&g, vec![0, 2, 4, 1], &vec![false; g.nodes.len()]);
         let solver = VisitOrderSolver {
             paths: &p,
-            required_mask: 7,
-            required_count: 3,
+            must_mask: 7,
+            choice_mask: 0,
+            choice_count: 0,
             allowed_end_mask: Some(bit(2)),
             subset_value: None,
             top_k: 2,
@@ -553,8 +566,9 @@ mod tests {
         let p = PairwisePaths::unweighted(&g, vec![0, 2, 4], &vec![false; g.nodes.len()]);
         let mut solver = VisitOrderSolver {
             paths: &p,
-            required_mask: 1,
-            required_count: 1,
+            must_mask: 1,
+            choice_mask: 0,
+            choice_count: 0,
             allowed_end_mask: Some(1),
             subset_value: None,
             top_k: 1,
@@ -565,5 +579,47 @@ mod tests {
         let mut value = |mask: Mask| solver.subset_value.unwrap()[mask as usize];
         assert_eq!(solver.heuristic(&mut value, Some(3)), vec![vec![0, 1]]);
         assert_eq!(solver.heuristic(&mut value, Some(4)), vec![vec![0, 2, 1]]);
+    }
+
+    #[test]
+    fn joint_must_and_choice_constraints_count_overlap_once_in_exact_and_heuristic() {
+        let snap = build_demo_expedition();
+        let mut g = DungeonGraph::from_map(&snap.map);
+        for neighbors in &mut g.adj {
+            neighbors.clear();
+        }
+        // Star from 0: point 1 (dist 2), point 2 (dist 1), point 3 (dist 3).
+        for (a, b) in [(0, 1), (1, 2), (0, 3), (0, 4), (4, 5), (5, 6)] {
+            g.adj[a].push(b);
+            g.adj[b].push(a);
+        }
+        // points: 0 -> node 0, 1 -> node 2 (dist 2, must & choice), 2 -> node 3 (dist 1, choice),
+        // 3 -> node 6 (dist 3, choice).
+        let p = PairwisePaths::unweighted(&g, vec![0, 2, 3, 6], &vec![false; g.nodes.len()]);
+        let one_choice = VisitOrderSolver {
+            paths: &p,
+            must_mask: bit(1),
+            choice_mask: bit(1) | bit(2) | bit(3),
+            choice_count: 1,
+            allowed_end_mask: None,
+            subset_value: None,
+            top_k: 1,
+        };
+        assert!(one_choice.valid(&[0, 1]));
+        assert!(!one_choice.valid(&[0, 2]));
+        // Visiting point 1 alone satisfies both must_mask and choice_count = 1.
+        assert_eq!(one_choice.exact(), vec![vec![0, 1]]);
+        assert_eq!(one_choice.heuristic(&mut |_| 0, None), vec![vec![0, 1]]);
+
+        let two_choices = VisitOrderSolver {
+            choice_count: 2,
+            ..one_choice
+        };
+        assert!(!two_choices.valid(&[0, 1]));
+        assert!(!two_choices.valid(&[0, 2, 3]));
+        assert!(two_choices.valid(&[0, 2, 1]));
+        // Shortest tour covering point 1 (must) + 1 more choice visits point 2 and point 1, skipping point 3.
+        assert_eq!(two_choices.exact(), vec![vec![0, 2, 1]]);
+        assert_eq!(two_choices.heuristic(&mut |_| 0, None), vec![vec![0, 2, 1]]);
     }
 }

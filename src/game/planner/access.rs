@@ -91,8 +91,9 @@ impl CondensationGraph {
 
 pub(super) struct MinSetSolver<'a> {
     graph: &'a CondensationGraph,
-    targets: Vec<usize>,
-    required: usize,
+    must: Vec<usize>,
+    choice: Vec<usize>,
+    choice_count: usize,
     best: usize,
     solutions: Vec<Vec<usize>>,
     budget: usize,
@@ -104,16 +105,34 @@ impl<'a> MinSetSolver<'a> {
         targets: &[usize],
         required: usize,
     ) -> Vec<Vec<usize>> {
-        if required == 0 {
+        Self::solve_joint(graph, &[], targets, required)
+    }
+
+    pub fn solve_joint(
+        graph: &'a CondensationGraph,
+        must: &[usize],
+        choice: &[usize],
+        choice_count: usize,
+    ) -> Vec<Vec<usize>> {
+        if must.is_empty() && choice_count == 0 {
             return vec![vec![]];
         }
+        let mut must_zones = Vec::new();
+        for &n in must {
+            let Some(z) = graph.zone[n] else {
+                return vec![];
+            };
+            if !must_zones.contains(&z) {
+                must_zones.push(z);
+            }
+        }
         let mut unique = HashSet::new();
-        let targets: Vec<_> = targets
+        let choice_zones: Vec<_> = choice
             .iter()
             .filter(|&&n| unique.insert(n))
             .filter_map(|&n| graph.zone[n])
             .collect();
-        if targets.len() < required {
+        if choice_zones.len() < choice_count {
             return vec![];
         }
         let size = graph.adj.len();
@@ -124,16 +143,28 @@ impl<'a> MinSetSolver<'a> {
         let mut seed = Vec::new();
         loop {
             let (dist, prev) = graph.distances(&open, &closed);
-            if targets.iter().filter(|&&z| dist[z] == 0).count() >= required {
-                break;
+            if must_zones.iter().any(|&z| dist[z] == usize::MAX) {
+                return vec![];
             }
-            let Some(mut z) = targets
+            let mut z = if let Some(z) = must_zones
                 .iter()
                 .copied()
-                .filter(|&z| dist[z] > 0 && dist[z] != usize::MAX)
+                .filter(|&z| dist[z] > 0)
                 .min_by_key(|&z| dist[z])
-            else {
-                return vec![];
+            {
+                z
+            } else if choice_zones.iter().filter(|&&z| dist[z] == 0).count() < choice_count {
+                let Some(z) = choice_zones
+                    .iter()
+                    .copied()
+                    .filter(|&z| dist[z] > 0 && dist[z] != usize::MAX)
+                    .min_by_key(|&z| dist[z])
+                else {
+                    return vec![];
+                };
+                z
+            } else {
+                break;
             };
             while dist[z] > 0 {
                 if let Some(n) = graph.gate[z]
@@ -149,8 +180,9 @@ impl<'a> MinSetSolver<'a> {
         let gates = graph.gate.iter().flatten().count();
         let mut solver = Self {
             graph,
-            targets,
-            required,
+            must: must_zones,
+            choice: choice_zones,
+            choice_count,
             best: seed.len(),
             solutions: vec![seed],
             budget: if gates > 24 {
@@ -173,8 +205,14 @@ impl<'a> MinSetSolver<'a> {
         self.budget -= 1;
         let g = self.graph;
         let (dist, _) = g.distances(open, closed);
-        let mut costs: Vec<_> = self.targets.iter().map(|&z| dist[z]).collect();
-        let lower = *costs.select_nth_unstable(self.required - 1).1;
+        let must_lower = self.must.iter().map(|&z| dist[z]).max().unwrap_or(0);
+        let choice_lower = if self.choice_count == 0 {
+            0
+        } else {
+            let mut costs: Vec<_> = self.choice.iter().map(|&z| dist[z]).collect();
+            *costs.select_nth_unstable(self.choice_count - 1).1
+        };
+        let lower = must_lower.max(choice_lower);
         if lower > self.best - selected.len() {
             return;
         }
@@ -486,5 +524,26 @@ mod tests {
         loot[1] = 6;
         loot[3] = 1;
         assert_eq!(a.candidates(&loot, 4)[0].gates, [1]);
+    }
+
+    #[test]
+    fn joint_min_set_enforces_must_and_counts_overlapping_choice_once() {
+        let snap = build_demo_expedition();
+        let mut g = DungeonGraph::from_map(&snap.map);
+        let gates = topology(
+            &mut g,
+            &[(0, 1), (1, 4), (0, 2), (2, 5), (0, 3), (3, 6)],
+            &[1, 2, 3],
+        );
+        let h = CondensationGraph::new(&g, 0, &gates, &vec![false; g.nodes.len()]);
+        // Node 4 is both must-visit and one of the 3 interchangeable choices.
+        assert_eq!(
+            MinSetSolver::solve_joint(&h, &[4], &[4, 5, 6], 1),
+            vec![vec![1]]
+        );
+        assert_eq!(
+            MinSetSolver::solve_joint(&h, &[4], &[4, 5, 6], 2),
+            vec![vec![1, 2], vec![1, 3]]
+        );
     }
 }

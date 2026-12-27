@@ -3551,6 +3551,218 @@ mod routing_regressions {
     }
 
     #[test]
+    fn bounty_explore_independently_skips_far_safe_room_for_near_guarded_loot() {
+        let mut snap = dungeon(
+            &[
+                ("V1", EmptyRoom),
+                ("V2", EmptyRoom),
+                ("V3", EmptyRoom),
+                ("V4", EmptyRoom),
+                ("V5", EmptyRoom),
+                ("V6", EmptyRoom),
+                ("V7", EmptyRoom),
+                ("near", EmptyRoom),
+                ("far", EmptyRoom),
+            ],
+            &[
+                ("v1", "S", "V1", 1),
+                ("v2", "V1", "V2", 1),
+                ("v3", "V2", "V3", 1),
+                ("v4", "V3", "V4", 1),
+                ("v5", "V4", "V5", 1),
+                ("v6", "V5", "V6", 1),
+                ("v7", "V6", "V7", 1),
+                ("c_near", "S", "near", 1),
+                ("c_far", "S", "far", 12),
+            ],
+        );
+        snap.quest_type = "explore".into();
+        for id in ["near", "far"] {
+            snap.map.areas.get_mut(id).unwrap().tiles[0].knowledge = Knowledge::Scouted;
+        }
+        put_curio(&mut snap, "near", 0, "heirloom_chest");
+        snap.map.areas.get_mut("near").unwrap().tiles[0].content = TileContent::BattleAndTreasure;
+        set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 1);
+
+        // SafeMaxProfit avoids combat and walks to the distant empty safe room.
+        let safe = plan(&snap, PlanMode::SafeMaxProfit);
+        assert_eq!((safe.battles, safe.extra_battles), (0, 0));
+        assert_eq!(safe.total_steps, 13);
+        assert_eq!(safe.steps.last().unwrap().area_id, "far");
+        assert!(!safe.steps.iter().any(|s| s.area_id == "near"));
+
+        // BountyRaid independently raids the nearby guarded chest room, satisfying
+        // both the 90% exploration target and the bounty quota while skipping `far`.
+        let bounty = plan(&snap, PlanMode::BountyRaid);
+        assert_eq!((bounty.battles, bounty.extra_battles), (1, 1));
+        assert_eq!(bounty.total_steps, 2);
+        assert_eq!(bounty.steps.last().unwrap().area_id, "near");
+        assert!(
+            !bounty
+                .steps
+                .iter()
+                .any(|s| matches!(s.area_id.as_str(), "far" | "c_far"))
+        );
+        assert_eq!(bounty.curios_collected, 1);
+        assert_eq!(bounty.expected_loot.heirloom, 16.0);
+        assert_eq!(bounty.waypoints.len(), 1);
+        assert_eq!(bounty.waypoints[0].area_id, "near");
+        assert_eq!(bounty.waypoints[0].kind, WaypointKind::ExploreRoom);
+        assert!(bounty.waypoints[0].has_battle);
+        assert_eq!(
+            bounty.waypoints[0].recommended_supply.as_deref(),
+            Some("skeleton_key")
+        );
+    }
+
+    #[test]
+    fn bounty_independently_switches_minimum_hazard_set_for_richer_raid() {
+        let mut snap = dungeon(
+            &[
+                ("R1", EmptyRoom),
+                ("R2", EmptyRoom),
+                ("Vault", EmptyRoom),
+                ("Boss", TileContent::BossBattle),
+            ],
+            &[
+                ("c1", "S", "R1", 3),
+                ("c1b", "R1", "Boss", 2),
+                ("c2", "S", "R2", 3),
+                ("c2b", "R2", "Boss", 2),
+                ("c_raid", "R2", "Vault", 3),
+            ],
+        );
+        snap.quest_type = "kill_boss".into();
+        for id in ["c1", "c2", "c_raid"] {
+            snap.map.areas.get_mut(id).unwrap().tiles[1].content = Battle;
+        }
+        // One corridor pickup on M1 (worth only 1 bounty unit, not enough to pay
+        // for c1[1] as an optional battle) makes SafeMaxProfit choose M1 = {c1[1], Boss}.
+        // Behind M2 = {c2[1], Boss}, one optional battle guards a high-value heirloom chest.
+        put_curio(&mut snap, "c1", 2, "crate");
+        put_curio(&mut snap, "Vault", 0, "heirloom_chest");
+        set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 1);
+
+        let safe = plan(&snap, PlanMode::SafeMaxProfit);
+        assert_boss_finish(&safe, "Boss");
+        assert_eq!((safe.battles, safe.extra_battles), (2, 0));
+        assert!(safe.steps.iter().any(|s| s.area_id == "R1"));
+        assert!(!safe.steps.iter().any(|s| s.area_id == "R2"));
+        assert!(!safe.steps.iter().any(|s| s.area_id == "Vault"));
+
+        // BountyRaid independently evaluates M2 and raids Vault instead of being locked to M1.
+        let bounty = plan(&snap, PlanMode::BountyRaid);
+        assert_boss_finish(&bounty, "Boss");
+        assert_eq!((bounty.battles, bounty.extra_battles), (3, 1));
+        assert!(bounty.steps.iter().any(|s| s.area_id == "R2"));
+        assert!(bounty.steps.iter().any(|s| s.area_id == "Vault"));
+        assert!(!bounty.steps.iter().any(|s| s.area_id == "R1"));
+        assert_eq!(bounty.expected_loot.heirloom, 16.0);
+        assert!(
+            bounty.expected_loot.total() > safe.expected_loot.total(),
+            "bounty loot ({:?}) should beat safe loot ({:?})",
+            bounty.expected_loot,
+            safe.expected_loot
+        );
+        assert!(bounty.waypoints.iter().any(|w| {
+            w.area_id == "Vault" && w.recommended_supply.as_deref() == Some("skeleton_key")
+        }));
+    }
+
+    #[test]
+    fn bounty_deduplicates_explore_room_overlapping_gated_bounty_stop() {
+        let build_map = |near_len: usize, far_len: usize| {
+            let mut snap = dungeon(
+                &[
+                    ("V1", EmptyRoom),
+                    ("V2", EmptyRoom),
+                    ("V3", EmptyRoom),
+                    ("V4", EmptyRoom),
+                    ("V5", EmptyRoom),
+                    ("V6", EmptyRoom),
+                    ("R_bounty", EmptyRoom),
+                    ("R_near", EmptyRoom),
+                    ("R_far", EmptyRoom),
+                ],
+                &[
+                    ("v1", "S", "V1", 1),
+                    ("v2", "V1", "V2", 1),
+                    ("v3", "V2", "V3", 1),
+                    ("v4", "V3", "V4", 1),
+                    ("v5", "V4", "V5", 1),
+                    ("v6", "V5", "V6", 1),
+                    ("c_bounty", "S", "R_bounty", 1),
+                    ("c_near", "S", "R_near", near_len),
+                    ("c_far", "S", "R_far", far_len),
+                ],
+            );
+            snap.quest_type = "explore".into();
+            for id in ["R_bounty", "R_near", "R_far"] {
+                snap.map.areas.get_mut(id).unwrap().tiles[0].knowledge = Knowledge::Scouted;
+            }
+            put_curio(&mut snap, "R_bounty", 0, "heirloom_chest");
+            snap.map.areas.get_mut("R_bounty").unwrap().tiles[0].content =
+                TileContent::BattleAndTreasure;
+            set_supply_stock(&mut snap, "skeleton_key", "万能钥匙", 1);
+            snap
+        };
+
+        // 1. Exact DP: 7 visited + 3 unvisited = 10 rooms, need 2 unvisited rooms.
+        // R_bounty is both an explore candidate and a gated bounty room; visiting
+        // R_bounty + R_near satisfies both constraints and skips R_far.
+        let snap = build_map(2, 14);
+        let safe = plan(&snap, PlanMode::SafeMaxProfit);
+        assert_eq!((safe.battles, safe.extra_battles), (0, 0));
+        assert!(safe.steps.iter().any(|s| s.area_id == "R_near"));
+        assert!(safe.steps.iter().any(|s| s.area_id == "R_far"));
+        assert!(!safe.steps.iter().any(|s| s.area_id == "R_bounty"));
+
+        let bounty = plan(&snap, PlanMode::BountyRaid);
+        assert_eq!((bounty.battles, bounty.extra_battles), (1, 1));
+        assert_eq!(bounty.total_steps, 7);
+        assert!(
+            !bounty
+                .steps
+                .iter()
+                .any(|s| matches!(s.area_id.as_str(), "R_far" | "c_far"))
+        );
+        let explore_stops: Vec<_> = bounty
+            .waypoints
+            .iter()
+            .filter(|w| w.kind == WaypointKind::ExploreRoom)
+            .map(|w| w.area_id.as_str())
+            .collect();
+        assert_eq!(explore_stops, ["R_bounty", "R_near"]);
+        assert_eq!(bounty.curios_collected, 1);
+        assert_eq!(bounty.expected_loot.heirloom, 16.0);
+
+        // 2. Large-map heuristic (> EXACT_LIMIT stops): deduplication and joint
+        // must + choice constraints still visit R_bounty + R_near and skip R_far.
+        let mut large = build_map(15, 25);
+        for i in 1..=14 {
+            put_curio(&mut large, "c_near", i, "sack");
+        }
+        let bounty_large = plan(&large, PlanMode::BountyRaid);
+        assert_eq!((bounty_large.battles, bounty_large.extra_battles), (1, 1));
+        assert!(
+            !bounty_large
+                .steps
+                .iter()
+                .any(|s| matches!(s.area_id.as_str(), "R_far" | "c_far"))
+        );
+        let large_explore: Vec<_> = bounty_large
+            .waypoints
+            .iter()
+            .filter(|w| w.kind == WaypointKind::ExploreRoom)
+            .map(|w| w.area_id.as_str())
+            .collect();
+        assert_eq!(large_explore.len(), 2);
+        assert!(large_explore.contains(&"R_bounty"));
+        assert!(large_explore.contains(&"R_near"));
+        assert_eq!(bounty_large.expected_loot.heirloom, 16.0);
+    }
+
+    #[test]
     fn sparse_indices_agree_on_standing_tile_pickup_and_quest() {
         let mut snap = dungeon(&[("A", EmptyRoom)], &[("hall", "S", "A", 4)]);
         let hall = snap.map.areas.get_mut("hall").unwrap();

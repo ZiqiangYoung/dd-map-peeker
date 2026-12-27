@@ -144,6 +144,14 @@ impl QuestRequirements {
     fn boss(&self) -> bool {
         self.targets.values().any(|q| q.kind == WaypointKind::Boss)
     }
+
+    fn eval_constraints(&self) -> (&[usize], &[usize], usize) {
+        if self.required == self.nodes.len() {
+            (&self.nodes, &[], 0)
+        } else {
+            (&[], &self.nodes, self.required)
+        }
+    }
 }
 
 fn area_short_label(snap: &ExpeditionSnapshot, area_id: &str) -> String {
@@ -187,11 +195,6 @@ struct Route {
     allocation: Allocation,
 }
 
-struct QuestBaseline {
-    mandatory: HashSet<usize>,
-    objectives: Vec<usize>,
-}
-
 pub(super) fn plan(
     ctx: &PlannerContext,
     start: usize,
@@ -218,7 +221,7 @@ pub(super) fn plan(
             quest.warnings,
         );
     }
-    let mut problem = Problem {
+    let problem = Problem {
         ctx,
         start,
         quest,
@@ -229,20 +232,10 @@ pub(super) fn plan(
             .map(|i| i != start && ctx.is_obstacle(i))
             .collect(),
     };
-    let mut minimum = 0;
-    let route = match mode {
-        PlanMode::FastestQuest => problem.fastest(),
-        PlanMode::SafeMaxProfit => problem.safe(),
-        PlanMode::BountyRaid => problem.baseline().and_then(|baseline| {
-            minimum = baseline.mandatory.len();
-            problem.quest.nodes = baseline.objectives;
-            problem.quest.required = problem.quest.nodes.len();
-            problem
-                .quest
-                .targets
-                .retain(|n, _| problem.quest.nodes.contains(n));
-            problem.bounty(&baseline.mandatory)
-        }),
+    let (minimum, route) = match mode {
+        PlanMode::FastestQuest => (0, problem.fastest()),
+        PlanMode::SafeMaxProfit => (0, problem.safe()),
+        PlanMode::BountyRaid => problem.bounty(),
     };
     let q = problem.quest;
     let Some(route) = route.filter(|r| !q.completed || !r.allocation.chosen.is_empty()) else {
@@ -295,23 +288,35 @@ impl Problem<'_> {
 
     fn fastest(&self) -> Option<Route> {
         let q = &self.quest;
+        let (eval_must, eval_choice, eval_choice_count) = q.eval_constraints();
         let mut best = None;
         for hazards in self.hazard_limits() {
             for allowed in self.minimum_sets(&self.obstacles, &hazards) {
                 let blocked = restrict(hazards.clone(), &self.obstacles, &allowed);
                 let reached = self.ctx.graph.bfs_reachable(self.start, &blocked);
-                let targets = q.nodes.iter().copied().filter(|&n| reached[n]).collect();
+                let reachable_quest: Vec<_> =
+                    q.nodes.iter().copied().filter(|&n| reached[n]).collect();
+                if reachable_quest.len() < q.required {
+                    continue;
+                }
+                let (must, choice, choice_count) = if q.required == q.nodes.len() {
+                    (reachable_quest, Vec::new(), 0)
+                } else {
+                    (Vec::new(), reachable_quest, q.required)
+                };
                 let stops = Stops {
-                    targets,
-                    required: q.required,
+                    must,
+                    choice,
+                    choice_count,
                     ends: Some(&q.nodes),
                     profit: None,
                 };
                 for path in stops.paths(self.ctx, self.start, &blocked) {
                     let Some(metrics) = RouteEvaluator(self.ctx).evaluate(
                         &path,
-                        &q.targets,
-                        q.required,
+                        eval_must,
+                        eval_choice,
+                        eval_choice_count,
                         Some(&q.nodes),
                     ) else {
                         continue;
@@ -343,6 +348,7 @@ impl Problem<'_> {
 
     fn safe(&self) -> Option<Route> {
         let q = &self.quest;
+        let (eval_must, eval_choice, eval_choice_count) = q.eval_constraints();
         let ends = (!q.completed).then_some(q.nodes.as_slice());
         let mut best = None;
         for hazards in self.hazard_limits() {
@@ -354,9 +360,13 @@ impl Problem<'_> {
                     &q.targets,
                     &[],
                 );
-                let Some(m) =
-                    RouteEvaluator(self.ctx).evaluate(&path, &q.targets, q.required, ends)
-                else {
+                let Some(m) = RouteEvaluator(self.ctx).evaluate(
+                    &path,
+                    eval_must,
+                    eval_choice,
+                    eval_choice_count,
+                    ends,
+                ) else {
                     continue;
                 };
                 let rank = self.rank(&m, &allocation);
@@ -372,121 +382,139 @@ impl Problem<'_> {
         best.map(|(_, route)| route)
     }
 
-    fn baseline(&self) -> Option<QuestBaseline> {
-        if self.quest.completed {
-            return Some(QuestBaseline {
-                mandatory: HashSet::new(),
-                objectives: vec![],
-            });
-        }
-        let route = self.safe()?;
-        let mandatory = route
-            .path
-            .iter()
-            .skip(1)
-            .copied()
-            .filter(|&n| self.ctx.has_combat_hazard(n))
-            .collect();
-        let objectives = self
-            .quest
-            .nodes
-            .iter()
-            .copied()
-            .filter(|n| route.path.contains(n))
-            .collect();
-        Some(QuestBaseline {
-            mandatory,
-            objectives,
-        })
-    }
-
-    fn bounty(&self, mandatory: &HashSet<usize>) -> Option<Route> {
+    fn bounty(&self) -> (usize, Option<Route>) {
         let ctx = self.ctx;
         let q = &self.quest;
+        let empty = vec![false; ctx.nodes.len()];
+        let min_sets = self.minimum_sets(&self.hazards, &empty);
+        let Some(minimum) = min_sets.first().map(Vec::len) else {
+            return (0, None);
+        };
         let ends = q.boss().then_some(q.nodes.as_slice());
-        let optional: Vec<_> = self
-            .hazards
-            .iter()
-            .enumerate()
-            .map(|(i, &h)| h && !mandatory.contains(&i))
-            .collect();
+        let (stock, _) = supply::reserve(ctx, &q.nodes, &q.targets, 0);
+        let (eval_must, eval_choice, eval_choice_count) = q.eval_constraints();
         let mut excluded = vec![false; ctx.nodes.len()];
         if let Some(end) = q.terminal() {
             excluded[end] = true;
         }
-        let access = BountyAccess::new(&ctx.graph, self.start, &optional, &excluded);
-        let (stock, _) = supply::reserve(ctx, &q.nodes, &q.targets, 0);
-        let potential: Vec<_> = access
-            .depth
-            .iter()
-            .enumerate()
-            .map(|(i, &d)| {
-                if d > 0 && d < usize::MAX && available(ctx.nodes[i].profile, &stock) {
-                    ctx.bounty_loot_units(i)
-                } else {
-                    0
-                }
-            })
-            .collect();
-
-        // A failed allocation can only shrink the set of credited pickups.
-        // Rebuild the affected access choices with those actual yields.
-        let mut pending = VecDeque::from([potential]);
+        let mut path_cache = HashMap::new();
         let mut attempted = HashSet::new();
         let mut best = None;
-        while let Some(loot) = pending.pop_front() {
-            for candidate in access.candidates(&loot, LOOP_ALTERNATIVES) {
-                let gated: Vec<_> = loot
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &units)| (units > 0 && candidate.reachable[i]).then_some(i))
-                    .collect();
-                if !attempted.insert((candidate.gates.clone(), gated.clone())) {
-                    continue;
-                }
-                let mut blocked: Vec<_> = candidate.reachable.iter().map(|&yes| !yes).collect();
-                if let Some(end) = q.terminal() {
-                    blocked[end] = false;
-                }
-                for path in self.profit_paths(&blocked, &gated, ends) {
-                    // The first matching has no quota bonuses. Only branches
-                    // left short by that matching trigger targeted retries.
-                    let (path, allocation) = supply::allocate_and_trim_path(
-                        ctx,
-                        PlanMode::BountyRaid,
-                        path,
-                        &q.targets,
-                        &candidate.quotas,
-                    );
-                    if allocation.deficits.iter().any(|&missing| missing > 0) {
-                        let mut actual = vec![0; loot.len()];
-                        for &n in allocation.chosen.keys() {
-                            actual[n] = loot[n];
-                        }
-                        if actual != loot && !pending.contains(&actual) {
-                            pending.push_back(actual);
-                        }
+
+        for mandatory_list in &min_sets {
+            let mandatory: HashSet<usize> = mandatory_list.iter().copied().collect();
+            let optional: Vec<_> = self
+                .hazards
+                .iter()
+                .enumerate()
+                .map(|(i, &h)| h && !mandatory.contains(&i))
+                .collect();
+            let access = BountyAccess::new(&ctx.graph, self.start, &optional, &excluded);
+            let potential: Vec<_> = access
+                .depth
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| {
+                    if d > 0 && d < usize::MAX && available(ctx.nodes[i].profile, &stock) {
+                        ctx.bounty_loot_units(i)
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+
+            // A failed allocation can only shrink the set of credited pickups.
+            // Rebuild the affected access choices with those actual yields.
+            let mut pending = VecDeque::from([potential]);
+            while let Some(loot) = pending.pop_front() {
+                for candidate in access.candidates(&loot, LOOP_ALTERNATIVES) {
+                    let gated: Vec<_> = loot
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &units)| {
+                            (units > 0 && candidate.reachable[i]).then_some(i)
+                        })
+                        .collect();
+                    let mut allowed_hazards = mandatory_list.clone();
+                    allowed_hazards.extend_from_slice(&candidate.gates);
+                    allowed_hazards.sort_unstable();
+                    allowed_hazards.dedup();
+                    let mut quota_sig: Vec<(Vec<usize>, usize)> = candidate
+                        .quotas
+                        .iter()
+                        .map(|quota| {
+                            let mut nodes = quota.nodes.clone();
+                            nodes.sort_unstable();
+                            (nodes, quota.required)
+                        })
+                        .collect();
+                    quota_sig.sort_unstable();
+                    if !attempted.insert((allowed_hazards.clone(), gated.clone(), quota_sig)) {
                         continue;
                     }
-                    let Some(m) = RouteEvaluator(ctx).evaluate(&path, &q.targets, q.required, ends)
-                    else {
-                        continue;
-                    };
-                    if path.iter().skip(1).any(|&n| {
-                        ctx.has_combat_hazard(n)
-                            && !mandatory.contains(&n)
-                            && !candidate.gates.contains(&n)
-                    }) {
-                        continue;
-                    }
-                    let key = (Reverse(self.rank(&m, &allocation)), m.total_steps);
-                    if best.as_ref().is_none_or(|(old, _)| key < *old) {
-                        best = Some((key, Route { path, allocation }));
+                    let paths = path_cache
+                        .entry((allowed_hazards.clone(), gated.clone()))
+                        .or_insert_with(|| {
+                            let mut blocked: Vec<_> =
+                                candidate.reachable.iter().map(|&yes| !yes).collect();
+                            if let Some(end) = q.terminal() {
+                                blocked[end] = false;
+                            }
+                            self.profit_paths(&blocked, &gated, ends)
+                        });
+                    for path in paths.iter() {
+                        // The first matching has no quota bonuses. Only branches
+                        // left short by that matching trigger targeted retries.
+                        let (path, allocation) = supply::allocate_and_trim_path(
+                            ctx,
+                            PlanMode::BountyRaid,
+                            path.clone(),
+                            &q.targets,
+                            &candidate.quotas,
+                        );
+                        if allocation.deficits.iter().any(|&missing| missing > 0) {
+                            let mut actual = vec![0; loot.len()];
+                            for &n in allocation.chosen.keys() {
+                                actual[n] = loot[n];
+                            }
+                            if actual != loot && !pending.contains(&actual) {
+                                pending.push_back(actual);
+                            }
+                            continue;
+                        }
+                        let mut must = eval_must.to_vec();
+                        for &g in &gated {
+                            if allocation.chosen.contains_key(&g) && !must.contains(&g) {
+                                must.push(g);
+                            }
+                        }
+                        let Some(m) = RouteEvaluator(ctx).evaluate(
+                            &path,
+                            &must,
+                            eval_choice,
+                            eval_choice_count,
+                            ends,
+                        ) else {
+                            continue;
+                        };
+                        if path.iter().skip(1).any(|&n| {
+                            ctx.has_combat_hazard(n) && allowed_hazards.binary_search(&n).is_err()
+                        }) {
+                            continue;
+                        }
+                        let key = (
+                            Reverse(self.rank(&m, &allocation)),
+                            m.total_steps,
+                            m.combat_hazards(),
+                        );
+                        if best.as_ref().is_none_or(|(old, _)| key < *old) {
+                            best = Some((key, Route { path, allocation }));
+                        }
                     }
                 }
             }
         }
-        best.map(|(_, route)| route)
+        (minimum, best.map(|(_, route)| route))
     }
 
     /// Compare obstacle permissions rather than pricing every crossing of a
@@ -517,10 +545,15 @@ impl Problem<'_> {
             // Bound the number of distance tables on very obstructed maps.
             // Retain minimum-obstacle alternatives as well as both marginal
             // prices so that a cheap first shovel cannot hide a hand dig.
-            let mut required = q.nodes.clone();
-            required.extend_from_slice(gated);
+            let (q_must, q_choice, q_choice_count) = q.eval_constraints();
+            let mut must = q_must.to_vec();
+            for &n in gated {
+                if !must.contains(&n) {
+                    must.push(n);
+                }
+            }
             let zones = CondensationGraph::new(&ctx.graph, self.start, &self.obstacles, blocked);
-            for allowed in MinSetSolver::solve(&zones, &required, q.required + gated.len())
+            for allowed in MinSetSolver::solve_joint(&zones, &must, q_choice, q_choice_count)
                 .into_iter()
                 .take(16)
             {
@@ -543,15 +576,31 @@ impl Problem<'_> {
                 closed[end] = false;
                 reach[end] = self.start == end || ctx.graph.adj[end].iter().any(|&n| reach[n]);
             }
-            let mut targets: Vec<_> = q.nodes.iter().copied().filter(|&n| reach[n]).collect();
-            if targets.len() < q.required || gated.iter().any(|&n| !reach[n]) {
+            let reachable_quest: Vec<_> = q.nodes.iter().copied().filter(|&n| reach[n]).collect();
+            if reachable_quest.len() < q.required || gated.iter().any(|&n| !reach[n]) {
                 continue;
             }
-            targets.extend_from_slice(gated);
-            let (stock, _) = supply::reserve(ctx, &targets, &q.targets, count);
+            let (mut must, choice, choice_count) = if q.required == q.nodes.len() {
+                (reachable_quest, Vec::new(), 0)
+            } else {
+                (Vec::new(), reachable_quest, q.required)
+            };
+            for &n in gated {
+                if !must.contains(&n) {
+                    must.push(n);
+                }
+            }
+            let mut reserve_nodes = must.clone();
+            for &n in &choice {
+                if !reserve_nodes.contains(&n) {
+                    reserve_nodes.push(n);
+                }
+            }
+            let (stock, _) = supply::reserve(ctx, &reserve_nodes, &q.targets, count);
             let stops = Stops {
-                targets,
-                required: q.required + gated.len(),
+                must,
+                choice,
+                choice_count,
                 ends,
                 profit: Some(ProfitSearch {
                     stock: &stock,
@@ -579,8 +628,9 @@ fn available(profile: CurioYieldProfile, stock: &Stock) -> bool {
 }
 
 struct Stops<'a> {
-    targets: Vec<usize>,
-    required: usize,
+    must: Vec<usize>,
+    choice: Vec<usize>,
+    choice_count: usize,
     ends: Option<&'a [usize]>,
     profit: Option<ProfitSearch<'a>>,
 }
@@ -600,32 +650,40 @@ fn mask_for(nodes: &[usize], predicate: impl Fn(usize) -> bool) -> u128 {
 }
 
 impl Stops<'_> {
+    fn core_nodes(&self) -> Vec<usize> {
+        let mut core = Vec::with_capacity(self.must.len() + self.choice.len());
+        for &n in self.must.iter().chain(&self.choice) {
+            if !core.contains(&n) {
+                core.push(n);
+            }
+        }
+        core
+    }
+
     fn paths(&self, ctx: &PlannerContext, start: usize, blocked: &[bool]) -> Vec<Vec<usize>> {
+        let core = self.core_nodes();
         let mut optional = Vec::new();
         if let Some(search) = &self.profit {
             for (n, meta) in ctx.nodes.iter().enumerate() {
-                if search.reach[n]
-                    && available(meta.profile, search.stock)
-                    && !self.targets.contains(&n)
-                {
+                if search.reach[n] && available(meta.profile, search.stock) && !core.contains(&n) {
                     optional.push(n);
                 }
             }
         }
-        let required_points = self.targets.len();
-        if required_points > MASK_CAPACITY {
-            return self.oversized(ctx, start, blocked);
+        let core_len = core.len();
+        if core_len > MASK_CAPACITY {
+            return self.oversized(ctx, start, blocked, &core);
         }
-        if optional.is_empty() || required_points == MASK_CAPACITY {
-            return self.solve(ctx, start, blocked, &self.targets);
+        if optional.is_empty() || core_len == MASK_CAPACITY {
+            return self.solve(ctx, start, blocked, &core, core_len);
         }
-        // Keep every required point in each batch. Even on oversized maps
+        // Keep every core point in each batch. Even on oversized maps
         // every pickup gets a chance to compete against the quest skeleton.
         let mut paths = Vec::new();
-        for batch in optional.chunks(MASK_CAPACITY - required_points) {
-            let mut nodes = self.targets.clone();
+        for batch in optional.chunks(MASK_CAPACITY - core_len) {
+            let mut nodes = core.clone();
             nodes.extend_from_slice(batch);
-            paths.extend(self.solve(ctx, start, blocked, &nodes));
+            paths.extend(self.solve(ctx, start, blocked, &nodes, core_len));
         }
         paths
     }
@@ -636,8 +694,8 @@ impl Stops<'_> {
         start: usize,
         blocked: &[bool],
         nodes: &[usize],
+        core_len: usize,
     ) -> Vec<Vec<usize>> {
-        let required_points = self.targets.len();
         let points = std::iter::once(start)
             .chain(nodes.iter().copied())
             .collect();
@@ -654,17 +712,17 @@ impl Stops<'_> {
             }
         };
         let end_mask = self.ends.map(|ends| mask_for(nodes, |n| ends.contains(&n)));
-        let required_mask = u128::MAX
-            .checked_shr((MASK_CAPACITY - required_points) as u32)
-            .unwrap_or(0);
+        let must_mask = mask_for(nodes, |n| self.must.contains(&n));
+        let choice_mask = mask_for(nodes, |n| self.choice.contains(&n));
         let stock = self.profit.as_ref().map(|search| search.stock);
         let values = stock
             .filter(|_| nodes.len() <= EXACT_LIMIT)
             .map(|stock| supply::subset_routing_weights(ctx, nodes, stock));
         let solver = VisitOrderSolver {
             paths: &paths,
-            required_mask,
-            required_count: self.required,
+            must_mask,
+            choice_mask,
+            choice_count: self.choice_count,
             allowed_end_mask: end_mask,
             subset_value: values.as_deref(),
             top_k: if nodes.len() <= 9 { 8 } else { 2 },
@@ -677,8 +735,8 @@ impl Stops<'_> {
             let mut orders = solver.heuristic(&mut value, deviation);
             // If just the optional loot made this a large problem, also
             // try exact quest skeletons. Prefix indices survive projection.
-            if required_points > 0 && required_points <= EXACT_LIMIT {
-                let skeleton = paths.submatrix(&(0..=required_points).collect::<Vec<_>>());
+            if core_len > 0 && core_len <= EXACT_LIMIT {
+                let skeleton = paths.submatrix(&(0..=core_len).collect::<Vec<_>>());
                 let core = VisitOrderSolver {
                     paths: &skeleton,
                     ..solver
@@ -700,27 +758,41 @@ impl Stops<'_> {
 
     /// Beyond the coverage mask capacity, keep all required points. Select
     /// the nearest uncovered one at each step, reserving a permitted finish.
-    fn oversized(&self, ctx: &PlannerContext, start: usize, blocked: &[bool]) -> Vec<Vec<usize>> {
+    fn oversized(
+        &self,
+        ctx: &PlannerContext,
+        start: usize,
+        blocked: &[bool],
+        core: &[usize],
+    ) -> Vec<Vec<usize>> {
         let mut path = vec![start];
         let mut visited = HashSet::from([start]);
         let finish = self.ends.and_then(|ends| {
             ends.iter()
                 .copied()
-                .find(|&n| !blocked[n] && self.targets.contains(&n))
+                .find(|&n| !blocked[n] && core.contains(&n))
         });
-        let core = &self.targets;
         let mut transit = blocked.to_vec();
         if let Some(end) = self.profit.as_ref().and_then(|p| p.terminal) {
             transit[end] = true;
         }
-        while core
-            .iter()
-            .filter(|&&n| visited.contains(&n) || Some(n) == finish)
-            .count()
-            < self.required
-        {
+        loop {
+            let need_must = self
+                .must
+                .iter()
+                .any(|&n| !visited.contains(&n) && Some(n) != finish);
+            let choice_done = self
+                .choice
+                .iter()
+                .filter(|&&n| visited.contains(&n) || Some(n) == finish)
+                .count()
+                >= self.choice_count;
+            if !need_must && choice_done {
+                break;
+            }
             let tree = ctx.graph.bfs_allowed(*path.last().unwrap(), &transit);
-            let Some(next) = core
+            let pool = if need_must { &self.must } else { &self.choice };
+            let Some(next) = pool
                 .iter()
                 .copied()
                 .filter(|n| !visited.contains(n) && Some(*n) != finish)

@@ -81,24 +81,32 @@ impl RouteEvaluator<'_> {
     pub fn evaluate(
         &self,
         path: &[usize],
-        targets: &QuestMap,
-        required: usize,
+        must: &[usize],
+        choice: &[usize],
+        choice_count: usize,
         ends: Option<&[usize]>,
     ) -> Option<RouteMetrics> {
         let last = *path.last()?;
         if ends.is_some_and(|allowed| !allowed.contains(&last)) {
             return None;
         }
-        let mut hits = HashSet::new();
+        let mut visited = vec![false; self.0.nodes.len()];
         for &n in path {
-            if n >= self.0.nodes.len() {
+            if n >= visited.len() {
                 return None;
             }
-            if targets.contains_key(&n) {
-                hits.insert(n);
+            visited[n] = true;
+        }
+        if must.iter().any(|&n| n >= visited.len() || !visited[n]) {
+            return None;
+        }
+        let mut choice_hits = HashSet::new();
+        for &n in choice {
+            if n < visited.len() && visited[n] {
+                choice_hits.insert(n);
             }
         }
-        if hits.len() < required
+        if choice_hits.len() < choice_count
             || path
                 .windows(2)
                 .any(|p| !self.0.graph.adj[p[0]].contains(&p[1]))
@@ -522,7 +530,7 @@ mod tests {
         let path = [start, target, start, end];
         let quests = quest(target);
         let metrics = RouteEvaluator(&ctx)
-            .evaluate(&path, &quests, 1, Some(&[end]))
+            .evaluate(&path, &[target], &[], 0, Some(&[end]))
             .unwrap();
         assert_eq!((metrics.turnaround_count, metrics.backtrack_steps), (1, 2));
         let loc = GameLocalization::fallback_only();
@@ -553,13 +561,14 @@ mod tests {
         ctx.nodes[1].knowledge = Knowledge::Hidden;
         ctx.nodes[2].content = TileContent::Obstacle;
         let path = [0, 1, 2, 1, 0, 1, 2];
-        let q = quest(1);
         let e = RouteEvaluator(&ctx);
-        assert_eq!(e.evaluate(&[0, 1], &q, 1, None).unwrap().battles, 0);
-        assert!(e.evaluate(&path, &q, 2, None).is_none());
-        assert!(e.evaluate(&path, &q, 1, Some(&[0])).is_none());
-        assert!(e.evaluate(&[0, 2], &q, 0, None).is_none());
-        let m = e.evaluate(&path, &q, 1, Some(&[2])).unwrap();
+        assert_eq!(e.evaluate(&[0, 1], &[1], &[], 0, None).unwrap().battles, 0);
+        assert!(e.evaluate(&path, &[1], &[1, 3], 2, None).is_none());
+        assert!(e.evaluate(&path, &[3], &[1, 2], 1, None).is_none());
+        assert!(e.evaluate(&path, &[1], &[1, 2], 2, None).is_some());
+        assert!(e.evaluate(&path, &[1], &[], 0, Some(&[0])).is_none());
+        assert!(e.evaluate(&[0, 2], &[], &[], 0, None).is_none());
+        let m = e.evaluate(&path, &[1], &[], 0, Some(&[2])).unwrap();
         assert_eq!(
             (m.battles, m.traps, m.unscouted_traps, m.obstacles),
             (1, 1, 1, 1)
