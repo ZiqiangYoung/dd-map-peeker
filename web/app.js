@@ -156,9 +156,6 @@
     battleBadge: document.getElementById("battleBadge"),
     questType: document.getElementById("questType"),
     roomProgress: document.getElementById("roomProgress"),
-    hungerBufferSep: document.getElementById("hungerBufferSep"),
-    hungerBufferStatus: document.getElementById("hungerBufferStatus"),
-    hungerBufferTip: document.getElementById("hungerBufferTip"),
     sourceBtn: document.getElementById("sourceBtn"),
     syncDot: document.getElementById("syncDot"),
     sourceLabel: document.getElementById("sourceLabel"),
@@ -588,8 +585,18 @@
     }
   }
 
-  function isBufferedHungerTile(tile) {
-    return tile?.content === "hunger_check" && tile.hunger_risk?.status === "buffered";
+  function hungerBufferOnArrival(tile) {
+    return tile?.content === "hunger_check" ? tile.hunger_risk?.buffer_on_arrival ?? 0 : 0;
+  }
+
+  function corridorMarkerOpacity(tile) {
+    const buffer = hungerBufferOnArrival(tile);
+    return buffer >= 2 ? 0.36 : buffer === 1 ? 0.68 : 1;
+  }
+
+  function corridorMarkerStyle(tile) {
+    const opacity = corridorMarkerOpacity(tile);
+    return opacity < 1 ? ` style="--marker-opacity: ${opacity}"` : "";
   }
 
   function resolveCorridorSemanticStroke(tile) {
@@ -604,9 +611,7 @@
       case "trap":
         return "rgba(186, 132, 248, 0.84)";
       case "hunger_check":
-        return isBufferedHungerTile(tile)
-          ? "rgba(164, 178, 136, 0.58)"
-          : "rgba(176, 216, 82, 0.84)";
+        return "rgba(176, 216, 82, 0.84)";
       case "curio":
         return "rgba(92, 214, 198, 0.72)";
       default:
@@ -1309,16 +1314,16 @@
     }
 
     const markerName = resolveCorridorMarker(tile);
-    const buffered = isBufferedHungerTile(tile);
+    const opacity = corridorMarkerOpacity(tile);
     if (markerName) {
       const markerImg = state.sprites.get(markerName);
       if (markerImg) {
-        if (buffered) {
+        if (opacity < 1) {
           ctx.save();
-          ctx.globalAlpha = 0.34;
+          ctx.globalAlpha *= opacity;
         }
         ctx.drawImage(markerImg, x, y, TILE_SIZE, TILE_SIZE);
-        if (buffered) ctx.restore();
+        if (opacity < 1) ctx.restore();
       }
     }
 
@@ -1339,11 +1344,11 @@
       ctx.lineWidth = 2.2;
       ctx.strokeRect(x + 0.8, y + 0.8, TILE_SIZE - 1.6, TILE_SIZE - 1.6);
       ctx.restore();
-    } else if (camScale < 0.9 || tile.content === "hunger_check") {
+    } else if (camScale < 0.9) {
       const rim = resolveCorridorSemanticStroke(tile);
       if (rim) {
         ctx.save();
-        if (buffered) ctx.setLineDash([3, 2.5]);
+        ctx.globalAlpha *= opacity;
         ctx.strokeStyle = rim;
         ctx.lineWidth = Math.max(1, Math.min(2.2, 1.35 / camScale));
         ctx.strokeRect(x + 0.8, y + 0.8, TILE_SIZE - 1.6, TILE_SIZE - 1.6);
@@ -2594,10 +2599,6 @@
     const wasActive = !!state.snapshot;
     state.envelope = envelope;
     const view = envelope.state;
-    const active = view.status === "active";
-    el.hungerBufferSep.classList.toggle("hidden", !active);
-    el.hungerBufferStatus.classList.toggle("hidden", !active);
-    if (!active) el.hungerBufferTip.hidePopover?.();
 
     if (envelope.active_source.mode === "demo") {
       el.sourceLabel.textContent = "DEMO";
@@ -2710,14 +2711,6 @@
     el.battleBadge.classList.toggle("hidden", !snap.in_battle);
     el.questType.textContent = snap.quest_type_name;
     el.roomProgress.textContent = `已探 ${snap.stats.visited_rooms}/${snap.stats.total_rooms} 房`;
-    const buf = snap.hunger_room_buffer ?? 0;
-    el.hungerBufferStatus.classList.toggle("buffered-hunger", buf > 0);
-    el.hungerBufferStatus.textContent = buf > 0 ? `${buf} 房内不饿` : "踩到会饿";
-    const tip = buf > 0
-      ? `再进 ${buf} 个不同房间前，踩到饥饿点不会触发（中途折返原房不算）。`
-      : "再踩到饥饿点会触发进食（4 份食物），触发后 2 房内不再饿。";
-    el.hungerBufferStatus.title = tip;
-    el.hungerBufferTip.textContent = tip;
 
     // Semantic dock badges: warm gold for key targets (crimson only on critical shortage), subtle grey for counts
     const keyTargetCount =
@@ -2846,7 +2839,7 @@
     if (area.kind === "room") {
       el.inspectSub.textContent = tile ? contentLabel(tile.content) : "";
     } else {
-      const label = isBufferedHungerTile(tile) ? "饥饿点 (暂不触发)" : contentLabel(tile?.content);
+      const label = hungerBufferOnArrival(tile) > 0 ? "饥饿点 (暂不触发)" : contentLabel(tile?.content);
       el.inspectSub.textContent = tile
         ? `第 ${state.selectedTileIndex + 1}/${area.tiles.length} 格 · ${label}`
         : "";
@@ -2893,7 +2886,6 @@
           const sel = idx === state.selectedTileIndex ? "selected" : "";
           const isPartyTile = idx === partyVecIdx;
           const partyCls = isPartyTile ? "party" : "";
-          const hungerCls = isBufferedHungerTile(t) ? "buffered-hunger" : "";
           const baseLabel =
             t.door_to && !marker
               ? `门→${shortRoomId(t.door_to)}`
@@ -2901,7 +2893,7 @@
                 ? shortContentLabel(t)
                 : `${idx + 1}`;
           const label = isPartyTile ? `⚑ ${baseLabel}` : baseLabel;
-          return `<button class="tile-chip ${sel} ${partyCls} ${hungerCls}" type="button" data-tile-idx="${idx}"><img src="/assets/map/${imgName}" alt="" /><span>${escapeHtml(label)}</span></button>`;
+          return `<button class="tile-chip ${sel} ${partyCls}"${corridorMarkerStyle(t)} type="button" data-tile-idx="${idx}"><img src="/assets/map/${imgName}" alt="" /><span>${escapeHtml(label)}</span></button>`;
         })
         .join("");
       parts.push(`<div class="corridor-strip">${leftTag}${chips}${rightTag}</div>`);
@@ -2934,19 +2926,12 @@
     } else if (tile && tile.content === "hunger_check") {
       const food = supplyStock("food");
       const foodName = supplyLabel("food", "食物");
-      const risk = tile.hunger_risk;
-      const buffered = isBufferedHungerTile(tile);
-      const buf = snap.hunger_room_buffer ?? 0;
+      const buffered = hungerBufferOnArrival(tile) > 0;
       const badge = buffered ? "暂不触发" : `会触发 · 4 份${foodName}`;
       const tone = buffered ? "ok" : food >= 4 ? "caution" : "danger";
-      let tip;
-      if (buffered) {
-        tip = "现在直接走过去不会触发；但此点不会消失，后面多过几个房间再回来仍会触发。";
-      } else if (buf > 0 && risk) {
-        tip = `走到这里要过 ${risk.min_rooms_to_reach} 个房间，到时已过免饿期，踩中会触发进食（4 份${foodName}）。`;
-      } else {
-        tip = `踩中会触发全队进食（需 4 份${foodName}）；触发后 2 房内不再触发，但此点不会消失。`;
-      }
+      const tip = buffered
+        ? "现在直接前往不会触发。饥饿点会保留，之后经过仍可能触发。"
+        : "现在直接前往会触发全队进食。饥饿点不会消失，触发后会暂时冷却。";
       parts.push(`
         <div class="curio-card">
           <div class="curio-supply-thumb"><img src="/assets/supply/food" alt="${escapeHtml(foodName)}" /></div>
@@ -3016,13 +3001,9 @@
 
   function appendHungerPills(pills, route) {
     const checks = route.hunger_checks ?? 0;
-    const skipped = route.buffered_hunger_passes ?? 0;
     if (checks > 0) {
       const tone = checks * 4 > supplyStock("food") ? "danger" : "";
       pills.push(`<span class="route-pill ${tone}">饥饿 ${checks} 次</span>`);
-    }
-    if (skipped > 0) {
-      pills.push(`<span class="route-pill ok">免饿跳过 ${skipped} 处</span>`);
     }
   }
 
@@ -3054,7 +3035,7 @@
     }
     appendHungerPills(pills, route);
     if (route.battles === 0 && route.obstacles === 0 && route.traps === 0 &&
-        route.hunger_checks === 0 && !route.buffered_hunger_passes) {
+        (route.hunger_checks ?? 0) === 0) {
       pills.push(`<span class="route-pill ok">✓ 沿途安全</span>`);
     }
     el.inspectRoute.innerHTML = pills.join("");
@@ -3231,7 +3212,7 @@
       case "obstacle":
         return "障碍";
       case "hunger_check":
-        return isBufferedHungerTile(tile) ? "饥饿(免)" : "饥饿";
+        return hungerBufferOnArrival(tile) > 0 ? "饥饿(免)" : "饥饿";
       case "secret_entrance":
         return "密门";
       default:
@@ -3341,12 +3322,11 @@
           const cleanSub = grp.isBattleGroup
             ? formatBattleTargetSubtitle(area, tile, tileIdx)
             : formatTargetSubtitle(area, tileIdx);
-          const hungerCls = isBufferedHungerTile(tile) ? " buffered-hunger" : "";
           const titleClass = grp.isBattleGroup || item.category === "hunger"
             ? "target-row-title wrap-lineup"
             : "target-row-title";
           return `
-            <button class="target-row${hungerCls}" type="button" data-area="${escapeHtml(item.area_id)}" data-tile="${tileIdx}">
+            <button class="target-row"${corridorMarkerStyle(tile)} type="button" data-area="${escapeHtml(item.area_id)}" data-tile="${tileIdx}">
               <img class="target-row-icon" src="/assets/map/${icon}" alt="" />
               <div class="target-row-main">
                 <div class="${titleClass}">${escapeHtml(cleanTitle)}</div>
@@ -3654,7 +3634,7 @@
       case "obstacle":
         return "走廊障碍物 (需要铲子)";
       case "hunger":
-        return isBufferedHungerTile(tile)
+        return hungerBufferOnArrival(tile) > 0
           ? "饥饿点 · 暂不触发"
           : "饥饿检定 · 会触发 (需 4 份食物)";
       case "trap":

@@ -33,9 +33,6 @@
                 <span id="questType">等待存档同步…</span>
                 <span class="dot-sep">·</span>
                 <span id="roomProgress">房间 0/0</span>
-                <span id="hungerBufferSep" class="dot-sep hidden" aria-hidden="true">·</span>
-                <button id="hungerBufferStatus" class="hidden" type="button" popovertarget="hungerBufferTip" aria-describedby="hungerBufferTip"></button>
-                <div id="hungerBufferTip" popover></div>
               </div>
             </div>
 
@@ -330,7 +327,7 @@
             <img src="/assets/map/marker_obstacle" alt="" class="legend-img-tile" />
             <span>障碍物 (需铲子)</span>
           </div>
-          <div class="legend-item active-hunger">
+          <div class="legend-item">
             <img src="/assets/map/marker_hunger" alt="" class="legend-img-tile" />
             <span>饥饿检定 (会触发)</span>
           </div>
@@ -344,7 +341,7 @@
           </div>
         </div>
         <p class="legend-footnote">
-          饥饿点触发后不会消失，仅 2 房内不再触发（进不同房间减 1，中途折返不减）。<br />
+          饥饿点不会消失，每次触发需 4 份食物。图标变淡时直接前往不会触发，图标越淡，剩余冷却越长。<br />
           点击右侧锁定准星按钮可开启视角追随，队伍移动时视角自动跟进居中。<br />
           点击右侧太阳按钮可开启远征常亮，回城或切到后台时自动暂停。<br />
           轻点任意房间或走廊格可透视敌方阵容与补给匹配，双击空白区域可快速放大/复原。左下角「自动寻路」可按当前位置实时规划「速通撤离 / 潜行搜刮 / 赏金攻坚」三种战术路线，并支持「仅看图」极简悬浮。
