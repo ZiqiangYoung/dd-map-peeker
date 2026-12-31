@@ -1,6 +1,24 @@
 //! Hunger along a specific path and per-tile risk from the current save.
-use super::graph::DungeonGraph;
+use std::collections::{HashMap, VecDeque};
+
 use super::model::{AreaKind, ExpeditionSnapshot, HungerRiskStatus, TileContent, TileHungerRisk};
+
+fn initial_room(snap: &ExpeditionSnapshot) -> Option<&str> {
+    let origin = snap.map.area(&snap.in_area).and_then(|area| {
+        let (a, b) = area.endpoints.as_ref()?;
+        Some(if area.reversed { b } else { a })
+    });
+    [
+        Some(&snap.in_area),
+        snap.retreat_room.as_ref(),
+        snap.last_room_id.as_ref(),
+        origin,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|id| snap.map.area(id).is_some_and(|a| a.kind == AreaKind::Room))
+    .map(String::as_str)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HungerSimState {
@@ -10,25 +28,9 @@ pub struct HungerSimState {
 
 impl HungerSimState {
     pub fn from_snapshot(snap: &ExpeditionSnapshot) -> Self {
-        let current = snap.map.area(&snap.in_area);
-        let origin = current.and_then(|area| {
-            let (a, b) = area.endpoints.as_ref()?;
-            Some(if area.reversed { b } else { a })
-        });
-        let last_room = [
-            Some(&snap.in_area),
-            snap.retreat_room.as_ref(),
-            snap.last_room_id.as_ref(),
-            origin,
-        ]
-        .into_iter()
-        .flatten()
-        .find(|id| snap.map.area(id).is_some_and(|a| a.kind == AreaKind::Room))
-        .cloned();
-
         Self {
             buffer: snap.hunger_room_buffer,
-            last_room,
+            last_room: initial_room(snap).map(str::to_owned),
         }
     }
 
@@ -87,32 +89,89 @@ pub fn simulate_path_hunger<'a>(
     }
 }
 
+/// Minimum room entries in map area and tile order.
+fn room_distances(snap: &ExpeditionSnapshot) -> Vec<usize> {
+    let mut offsets = HashMap::new();
+    let mut rooms = Vec::new();
+    for area in snap.map.areas.values().filter(|a| !a.tiles.is_empty()) {
+        offsets.insert(area.id.as_str(), rooms.len());
+        let room = (area.kind == AreaKind::Room).then_some(area.id.as_str());
+        rooms.extend(std::iter::repeat_n(room, area.tiles.len()));
+    }
+    if rooms.is_empty() {
+        return Vec::new();
+    }
+    let start = snap
+        .map
+        .area(&snap.in_area)
+        .and_then(|area| {
+            let first = offsets.get(snap.in_area.as_str())?;
+            Some(first + area.resolve_tile_pos(snap.in_tile_index))
+        })
+        .or_else(|| offsets.get(snap.entrance_id.as_str()).copied())
+        .unwrap_or(0);
+
+    let mut neighbors = vec![Vec::new(); rooms.len()];
+    let mut connect = |a: usize, b: usize| {
+        neighbors[a].push(b);
+        neighbors[b].push(a);
+    };
+    for area in snap.map.areas.values() {
+        let Some(&first) = offsets.get(area.id.as_str()) else {
+            continue;
+        };
+        if area.kind == AreaKind::Corridor {
+            let last = first + area.tiles.len() - 1;
+            for tile in first..last {
+                connect(tile, tile + 1);
+            }
+            if let Some((a, b)) = &area.endpoints {
+                for (tile, id) in [(first, a), (last, b)] {
+                    if let Some(&room) = offsets.get(id.as_str()) {
+                        connect(tile, room);
+                    }
+                }
+            }
+        }
+        for (pos, tile) in area.tiles.iter().enumerate() {
+            if let Some(&other) = tile.door_to.as_deref().and_then(|id| offsets.get(id)) {
+                connect(first + pos, other);
+            }
+        }
+    }
+
+    let origin = initial_room(snap);
+    let mut distances = vec![usize::MAX; rooms.len()];
+    distances[start] = 0;
+    let mut queue = VecDeque::from([start]);
+    while let Some(tile) = queue.pop_front() {
+        let count = distances[tile];
+        for &next in &neighbors[tile] {
+            // Returning to the origin is free until another room has been entered.
+            let charge = rooms[next].is_some()
+                && rooms[next] != rooms[tile]
+                && (count > 0 || rooms[next] != origin);
+            let candidate = count + usize::from(charge);
+            if candidate < distances[next] {
+                distances[next] = candidate;
+                if charge {
+                    queue.push_back(next);
+                } else {
+                    queue.push_front(next);
+                }
+            }
+        }
+    }
+    distances
+}
+
 /// Estimate each check independently, ignoring any earlier checks along the way.
 pub fn annotate_map_hunger_risk(snap: &mut ExpeditionSnapshot) {
-    let graph = DungeonGraph::from_map(&snap.map);
-    let Some(start) = graph.resolve_snapshot_start(snap) else {
-        return;
-    };
-    let initial_room = HungerSimState::from_snapshot(snap).last_room;
-    let room = |node: usize| {
-        let id = graph.nodes[node];
-        id.is_room.then_some(id.area_id)
-    };
-    // Layer 0 may still return to the initial room for free. Layer 1 has
-    // entered a different room, so every subsequent room change counts.
-    let distances = graph.zero_one_bfs::<2>((start, 0), |(u, exited), v| {
-        let next_room = room(v);
-        let charge = next_room.is_some()
-            && next_room != room(u)
-            && (exited != 0 || next_room != initial_room.as_deref());
-        Some((usize::from(exited != 0 || charge), charge))
-    });
-
-    // The graph numbers all tiles in this same area and vector order.
+    let distances = room_distances(snap);
     let tiles = snap.map.areas.values_mut().flat_map(|area| &mut area.tiles);
-    for (tile, [before, after]) in tiles.zip(distances) {
+    for (tile, distance) in tiles.zip(distances) {
         tile.hunger_risk = (tile.content == TileContent::HungerCheck).then(|| {
-            let min_rooms_to_reach = match before.min(after) {
+            let min_rooms_to_reach = match distance {
                 usize::MAX => 0,
                 rooms => rooms,
             };
@@ -221,6 +280,34 @@ mod tests {
         snap.in_area = "sec0".into();
         annotate_map_hunger_risk(&mut snap);
         assert_eq!(snap.map.areas["cr_i"].tiles[1].hunger_risk, near);
+    }
+
+    #[test]
+    fn reversed_corridor_uses_endpoints_without_door_links() {
+        let mut snap = build_demo_expedition();
+        snap.in_area = "cr_b".into();
+        snap.in_tile_index = None;
+        snap.retreat_room = None;
+        let corridor = snap.map.areas.get_mut("cr_b").unwrap();
+        corridor.reversed = true;
+        for tile in &mut corridor.tiles {
+            tile.door_to = None;
+        }
+        annotate_map_hunger_risk(&mut snap);
+        let via_b = snap.map.areas["cr_d"].tiles[2].hunger_risk.unwrap();
+        let via_c = snap.map.areas["cr_i"].tiles[1].hunger_risk.unwrap();
+        assert_eq!(via_b.min_rooms_to_reach, 1);
+        assert_eq!(via_c.min_rooms_to_reach, 0);
+    }
+
+    #[test]
+    fn returning_to_the_initial_room_counts_after_entering_another_room() {
+        let mut snap = build_demo_expedition();
+        snap.in_area = "cr_a".into();
+        snap.retreat_room = Some("rm_c".into());
+        annotate_map_hunger_risk(&mut snap);
+        let via_c = snap.map.areas["cr_i"].tiles[1].hunger_risk.unwrap();
+        assert_eq!(via_c.min_rooms_to_reach, 2);
     }
 
     #[test]
