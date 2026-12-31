@@ -1,3 +1,5 @@
+pub mod curio_loot;
+
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -22,8 +24,13 @@ pub struct TileRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TileAction {
-    Objective { tile: TileRef },
-    Curio { tile: TileRef, supply: Option<String> },
+    Objective {
+        tile: TileRef,
+    },
+    Curio {
+        tile: TileRef,
+        supply: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
