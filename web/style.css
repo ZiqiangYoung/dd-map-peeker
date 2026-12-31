@@ -1065,32 +1065,6 @@ button {
   color: #ffc88a;
 }
 
-.route-pill.loot-heirloom,
-.plan-role-tag.loot-heirloom {
-  background: rgba(82, 224, 168, 0.18);
-  border: 1px solid rgba(82, 224, 168, 0.45);
-  color: #9df5d2;
-}
-
-.route-pill.loot-wealth,
-.plan-role-tag.loot-wealth {
-  background: rgba(220, 186, 84, 0.18);
-  border: 1px solid rgba(220, 186, 84, 0.46);
-  color: #f2d888;
-}
-
-.route-pill.mandatory {
-  background: rgba(200, 180, 110, 0.16);
-  border: 1px solid rgba(200, 180, 110, 0.45);
-  color: #ebd696;
-}
-
-.route-pill.bounty {
-  background: rgba(255, 120, 74, 0.2);
-  border: 1px solid rgba(255, 120, 74, 0.55);
-  color: #ffb89c;
-}
-
 .plan-role-tag {
   display: inline-flex;
   align-items: center;
@@ -1107,14 +1081,14 @@ button {
   color: #ffe58f;
 }
 
-.plan-role-tag.bounty {
+.plan-role-tag.battle {
   background: rgba(255, 120, 74, 0.22);
   border: 1px solid rgba(255, 120, 74, 0.58);
   color: #ffbfa6;
 }
 
-.plan-card.mode-profit .plan-wp-num.is-quest,
-.plan-card.mode-bounty .plan-wp-num.is-quest {
+.plan-card.mode-profit .plan-action-num.is-quest,
+.plan-card.mode-bounty .plan-action-num.is-quest {
   background: #f5cc58;
 }
 
@@ -1127,29 +1101,9 @@ button {
   gap: 8px;
 }
 
-.plan-supply-row {
+.plan-action-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.plan-warning-box {
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: rgba(58, 24, 10, 0.72);
-  border: 1px solid rgba(235, 152, 52, 0.55);
-  color: #ffd9a0;
-  font-size: 11.5px;
-}
-
-.plan-waypoint-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.plan-waypoint-row {
-  display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 9px;
   width: 100%;
@@ -1163,12 +1117,12 @@ button {
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 
-.plan-waypoint-row:active {
+.plan-action-row:active {
   border-color: var(--border-gold-strong);
   background: var(--bg-card-elev);
 }
 
-.plan-wp-num {
+.plan-action-num {
   width: 23px;
   height: 23px;
   border-radius: 999px;
@@ -1183,38 +1137,38 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-.plan-card.mode-profit .plan-wp-num {
+.plan-card.mode-profit .plan-action-num {
   background: #56d9a8;
 }
 
-.plan-card.mode-bounty .plan-wp-num {
+.plan-card.mode-bounty .plan-action-num {
   background: #ff7d52;
 }
 
-.plan-wp-main {
+.plan-action-main {
   flex: 1;
   min-width: 0;
 }
 
-.plan-wp-title-line {
+.plan-action-title-line {
   display: flex;
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
 }
 
-.plan-wp-title {
+.plan-action-title {
   font-size: 12.5px;
   font-weight: 700;
   color: #eee8da;
 }
 
-.plan-wp-loc {
+.plan-action-loc {
   font-size: 11px;
   color: var(--dd-muted);
 }
 
-.plan-wp-sub {
+.plan-action-sub {
   margin-top: 2px;
   font-size: 11px;
   color: var(--dd-neutral);
@@ -1222,18 +1176,6 @@ button {
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-}
-
-.plan-backtrack-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 5px;
-  border-radius: 3px;
-  background: rgba(255, 162, 74, 0.22);
-  border: 1px solid rgba(255, 162, 74, 0.5);
-  color: #ffca8a;
-  font-size: 10.5px;
-  font-weight: 600;
 }
 
 .drawer-plan-card {
@@ -1309,7 +1251,7 @@ button {
   right: calc(var(--safe-right) + 10px);
   bottom: calc(var(--safe-bottom) + 74px);
   z-index: 25;
-  /* Leave room for the header, route summary and a full row of corridor tiles. */
+  /* Leave room for the header and a full row of corridor tiles. */
   max-height: min(max(52dvh, 220px), calc(100% - var(--safe-top) - var(--safe-bottom) - 84px));
   display: flex;
   flex-direction: column;
@@ -1463,23 +1405,6 @@ button {
 .icon-close-btn:active {
   transform: scale(0.93);
   border-color: var(--border-gold-strong);
-}
-
-.inspect-route {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 7px 12px;
-  background: rgba(24, 19, 12, 0.8);
-  border-bottom: 1px solid rgba(200, 180, 110, 0.12);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.route-label {
-  color: var(--dd-gold);
-  font-weight: 700;
 }
 
 .route-pill {
@@ -1924,10 +1849,6 @@ button {
 @media (max-height: 500px) {
   .inspect-card:has(.encounter-card) .inspect-header {
     padding-block: 2px;
-  }
-
-  .inspect-card:has(.encounter-card) .inspect-route {
-    padding-block: 3px;
   }
 
   .encounter-card {

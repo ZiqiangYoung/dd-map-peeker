@@ -107,15 +107,13 @@
       initialized: false,
     },
 
-    // Selection & point-to-point route
+    // Tile inspection
     selectedAreaId: null,
     selectedTileIndex: 0,
-    activeRoute: null,
 
     // Auto-plan state
     autoPlanMode: null, // "fastest_quest" | "safe_max_profit" | "bounty_raid" | null
     autoPlan: null,
-    autoPlanVersion: null,
     planExpanded: false,
     planMinimized: false,
     planMenuOpen: false,
@@ -193,7 +191,6 @@
     inspectStatus: document.getElementById("inspectStatus"),
     inspectSub: document.getElementById("inspectSub"),
     inspectBackToPlan: document.getElementById("inspectBackToPlan"),
-    inspectRoute: document.getElementById("inspectRoute"),
     inspectBody: document.getElementById("inspectBody"),
     inspectClose: document.getElementById("inspectClose"),
 
@@ -625,7 +622,7 @@
     return snap.supplies[supplyId] ? snap.supplies[supplyId].amount : 0;
   }
 
-  function supplyLabel(supplyId, fallback) {
+  function supplyLabel(supplyId, fallback = supplyId) {
     const snap = state.snapshot;
     if (snap && snap.supplies && snap.supplies[supplyId] && snap.supplies[supplyId].name_zh) {
       return snap.supplies[supplyId].name_zh;
@@ -1184,16 +1181,9 @@
       }
     }
 
-    // 3. Route overlay
-    if (state.autoPlan && state.autoPlan.steps && state.autoPlan.steps.length > 1) {
-      drawAutoPlanOverlay(state.autoPlan, nowMs, cam.scale);
-    } else if (
-      state.activeRoute &&
-      ((Array.isArray(state.activeRoute.tiles) && state.activeRoute.tiles.length > 1) ||
-        state.activeRoute.areas.length > 1)
-    ) {
-      drawRouteOverlay(snap, state.activeRoute, nowMs, cam.scale);
-    }
+    // 3. Plan overlay
+    const planView = state.autoPlan && getPlanView(snap, state.autoPlan);
+    if (planView) drawAutoPlanOverlay(planView, nowMs, cam.scale);
 
     // 4. Room tiles (64x64) — drawn ABOVE corridor doorway tiles with clear room ID badges (A, B, C...)
     for (const room of rooms) {
@@ -1219,9 +1209,9 @@
       }
     }
 
-    // 6. Auto-Plan Turnaround & Numbered Waypoint Badges (scale-compensated so always readable)
-    if (state.autoPlan) {
-      drawAutoPlanMarkers(snap, state.autoPlan, nowMs, cam.scale);
+    // 6. Turnaround and action badges
+    if (planView) {
+      drawAutoPlanMarkers(planView, nowMs, cam.scale);
     }
 
     // 7. Party Location Indicator (original indicator.png, 51x48, exact panel.map.darkest bounce)
@@ -1486,50 +1476,51 @@
     ctx.restore();
   }
 
-  function drawRouteOverlay(snap, route, nowMs, camScale) {
-    const pts = buildRoutePolyline(snap, route);
-    if (pts.length < 2) return;
-
-    const strokeScale = Math.max(0.95, Math.min(1.55, 0.85 / Math.max(0.32, camScale)));
-    ctx.save();
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.82)";
-    ctx.lineWidth = 7 * strokeScale;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.strokeStyle = "rgba(248, 206, 92, 0.94)";
-    ctx.lineWidth = 3.3 * strokeScale;
-    ctx.setLineDash([8 * strokeScale, 6 * strokeScale]);
-    ctx.lineDashOffset = -(nowMs * 0.025);
-    ctx.stroke();
-    ctx.restore();
+  function resolvePlanTile(snap, { area_id, tile_index }) {
+    const area = snap.map.areas[area_id];
+    if (!area) return null;
+    const tile = area.tiles.find((t) => t.index === tile_index) ?? area.tiles[tile_index];
+    return tile ? { area, tile } : null;
   }
 
-  function drawAutoPlanOverlay(plan, nowMs, camScale) {
-    const steps = plan.steps;
-    if (!steps || steps.length < 2) return;
+  // Resolve each response once, keeping canvas geometry separate from the API data.
+  const planViews = new WeakMap();
 
-    const meta = getPlanModeMeta(plan.mode);
-    const forwardColor = meta.forwardStroke;
-    const backtrackColor = meta.backtrackStroke;
-    const strokeScale = Math.max(0.95, Math.min(1.55, 0.85 / Math.max(0.32, camScale)));
+  function getPlanView(snap, plan) {
+    const cached = planViews.get(plan);
+    if (cached?.map === snap.map) return cached;
 
+    const path = plan.path.map((ref) => resolvePlanTile(snap, ref));
+    const badges = new Map();
+    const actions = plan.actions.map((action) => {
+      const target = resolvePlanTile(snap, action.tile);
+      const slot = badges.get(target?.tile) || 0;
+      if (target) badges.set(target.tile, slot + 1);
+      return { ...action, target, slot };
+    });
+    const turns = new Set();
+    const edges = new Map();
     const runs = [];
-    for (let i = 1; i < steps.length; i++) {
-      const a = steps[i - 1];
-      const b = steps[i];
-      const isBack = Boolean(b.is_backtrack);
-      const pa = gridToWorld(a.mx, a.my);
-      const pb = gridToWorld(b.mx, b.my);
+    let backtrackSteps = 0;
+    let lastRun = null;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1];
+      const b = path[i];
+      if (!a || !b) {
+        lastRun = null;
+        continue;
+      }
+      if (b.area.kind === "corridor" && a.tile === path[i + 1]?.tile) {
+        turns.add(b.tile);
+      }
+      const corridorEdge = a.area.kind === "corridor" || b.area.kind === "corridor";
+      const isBack = corridorEdge && Boolean(edges.get(b.tile)?.has(a.tile));
+      if (!edges.has(a.tile)) edges.set(a.tile, new Set());
+      edges.get(a.tile).add(b.tile);
+      if (isBack) backtrackSteps++;
 
+      const pa = tileWorldCenter(a.tile);
+      const pb = tileWorldCenter(b.tile);
       let p1 = pa;
       let p2 = pb;
 
@@ -1544,20 +1535,27 @@
         p2 = { x: pb.x + nx, y: pb.y + ny };
       }
 
-      const lastRun = runs[runs.length - 1];
-      if (lastRun && lastRun.isBack === isBack) {
+      if (lastRun?.isBack === isBack) {
         lastRun.pts.push(p2);
       } else {
-        runs.push({ isBack, pts: [p1, p2] });
+        lastRun = { isBack, pts: [p1, p2] };
+        runs.push(lastRun);
       }
     }
+    const view = { map: snap.map, path, actions, turns, runs, backtrackSteps };
+    planViews.set(plan, view);
+    return view;
+  }
 
+  function drawAutoPlanOverlay(view, nowMs, camScale) {
+    const meta = getPlanModeMeta(state.autoPlanMode);
+    const strokeScale = Math.max(0.95, Math.min(1.55, 0.85 / Math.max(0.32, camScale)));
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
     for (const passBack of [false, true]) {
-      for (const run of runs) {
+      for (const run of view.runs) {
         if (run.isBack !== passBack || run.pts.length < 2) continue;
 
         ctx.beginPath();
@@ -1570,12 +1568,7 @@
         ctx.lineWidth = (run.isBack ? 6.2 : 7.4) * strokeScale;
         ctx.stroke();
 
-        ctx.beginPath();
-        ctx.moveTo(run.pts[0].x, run.pts[0].y);
-        for (let i = 1; i < run.pts.length; i++) {
-          ctx.lineTo(run.pts[i].x, run.pts[i].y);
-        }
-        ctx.strokeStyle = run.isBack ? backtrackColor : forwardColor;
+        ctx.strokeStyle = run.isBack ? meta.backtrackStroke : meta.forwardStroke;
         ctx.lineWidth = (run.isBack ? 3.0 : 3.7) * strokeScale;
         ctx.setLineDash(
           run.isBack
@@ -1590,17 +1583,13 @@
     ctx.restore();
   }
 
-  function drawAutoPlanMarkers(snap, plan, nowMs, camScale) {
-    const meta = getPlanModeMeta(plan.mode);
-    const steps = plan.steps || [];
+  function drawAutoPlanMarkers(view, nowMs, camScale) {
+    const meta = getPlanModeMeta(state.autoPlanMode);
     const pulse = 0.72 + 0.28 * Math.sin(nowMs * 0.005);
     const ms = Math.max(0.95, Math.min(1.75, 0.86 / Math.max(0.32, camScale)));
 
-    // 1. Mid-corridor turnaround badges (↩)
-    for (let i = 0; i < steps.length; i++) {
-      const s = steps[i];
-      if (!s.is_turnaround) continue;
-      const p = gridToWorld(s.mx, s.my);
+    for (const tile of view.turns) {
+      const p = tileWorldCenter(tile);
       const bx = p.x - 11;
       const by = p.y + 11;
       const r = 9 * ms;
@@ -1622,20 +1611,15 @@
       ctx.restore();
     }
 
-    // 2. Numbered Waypoint Badges (Dedicated Top-Left corner on rooms)
-    for (const wp of plan.waypoints || []) {
-      const area = snap.map.areas[wp.area_id];
-      const p = gridToWorld(wp.mx, wp.my);
-      const isRoom = area && area.kind === "room";
-      const bx = isRoom ? p.x - ROOM_SIZE / 2 + 7 : p.x + 10;
-      const by = isRoom ? p.y - ROOM_SIZE / 2 + 7 : p.y - 10;
+    for (const [index, action] of view.actions.entries()) {
+      if (!action.target) continue;
+      const { area, tile } = action.target;
+      const p = tileWorldCenter(tile);
+      const isRoom = area.kind === "room";
       const radius = (isRoom ? 11 : 9.6) * ms;
-      const isQuestStop =
-        wp.kind === "quest" ||
-        wp.kind === "boss" ||
-        wp.kind === "explore_room" ||
-        wp.kind === "cleanse_battle";
-
+      const offset = action.slot * radius * 2;
+      const bx = (isRoom ? p.x - ROOM_SIZE / 2 + 7 : p.x + 10) + offset;
+      const by = isRoom ? p.y - ROOM_SIZE / 2 + 7 : p.y - 10;
       ctx.save();
       ctx.beginPath();
       ctx.arc(bx, by, radius + 1.5 * ms, 0, Math.PI * 2);
@@ -1644,51 +1628,16 @@
 
       ctx.beginPath();
       ctx.arc(bx, by, radius, 0, Math.PI * 2);
-      ctx.fillStyle = isQuestStop ? "#f5cc58" : meta.badgeFill;
+      ctx.fillStyle = action.kind === "objective" ? "#f5cc58" : meta.badgeFill;
       ctx.fill();
 
       ctx.fillStyle = "#080706";
       ctx.font = `800 ${((isRoom ? 11.8 : 10.5) * ms).toFixed(1)}px system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(String(wp.order), bx, by + 0.5 * ms);
+      ctx.fillText(String(index + 1), bx, by + 0.5 * ms);
       ctx.restore();
     }
-  }
-
-  function buildRoutePolyline(snap, route) {
-    if (route && Array.isArray(route.tiles) && route.tiles.length > 0) {
-      return route.tiles.map((t) => gridToWorld(t.mx, t.my));
-    }
-
-    const pts = [];
-    const areas = route.areas.map((id) => snap.map.areas[id]).filter(Boolean);
-    for (let i = 0; i < areas.length; i++) {
-      const area = areas[i];
-      if (area.kind === "room") {
-        if (area.tiles[0]) pts.push(tileWorldCenter(area.tiles[0]));
-      } else {
-        const prev = i > 0 ? areas[i - 1] : null;
-        const next = i + 1 < areas.length ? areas[i + 1] : null;
-        const orderedTiles = [...area.tiles];
-        if (prev && area.endpoints) {
-          if (area.endpoints[1] === prev.id) {
-            orderedTiles.reverse();
-          }
-        } else if (next && area.endpoints) {
-          if (area.endpoints[0] === next.id) {
-            orderedTiles.reverse();
-          }
-        }
-        for (const t of orderedTiles) {
-          pts.push(tileWorldCenter(t));
-          if (next && next.is_secret && t.door_to === next.id) {
-            break;
-          }
-        }
-      }
-    }
-    return pts;
   }
 
   function drawPartyIndicator(wx, wy, nowMs) {
@@ -1826,7 +1775,7 @@
     return best;
   }
 
-  async function selectLocation(areaId, tileIndex = 0, shouldFocus = false) {
+  function selectLocation(areaId, tileIndex = 0, shouldFocus = false) {
     const snap = state.snapshot;
     if (!snap || !snap.map || !snap.map.areas[areaId]) {
       clearSelection();
@@ -1841,7 +1790,6 @@
     state.planMenuOpen = false;
     state.selectedAreaId = areaId;
     state.selectedTileIndex = clampedIdx;
-    state.activeRoute = null;
 
     renderInspectCard();
     syncBottomSheetVisibility();
@@ -1856,44 +1804,11 @@
     } else {
       wakeRenderer();
     }
-
-    const partyVecIdx =
-      areaId === snap.in_area ? resolvePartyTileVecIndex(snap, area) : -1;
-    const needsRoute =
-      areaId !== snap.in_area ||
-      (area.kind === "corridor" && clampedIdx !== partyVecIdx);
-    if (needsRoute) {
-      const selTile = area.tiles[clampedIdx];
-      const tileParam =
-        area.kind === "corridor" && selTile != null
-          ? `&tile=${encodeURIComponent(selTile.index)}`
-          : "";
-      try {
-        const res = await fetch(
-          `/api/route?to=${encodeURIComponent(areaId)}${tileParam}`
-        );
-        if (!res.ok) return;
-        const route = await res.json();
-        if (
-          state.snapshot === snap &&
-          state.selectedAreaId === areaId &&
-          state.selectedTileIndex === clampedIdx
-        ) {
-          state.activeRoute = route;
-          renderInspectRoute();
-          syncFloatingControlsAndInsets();
-          wakeRenderer();
-        }
-      } catch {
-        // Ignore transient network hiccups
-      }
-    }
   }
 
   function clearSelection() {
     state.selectedAreaId = null;
     state.selectedTileIndex = 0;
-    state.activeRoute = null;
     syncBottomSheetVisibility();
     wakeRenderer();
   }
@@ -1997,7 +1912,14 @@
   async function loadAutoPlan(mode, shouldFrame = false) {
     if (!state.snapshot) return;
     closePlanMenu();
+    const snap = state.snapshot;
     state.autoPlanMode = mode;
+    if (state.autoPlan) {
+      state.autoPlan = null;
+      if (state.selectedAreaId) renderInspectCard();
+      syncBottomSheetVisibility();
+      wakeRenderer();
+    }
     syncPlanModeButtons();
 
     const seq = ++state.planFetchSeq;
@@ -2008,9 +1930,8 @@
       });
       if (!res.ok) return;
       const plan = await res.json();
-      if (seq !== state.planFetchSeq || state.autoPlanMode !== mode) return;
+      if (seq !== state.planFetchSeq || state.snapshot !== snap) return;
       state.autoPlan = plan;
-      state.autoPlanVersion = state.envelope.version;
 
       // Keep a tile opened while the plan request was in flight.
       const frame =
@@ -2019,10 +1940,8 @@
         state.selectedTileIndex === selectedTileIndex;
       if (frame) {
         state.selectedAreaId = null;
-        state.activeRoute = null;
         state.planMinimized = false;
-        state.planExpanded =
-          plan.waypoints && plan.waypoints.length > 0 && window.innerWidth >= 920;
+        state.planExpanded = plan.actions.length > 0 && window.innerWidth >= 920;
       }
 
       if (state.selectedAreaId) renderInspectCard();
@@ -2031,7 +1950,7 @@
       if (frame && !state.followParty) {
         requestAnimationFrame(() => {
           if (state.autoPlan === plan && !state.selectedAreaId && !state.followParty) {
-            frameAutoPlan(plan);
+            fitMapToPlan(plan);
           }
         });
       } else {
@@ -2046,7 +1965,6 @@
     state.planFetchSeq++;
     state.autoPlanMode = null;
     state.autoPlan = null;
-    state.autoPlanVersion = null;
     state.planExpanded = false;
     state.planMinimized = false;
     state.planMenuOpen = false;
@@ -2056,8 +1974,8 @@
     wakeRenderer();
   }
 
-  function frameAutoPlan(plan) {
-    if (!plan || !plan.steps || plan.steps.length <= 1) {
+  function fitMapToPlan(plan) {
+    if (plan.path.length <= 1 && !plan.actions.length) {
       wakeRenderer();
       return;
     }
@@ -2065,9 +1983,10 @@
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (const s of plan.steps) {
-      const p = gridToWorld(s.mx, s.my);
-      const pad = s.is_room ? ROOM_SIZE / 2 + 18 : TILE_SIZE / 2 + 16;
+    for (const step of getPlanView(state.snapshot, plan).path) {
+      if (!step) continue;
+      const p = tileWorldCenter(step.tile);
+      const pad = step.area.kind === "room" ? ROOM_SIZE / 2 + 18 : TILE_SIZE / 2 + 16;
       if (p.x - pad < minX) minX = p.x - pad;
       if (p.x + pad > maxX) maxX = p.x + pad;
       if (p.y - pad < minY) minY = p.y - pad;
@@ -2087,220 +2006,129 @@
     wakeRenderer();
   }
 
-  const LOOT_EXPECTATION_CATEGORIES = [
-    { key: "heirloom", label: "祖产", cls: "heirloom" },
-    { key: "wealth", label: "金币宝石", cls: "wealth" },
-  ];
-
-  function formatExpectedQty(val) {
-    if (!Number.isFinite(val) || val <= 0) return null;
-    const rounded = Math.round(val * 100) / 100;
-    return rounded > 0 ? String(rounded) : null;
-  }
-
-  function getLootExpectationItems(expectedLoot) {
-    if (!expectedLoot) return [];
-    const items = [];
-    for (const cat of LOOT_EXPECTATION_CATEGORIES) {
-      const text = formatExpectedQty(expectedLoot[cat.key]);
-      if (text) {
-        items.push({ ...cat, text });
+  function planMetrics(path) {
+    const seen = new Set([path[0]?.tile]);
+    let battles = 0;
+    let obstacles = 0;
+    let scouted = 0;
+    let unscouted = 0;
+    for (const step of path) {
+      if (!step || seen.has(step.tile)) continue;
+      const { tile } = step;
+      seen.add(tile);
+      if (hasBattleContent(tile.content)) battles++;
+      if (tile.content === "obstacle") obstacles++;
+      if (tile.content === "trap") {
+        if (tile.knowledge === "scouted" || tile.knowledge === "visited") scouted++;
+        else unscouted++;
       }
     }
-    return items;
+    return { battles, obstacles, scouted, unscouted };
+  }
+
+  function renderPlanSupplies(actions, obstacles) {
+    const needed = new Map();
+    if (obstacles) needed.set("shovel", obstacles);
+    for (const { supply } of actions) {
+      if (supply != null) needed.set(supply, (needed.get(supply) || 0) + 1);
+    }
+    el.planSupplies.innerHTML = Array.from(needed, ([id, count]) => {
+      const stock = supplyStock(id);
+      const shortage = stock < count ? ` 缺${count - stock}` : "";
+      return `<span class="supply-match-pill plan-supply-pill ${shortage ? "missing" : "have"}" title="需求 ${count} · 背包 ${stock}">
+        <img class="plan-supply-ico" src="/assets/supply/${encodeURIComponent(id)}" alt="" />
+        <span>${escapeHtml(supplyLabel(id))} ×${count}${shortage}</span>
+      </span>`;
+    }).join("");
+    el.planSupplies.classList.toggle("hidden", !needed.size || state.planMinimized);
+  }
+
+  function planActionRow(action, index) {
+    const { area, tile } = action.target || {};
+    const objective = action.kind === "objective";
+    const role = objective
+      ? '<span class="plan-role-tag quest">任务</span>'
+      : hasBattleContent(tile?.content) ? '<span class="plan-role-tag battle">战斗</span>' : "";
+    const title = tile?.curio?.name || (objective ? "任务目标" : "奇物");
+    const detail = objective
+      ? contentLabel(tile?.content)
+      : action.supply == null ? "徒手交互" : `使用 ${supplyLabel(action.supply)}`;
+    let location = area ? areaDisplayName(area) : action.tile.area_id;
+    if (area?.kind === "corridor") location += ` · 第 ${area.tiles.indexOf(tile) + 1} 格`;
+    return `<button class="plan-action-row" type="button"${tile ? "" : " disabled"}>
+      <span class="plan-action-num ${objective ? "is-quest" : ""}">${index + 1}</span>
+      <span class="plan-action-main">
+        <span class="plan-action-title-line">
+          ${role}
+          <span class="plan-action-title">${escapeHtml(title)}</span>
+          <span class="plan-action-loc">${escapeHtml(location)}</span>
+        </span>
+        <span class="plan-action-sub">${escapeHtml(detail)}</span>
+      </span>
+      <span class="target-row-arrow">${tile ? "定位 ›" : "位置未知"}</span>
+    </button>`;
   }
 
   function renderAutoPlanCard() {
     const plan = state.autoPlan;
-    const snap = state.snapshot;
-    if (!plan || !snap) {
+    if (!plan || !state.snapshot) {
       syncBottomSheetVisibility();
       return;
     }
 
-    const isProfit = plan.mode === "safe_max_profit";
-    const isBounty = plan.mode === "bounty_raid";
-    const meta = getPlanModeMeta(plan.mode);
-
-    el.planCard.classList.toggle("mode-profit", isProfit);
-    el.planCard.classList.toggle("mode-bounty", isBounty);
+    const meta = getPlanModeMeta(state.autoPlanMode);
+    el.planCard.classList.toggle("mode-profit", state.autoPlanMode === "safe_max_profit");
+    el.planCard.classList.toggle("mode-bounty", state.autoPlanMode === "bounty_raid");
     el.planCard.classList.toggle("minimized", state.planMinimized);
-    syncPlanModeButtons();
-
     el.planStrategyIcon.textContent = meta.icon;
-    el.planStrategyName.textContent = plan.mode_name || meta.name;
+    el.planStrategyName.textContent = meta.name;
 
-    const totalLootItems = getLootExpectationItems(plan.expected_loot);
-    const unscoutedTraps = plan.unscouted_traps || 0;
-    const scoutedTraps = Math.max(0, (plan.traps || 0) - unscoutedTraps);
-
-    // Concise 1-line summary when minimized into a slim floating bar
-    const minParts = [`${plan.total_steps}步`, `${plan.battles}战`];
-    if (unscoutedTraps > 0) {
-      minParts.push(`${unscoutedTraps}未侦查陷阱`);
-    }
-    for (const item of totalLootItems) {
-      minParts.push(`${item.label}${item.text}`);
-    }
-    if (plan.backtrack_steps > 0) {
-      minParts.push(`折返${plan.backtrack_steps}步`);
-    }
-    el.planMinSummary.textContent = minParts.join(" · ");
-    el.planMinSummary.classList.toggle("hidden", !state.planMinimized);
-    el.planMinimize.textContent = state.planMinimized ? "展开 ▴" : "仅看图";
-
+    const { path, actions, backtrackSteps } = getPlanView(state.snapshot, plan);
+    const { battles, obstacles, scouted, unscouted } = planMetrics(path);
+    const steps = Math.max(0, path.length - 1);
+    const idle = !steps && !actions.length;
     const metrics = [];
-    if (plan.completed && plan.total_steps === 0) {
-      metrics.push(`<span class="route-pill ok">可回城</span>`);
-    } else if (!plan.feasible) {
-      metrics.push(`<span class="route-pill danger">无可行路线</span>`);
+    if (idle) {
+      metrics.push('<span class="route-pill">无需移动</span>');
     } else {
-      if (plan.completed) {
-        metrics.push(`<span class="route-pill ok">已完成</span>`);
+      metrics.push(`<span class="route-pill">${steps} 步</span>`);
+      if (backtrackSteps) {
+        metrics.push(`<span class="route-pill backtrack">折返 ${backtrackSteps} 步</span>`);
       }
-      metrics.push(`<span class="route-pill">${plan.total_steps} 步</span>`);
-      const hazardCls =
-        plan.extra_battles === 0 ? "mandatory" : isBounty ? "bounty" : "danger";
-      const battleCls = plan.battles === 0 ? "ok" : hazardCls;
-      metrics.push(`<span class="route-pill ${battleCls}">${plan.battles} 战</span>`);
-      if (unscoutedTraps > 0) {
-        metrics.push(`<span class="route-pill ${hazardCls}">${unscoutedTraps} 未侦查陷阱</span>`);
+      metrics.push(`<span class="route-pill ${battles ? "danger" : "ok"}">${battles} 战</span>`);
+      if (obstacles) {
+        const cls = obstacles > supplyStock("shovel") ? "danger" : "ok";
+        metrics.push(`<span class="route-pill ${cls}">${obstacles} 障碍</span>`);
       }
-      if (scoutedTraps > 0) {
-        metrics.push(`<span class="route-pill ok">${scoutedTraps} 已侦查陷阱</span>`);
-      }
-      for (const item of totalLootItems) {
-        metrics.push(
-          `<span class="route-pill loot-${item.cls}">${item.label} ${item.text}</span>`
-        );
-      }
-      if (plan.backtrack_steps > 0) {
-        metrics.push(`<span class="route-pill backtrack">折返 ${plan.backtrack_steps} 步</span>`);
-      }
-      if (plan.obstacles > 0) {
-        const shovels = supplyStock("shovel");
-        const cls = plan.obstacles > shovels ? "danger" : "ok";
-        metrics.push(`<span class="route-pill ${cls}">${plan.obstacles} 障碍</span>`);
-      }
-      appendHungerPills(metrics, plan);
+      if (unscouted) metrics.push(`<span class="route-pill danger">${unscouted} 未侦查陷阱</span>`);
+      if (scouted) metrics.push(`<span class="route-pill ok">${scouted} 已侦查陷阱</span>`);
     }
     el.planMetrics.innerHTML = metrics.join("");
+    el.planMinSummary.textContent = idle ? "无需移动" : `${steps}步 · ${battles}战`;
+    el.planMinSummary.classList.toggle("hidden", !state.planMinimized);
+    el.planMinimize.textContent = state.planMinimized ? "展开 ▴" : "仅看图";
+    renderPlanSupplies(actions, obstacles);
 
-    const hasSupplies =
-      Array.isArray(plan.supplies_needed) && plan.supplies_needed.length > 0;
-    if (hasSupplies) {
-      el.planSupplies.innerHTML = plan.supplies_needed
-        .map((s) => {
-          const ok = s.in_stock >= s.needed;
-          const deficit = s.needed - s.in_stock;
-          const text = ok
-            ? `${escapeHtml(s.name_zh)} ×${s.needed}`
-            : `${escapeHtml(s.name_zh)} ×${s.needed} 缺${deficit}`;
-          return `<span class="supply-match-pill plan-supply-pill ${ok ? "have" : "missing"}" title="需求 ${s.needed} · 背包 ${s.in_stock}"><img class="plan-supply-ico" src="/assets/supply/${encodeURIComponent(s.id)}" alt="" /><span>${text}</span></span>`;
-        })
-        .join("");
-    } else {
-      el.planSupplies.innerHTML = "";
-    }
-    el.planSupplies.classList.toggle("hidden", !hasSupplies || state.planMinimized);
-
-    const bodyParts = [];
-    if (plan.warnings && plan.warnings.length > 0) {
-      for (const w of plan.warnings) {
-        bodyParts.push(`<div class="plan-warning-box">${escapeHtml(w)}</div>`);
-      }
-    }
-
-    if (plan.waypoints && plan.waypoints.length > 0) {
-      const rows = plan.waypoints
-        .map((wp) => {
-          const area = snap.map.areas[wp.area_id];
-          const locText = area
-            ? area.kind === "corridor"
-              ? area.endpoints && area.endpoints.length === 2
-                ? `${shortRoomId(area.endpoints[0])}↔${shortRoomId(area.endpoints[1])} · ${wp.tile_index + 1}格`
-                : `${areaDisplayName(area)} · ${wp.tile_index + 1}格`
-              : area.is_secret
-                ? "隐藏房"
-                : `房间 ${shortRoomId(area.id)}`
-            : wp.area_id;
-          const isQuestStop =
-            wp.kind === "quest" ||
-            wp.kind === "boss" ||
-            wp.kind === "explore_room" ||
-            wp.kind === "cleanse_battle";
-          const roleTags = [];
-          if (isQuestStop) {
-            roleTags.push(`<span class="plan-role-tag quest">任务</span>`);
-          } else if (wp.has_battle) {
-            roleTags.push(`<span class="plan-role-tag bounty">战斗</span>`);
-          }
-          for (const item of getLootExpectationItems(wp.expected_loot)) {
-            roleTags.push(
-              `<span class="plan-role-tag loot-${item.cls}">${item.label} ${item.text}</span>`
-            );
-          }
-          const roleBadge = roleTags.join("");
-          const retRoom =
-            wp.return_room_id && snap.map.areas[wp.return_room_id]
-              ? `房${shortRoomId(wp.return_room_id)}`
-              : "";
-          const backTag = wp.will_backtrack_after
-            ? `<span class="plan-backtrack-tag">折返${escapeHtml(retRoom)}</span>`
-            : "";
-          return `
-            <button class="plan-waypoint-row" type="button" data-wp-area="${escapeHtml(wp.area_id)}" data-wp-tile="${wp.tile_index}">
-              <span class="plan-wp-num ${isQuestStop ? "is-quest" : ""}">${wp.order}</span>
-              <div class="plan-wp-main">
-                <div class="plan-wp-title-line">
-                  ${roleBadge}
-                  <span class="plan-wp-title">${escapeHtml(wp.title)}</span>
-                  <span class="plan-wp-loc">${escapeHtml(locText)}</span>
-                </div>
-                <div class="plan-wp-sub">
-                  <span>${escapeHtml(wp.detail)}</span>
-                  ${backTag}
-                </div>
-              </div>
-              <span class="target-row-arrow">定位 ›</span>
-            </button>
-          `;
-        })
-        .join("");
-      bodyParts.push(`<div class="plan-waypoint-list">${rows}</div>`);
-    } else if (!plan.feasible && !plan.completed) {
-      bodyParts.push(`<div class="empty-hint">${escapeHtml(plan.summary)}</div>`);
-    }
-
-    el.planBody.innerHTML = bodyParts.join("");
-    const hasBody = bodyParts.length > 0;
-    el.planToggleSteps.classList.toggle("hidden", !hasBody || state.planMinimized);
-    el.planBody.classList.toggle("hidden", !state.planExpanded || state.planMinimized || !hasBody);
-    el.planToggleSteps.textContent = state.planExpanded
-      ? "收起 ▴"
-      : `步骤 ${plan.waypoints.length} ▾`;
-    el.planToggleSteps.setAttribute("aria-expanded", String(state.planExpanded));
-
-    el.planBody.querySelectorAll(".plan-waypoint-row").forEach((btn) => {
+    const expanded = state.planExpanded && !state.planMinimized && actions.length > 0;
+    el.planToggleSteps.classList.toggle("hidden", !actions.length || state.planMinimized);
+    el.planToggleSteps.textContent = expanded ? "收起 ▴" : `行动 ${actions.length} ▾`;
+    el.planToggleSteps.setAttribute("aria-expanded", String(expanded));
+    el.planBody.classList.toggle("hidden", !expanded);
+    el.planBody.innerHTML = expanded ? actions.map(planActionRow).join("") : "";
+    el.planBody.querySelectorAll(".plan-action-row").forEach((btn, index) => {
       btn.addEventListener("click", () => {
-        const areaId = btn.dataset.wpArea;
-        const tileIdx = Number(btn.dataset.wpTile || 0);
-        const area = snap.map.areas[areaId];
-        // Auto-collapse the tall step list on mobile so the focused waypoint is clearly visible!
-        if (window.innerWidth < 920 && state.planExpanded) {
+        const { tile } = actions[index].target;
+        if (window.innerWidth < 920) {
           state.planExpanded = false;
           renderAutoPlanCard();
         }
-        syncBottomSheetVisibility();
-        if (area && area.tiles[tileIdx]) {
-          requestAnimationFrame(() => {
-            const p = tileWorldCenter(area.tiles[tileIdx]);
-            focusWorldPoint(p.x, p.y, Math.max(state.cam.targetScale, 1.25));
-          });
-        }
+        requestAnimationFrame(() => {
+          if (state.autoPlan !== plan) return;
+          const p = tileWorldCenter(tile);
+          focusWorldPoint(p.x, p.y, Math.max(state.cam.targetScale, 1.25));
+        });
       });
     });
-
     syncBottomSheetVisibility();
   }
 
@@ -2842,8 +2670,6 @@
         : "";
     }
 
-    renderInspectRoute();
-
     const parts = [];
 
     // Screen-direction-aware corridor tile strip + clickable endpoint room pills
@@ -2902,7 +2728,7 @@
     }
 
     if (tile && tile.curio) {
-      parts.push(renderCurioCardHtml(tile.curio, area.id, state.selectedTileIndex));
+      parts.push(renderCurioCardHtml(tile.curio, area.id, tile.index));
     } else if (tile && tile.content === "obstacle") {
       const shovels = supplyStock("shovel");
       const shovelName = supplyLabel("shovel", "铁铲");
@@ -2994,49 +2820,6 @@
         strip.scrollLeft = Math.max(0, targetLeft);
       });
     }
-  }
-
-  function appendHungerPills(pills, route) {
-    const checks = route.hunger_checks ?? 0;
-    if (checks > 0) {
-      const tone = checks * 4 > supplyStock("food") ? "danger" : "";
-      pills.push(`<span class="route-pill ${tone}">饥饿 ${checks} 次</span>`);
-    }
-  }
-
-  function renderInspectRoute() {
-    const route = state.activeRoute;
-    const hasSteps =
-      route &&
-      (Array.isArray(route.tiles)
-        ? route.tiles.length > 1
-        : route.from_area !== route.to_area);
-    if (!hasSteps) {
-      el.inspectRoute.classList.add("hidden");
-      return;
-    }
-    const shovels = supplyStock("shovel");
-    const shovelClass = route.obstacles > shovels ? "danger" : "ok";
-    const pills = [
-      `<span class="route-label">路线</span>`,
-      `<span class="route-pill">${route.rooms_crossed} 房 · ${route.corridor_tiles} 格</span>`,
-    ];
-    if (route.battles > 0) {
-      pills.push(`<span class="route-pill danger">⚔ ${route.battles} 战</span>`);
-    }
-    if (route.obstacles > 0) {
-      pills.push(`<span class="route-pill ${shovelClass}">⛏ ${route.obstacles} 障 (剩${shovels}铲)</span>`);
-    }
-    if (route.traps > 0) {
-      pills.push(`<span class="route-pill">☠ ${route.traps} 陷阱</span>`);
-    }
-    appendHungerPills(pills, route);
-    if (route.battles === 0 && route.obstacles === 0 && route.traps === 0 &&
-        (route.hunger_checks ?? 0) === 0) {
-      pills.push(`<span class="route-pill ok">✓ 沿途安全</span>`);
-    }
-    el.inspectRoute.innerHTML = pills.join("");
-    el.inspectRoute.classList.remove("hidden");
   }
 
   function encounterFormation(enc) {
@@ -3133,41 +2916,28 @@
     `;
   }
 
-  function findPlannedCurioAction(areaId, tileIndex) {
-    // A new snapshot can arrive while the replacement plan is still loading.
-    if (state.autoPlanVersion !== state.envelope?.version) return null;
-    const waypoint = state.autoPlan?.waypoints.find(
-      (wp) => wp.area_id === areaId && wp.tile_index === tileIndex && wp.planned_curio_action
+  function getPlannedCurioAction(areaId, tileIndex) {
+    return state.autoPlan?.actions.find(
+      (a) => a.kind === "curio" && a.tile.area_id === areaId && a.tile.tile_index === tileIndex
     );
-    return waypoint?.planned_curio_action;
-  }
-
-  function isBareTrigger(opt) {
-    return !opt.supply_id && !opt.supply_name;
   }
 
   function curioTriggerLabel(opt) {
-    return opt.supply_name || opt.supply_id || "徒手";
-  }
-
-  function matchesPlannedAction(opt, action, isQuest, hasExplicitBare) {
-    if (action?.type === "supply") return opt.supply_id === action.supply_id;
-    if (action?.type === "bare") {
-      return isBareTrigger(opt) || (isQuest && !hasExplicitBare && !opt.supply_id);
-    }
-    return false;
+    return opt.supply_name || opt.supply_id || opt.supply || "徒手";
   }
 
   function renderCurioCardHtml(curio, areaId, tileIndex) {
     const options = curio.interactions;
-    const action = findPlannedCurioAction(areaId, tileIndex);
-    const hasExplicitBare = options.some(isBareTrigger);
-    const plannedIndex = options.findIndex((opt) =>
-      matchesPlannedAction(opt, action, curio.is_quest, hasExplicitBare)
-    );
+    const action = getPlannedCurioAction(areaId, tileIndex);
+    const plannedIndex = options.findIndex((opt) => {
+      if (!action) return false;
+      const supply = opt.supply ?? opt.supply_id;
+      return action.supply == null ? supply == null && !opt.supply_name : supply === action.supply;
+    });
     const rows = options.map((opt, index) => {
-      const icon = opt.supply_id
-        ? `<img class="curio-opt-ico" src="/assets/supply/${encodeURIComponent(opt.supply_id)}" alt="" />`
+      const supply = opt.supply ?? opt.supply_id;
+      const icon = supply
+        ? `<img class="curio-opt-ico" src="/assets/supply/${encodeURIComponent(supply)}" alt="" />`
         : "";
       const outcomes = opt.outcomes
         .map(({ text, tone }) => `<div class="curio-outcome ${escapeHtml(tone)}">${escapeHtml(text)}</div>`)
@@ -3178,7 +2948,7 @@
           <td class="curio-opt-outcomes">${outcomes}</td>
         </tr>`;
     });
-    const accent = getPlanModeMeta(state.autoPlan?.mode).badgeFill;
+    const accent = getPlanModeMeta(state.autoPlanMode).badgeFill;
     const note = curio.note || (options.length ? "" : "暂无交互记录");
 
     return `
