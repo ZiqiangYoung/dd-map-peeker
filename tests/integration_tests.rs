@@ -150,7 +150,7 @@ fn asset_resolver_provides_safe_fallbacks_and_blocks_traversal() {
 }
 
 #[test]
-fn plan_modes_dispatch_to_distinct_four_input_stubs() {
+fn plan_modes_dispatch_to_distinct_four_input_planners() {
     let snap = build_demo_expedition();
     let map = MapTopology::from_map(&snap.map);
     let quest = QuestGoal::from_snapshot(&snap);
@@ -171,7 +171,15 @@ fn plan_modes_dispatch_to_distinct_four_input_stubs() {
                 "{mode:?} and {other:?} share a planner"
             );
         }
-        assert!(plan(&map, &quest, &position, &party).is_none(), "{mode:?}");
+        let result = plan(&map, &quest, &position, &party);
+        match mode {
+            PlanMode::FastestQuest | PlanMode::SafeMaxProfit => assert!(result.is_none()),
+            PlanMode::BountyRaid => {
+                let route = result.expect("demo bounty raid");
+                assert_eq!(route.path.first().unwrap().area_id, "rm_b");
+                assert_eq!(route.path.first(), position.current.as_ref());
+            }
+        }
     }
 }
 
@@ -515,13 +523,13 @@ async fn web_router_serves_frontend_state_plan_and_assets() {
         })
     );
 
-    // 3. Only the plan endpoint still validates queries before returning 404.
+    // 3. Plan queries validate the mode and dispatch to the selected planner.
     for (uri, expected) in [
         ("/api/route", StatusCode::NOT_FOUND),
         ("/api/route?to=sec0", StatusCode::NOT_FOUND),
         ("/api/plan?mode=fastest_quest", StatusCode::NOT_FOUND),
         ("/api/plan?mode=safe_max_profit", StatusCode::NOT_FOUND),
-        ("/api/plan?mode=bounty_raid", StatusCode::NOT_FOUND),
+        ("/api/plan?mode=bounty_raid", StatusCode::OK),
         ("/api/plan", StatusCode::BAD_REQUEST),
         ("/api/plan?mode=unknown", StatusCode::BAD_REQUEST),
     ] {

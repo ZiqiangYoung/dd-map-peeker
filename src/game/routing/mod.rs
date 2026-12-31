@@ -1,3 +1,4 @@
+mod bounty_raid;
 pub mod curio_loot;
 
 use std::collections::{BTreeMap, HashMap};
@@ -5,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use super::model::{AreaKind, DungeonMap, ExpeditionSnapshot, Knowledge, TileContent};
+use bounty_raid::plan_bounty_raid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(usize)]
@@ -238,15 +240,6 @@ fn plan_fastest_quest(
 }
 
 fn plan_safe_max_profit(
-    _topology: &MapTopology,
-    _quest: &QuestGoal,
-    _position: &PartyPosition,
-    _party: &PartyState,
-) -> Option<RoutePlan> {
-    None
-}
-
-fn plan_bounty_raid(
     _topology: &MapTopology,
     _quest: &QuestGoal,
     _position: &PartyPosition,
