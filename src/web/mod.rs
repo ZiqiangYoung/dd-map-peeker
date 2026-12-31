@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 
 use crate::error::Result;
 use crate::game::assets::ResolvedAsset;
-use crate::game::planner::PlanMode;
+use crate::game::routing::PlanMode;
 use crate::web::network::{detect_lan_ipv4s, render_terminal_qr};
 use crate::web::state::{SwitchSourceRequest, WebAppState};
 

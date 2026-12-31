@@ -12,8 +12,9 @@ use crate::game::loader::load_expedition_with_loc_and_mash;
 use crate::game::localization::GameLocalization;
 use crate::game::mash::MashCatalog;
 use crate::game::model::{ExpeditionSnapshot, ProfileCandidate};
-use crate::game::pathfinder::{RoutePlan, compute_route_for_snapshot};
-use crate::game::planner::{AutoRoutePlan, PlanMode, compute_auto_plan_with_loc};
+use crate::game::routing::{
+    AutoRoutePlan, PlanMode, RoutePlan, compute_auto_plan_with_loc, compute_route_for_snapshot,
+};
 use crate::watcher::{SaveWatcher, WatchEvent};
 
 /// High-level live view state sent to Web clients.

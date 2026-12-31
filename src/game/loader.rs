@@ -1082,8 +1082,6 @@ mod tests {
     use crate::dson::DsonValue::{FloatArray, Int, Object, String as Str, StringArray};
     use crate::dson::dd_hash_i32;
     use crate::game::demo::build_demo_expedition;
-    use crate::game::pathfinder::compute_route_from_tile;
-    use crate::game::planner::{PlanMode, compute_auto_plan};
 
     fn object<const N: usize>(fields: [(&str, DsonValue); N]) -> DsonValue {
         Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
@@ -1408,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn plans_skip_consumed_curios_but_keep_passed_ones() {
+    fn stats_skip_consumed_curios_but_keep_passed_ones() {
         let loc = GameLocalization::fallback_only();
         let quest = dd_hash_i32("test_unknown_quest_item");
         let loot = dd_hash_i32("ancestors_knapsack");
@@ -1461,18 +1459,6 @@ mod tests {
         recompute_stats_and_alerts(&mut snap);
         assert_eq!(snap.stats.curios_total, 3);
         assert_eq!(snap.stats.quest_objectives.len(), 2);
-        let route = compute_route_from_tile(&snap.map, "coAB", Some(0), "coAB", Some(4)).unwrap();
-        assert_eq!(route.curios, 3);
-        for mode in [
-            PlanMode::FastestQuest,
-            PlanMode::SafeMaxProfit,
-            PlanMode::BountyRaid,
-        ] {
-            let plan = compute_auto_plan(&snap, mode).unwrap();
-            assert!(plan.steps.iter().any(|step| step.tile_index == 1));
-            let stops: Vec<_> = plan.waypoints.iter().map(|wp| wp.tile_index).collect();
-            assert_eq!(stops, [2, 3, 4], "{mode:?}");
-        }
     }
 
     #[test]

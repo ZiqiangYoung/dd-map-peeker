@@ -44,7 +44,7 @@ pub struct CurioDef {
     pub fallback_name_zh: &'static str,
     pub interactions: &'static [CurioInteractionDef],
     pub note: Option<&'static str>,
-    /// Standard supply reserved by the planner for a required quest interaction.
+    /// Standard supply for a required quest interaction.
     pub quest_supply: Option<&'static str>,
     pub risk: CurioRisk,
 }
