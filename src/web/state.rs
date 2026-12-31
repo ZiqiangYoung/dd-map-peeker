@@ -12,7 +12,9 @@ use crate::game::loader::load_expedition_with_loc_and_mash;
 use crate::game::localization::GameLocalization;
 use crate::game::mash::MashCatalog;
 use crate::game::model::{ExpeditionSnapshot, ProfileCandidate};
-use crate::game::routing::{MapTopology, PartyPosition, PartyState, PlanMode, QuestGoal, RoutePlan};
+use crate::game::routing::{
+    MapTopology, PartyPosition, PartyState, PlanMode, QuestGoal, RoutePlan,
+};
 use crate::watcher::{SaveWatcher, WatchEvent};
 
 /// High-level live view state sent to Web clients.
@@ -246,7 +248,10 @@ impl WebAppState {
         let party = PartyState::from_snapshot(snapshot);
         drop(guard);
 
-        (mode.planner())(&topology, &quest, &position, &party)
+        tokio::task::spawn_blocking(move || (mode.planner())(&topology, &quest, &position, &party))
+            .await
+            .ok()
+            .flatten()
     }
 
     pub async fn switch_source(self: &Arc<Self>, req: SwitchSourceRequest) -> ServerEnvelope {

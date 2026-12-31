@@ -1060,3 +1060,136 @@ named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B c
     // Legacy Warrens typo alias still resolves to official Chinese name
     assert_eq!(loc.monster_name("carrion_eater_large_A"), "大型食腐虫");
 }
+
+#[tokio::test]
+async fn demo_bounty_raid_is_optimal_and_matches_the_http_response() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use dd_map_peeker::game::catalog::{OutcomeTone, curio_tactic_by_id};
+    use dd_map_peeker::game::routing::{TileAction, curio_loot::CurioLoot};
+
+    let snap = build_demo_expedition();
+    let map = MapTopology::from_map(&snap.map);
+    let quest = QuestGoal::from_snapshot(&snap);
+    let position = PartyPosition::from_snapshot(&snap);
+    let party = PartyState::from_snapshot(&snap);
+    let loot = CurioLoot::new(&map, &quest, &party);
+    assert_eq!(map.nodes.len(), 89);
+
+    let state = WebAppState::new(
+        None,
+        true,
+        Duration::from_secs(1),
+        AssetResolver::discover(None),
+    );
+    let request = Request::builder()
+        .uri("/api/plan?mode=bounty_raid")
+        .body(Body::empty())
+        .unwrap();
+    let response = build_router(state).oneshot(request);
+    tokio::pin!(response);
+    // The CPU-bound solve must yield to the single-threaded runtime.
+    std::future::poll_fn(|cx| {
+        assert!(response.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    let direct = tokio::task::spawn_blocking(move || {
+        let plan = PlanMode::BountyRaid.planner()(&map, &quest, &position, &party).unwrap();
+        (plan, map, party)
+    });
+    let (result, response) = tokio::join!(direct, response);
+    let (plan, map, party) = result.unwrap();
+    let response = response.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 128 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), serde_json::to_vec(&plan).unwrap());
+
+    let index = |tile: &TileRef| map.nodes.iter().position(|n| &n.tile == tile).unwrap();
+    let path: Vec<_> = plan.path.iter().map(index).collect();
+    assert_eq!(path.len() - 1, 67);
+    assert_eq!(
+        plan.path[0],
+        TileRef {
+            area_id: "rm_b".into(),
+            tile_index: 0
+        }
+    );
+    for pair in path.windows(2) {
+        assert!(map.adj[pair[0]].contains(&pair[1]), "invalid edge {pair:?}");
+    }
+
+    let mut battles = 0;
+    let mut traps = 0;
+    let mut obstacles = 0;
+    let mut first_visit = BTreeMap::new();
+    for (step, &i) in path.iter().enumerate() {
+        if first_visit.contains_key(&i) {
+            continue;
+        }
+        first_visit.insert(i, step);
+        if step != 0 {
+            let n = &map.nodes[i];
+            battles += usize::from(n.content.has_battle());
+            traps += usize::from(n.content == TileContent::Trap && !n.knowledge.is_revealed());
+            obstacles += usize::from(n.content == TileContent::Obstacle);
+        }
+    }
+    assert_eq!((battles, traps, obstacles), (5, 0, 1));
+
+    let mut objectives = BTreeSet::new();
+    let mut curios = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    let mut remaining = party.supplies;
+    let mut last_step = 0;
+    for action in &plan.actions {
+        let tile = match action {
+            TileAction::Objective { tile } => {
+                assert!(objectives.insert((tile.area_id.as_str(), tile.tile_index)));
+                tile
+            }
+            TileAction::Curio { tile, supply } => {
+                let i = index(tile);
+                assert!(curios.insert(i), "duplicate curio {tile:?}");
+                let node = &map.nodes[i];
+                assert!(
+                    loot.options(node)
+                        .iter()
+                        .any(|o| o.supply == supply.as_deref())
+                );
+                let def = curio_tactic_by_id(node.curio_id.as_deref().unwrap()).unwrap();
+                let row = def
+                    .interactions
+                    .iter()
+                    .find(|r| r.trigger_label.is_none() && r.supply_id == supply.as_deref())
+                    .unwrap();
+                for outcome in row.outcomes {
+                    assert_ne!(outcome.tone, OutcomeTone::Negative);
+                    assert!(!outcome.text.contains("特质"));
+                }
+                if let Some(id) = supply {
+                    let stock = remaining.get_mut(id).expect("carried supply");
+                    assert!(*stock > 0, "exhausted {id}");
+                    *stock -= 1;
+                    if id == "skeleton_key" {
+                        keys.insert((tile.area_id.as_str(), tile.tile_index));
+                    }
+                }
+                tile
+            }
+        };
+        let step = first_visit[&index(tile)];
+        assert!(step >= last_step, "actions out of first-visit order");
+        last_step = step;
+    }
+    assert_eq!(
+        objectives,
+        BTreeSet::from([("rm_d", 0), ("rm_g", 0), ("cr_e", 4)])
+    );
+    assert_eq!(curios.len(), 8);
+    assert_eq!(keys, BTreeSet::from([("rm_e", 0), ("cr_j", 3)]));
+    let hand_digs = obstacles.saturating_sub(remaining["shovel"] as usize);
+    assert_eq!(hand_digs, 0);
+}
