@@ -11,6 +11,9 @@ use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_wit
 use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::game::mash::MashCatalog;
 use dd_map_peeker::game::model::{AreaKind, CurioInfo, TileContent};
+use dd_map_peeker::game::routing::{
+    MapTopology, PartyPosition, PartyState, PlanFn, PlanMode, QuestGoal, TileRef,
+};
 use dd_map_peeker::web::build_router;
 use dd_map_peeker::web::state::WebAppState;
 
@@ -147,8 +150,161 @@ fn asset_resolver_provides_safe_fallbacks_and_blocks_traversal() {
 }
 
 #[test]
+fn plan_modes_dispatch_to_distinct_four_input_stubs() {
+    let snap = build_demo_expedition();
+    let map = MapTopology::from_map(&snap.map);
+    let quest = QuestGoal::from_snapshot(&snap);
+    let position = PartyPosition::from_snapshot(&snap);
+    let party = PartyState::from_snapshot(&snap);
+    let modes = [
+        PlanMode::FastestQuest,
+        PlanMode::SafeMaxProfit,
+        PlanMode::BountyRaid,
+    ];
+    for (i, mode) in modes.into_iter().enumerate() {
+        assert_eq!(mode as usize, i);
+        let plan: PlanFn = mode.planner();
+        // Release builds can merge identical stub bodies at the same address.
+        for other in &modes[..i] {
+            debug_assert!(
+                !std::ptr::fn_addr_eq(plan, other.planner()),
+                "{mode:?} and {other:?} share a planner"
+            );
+        }
+        assert!(plan(&map, &quest, &position, &party).is_none(), "{mode:?}");
+    }
+}
+
+#[test]
+fn map_topology_connects_corridors_endpoints_and_secret_doors() {
+    let mut snap = build_demo_expedition();
+    // Exercise endpoint links independently of the duplicate doorway links.
+    let corridor = snap.map.areas.get_mut("cr_i").unwrap();
+    corridor.tiles.first_mut().unwrap().door_to = None;
+    corridor.tiles.last_mut().unwrap().door_to = None;
+    let map = MapTopology::from_map(&snap.map);
+    assert_eq!(map.adj.len(), map.nodes.len());
+    for (i, neighbors) in map.adj.iter().enumerate() {
+        assert!(neighbors.windows(2).all(|pair| pair[0] < pair[1]));
+        for &j in neighbors {
+            assert_ne!(i, j);
+            assert!(map.adj[j].contains(&i), "missing reverse edge {j} -> {i}");
+        }
+    }
+
+    let node = |area: &str, index| {
+        map.nodes
+            .iter()
+            .position(|n| n.tile.area_id == area && n.tile.tile_index == index)
+            .unwrap_or_else(|| panic!("missing {area}[{index}]"))
+    };
+    let hall = |i| node("cr_i", i);
+    assert!(map.adj[hall(0)].contains(&node("rm_c", 0)));
+    for i in 0..5 {
+        assert!(map.adj[hall(i)].contains(&hall(i + 1)));
+    }
+    assert!(map.adj[hall(5)].contains(&node("rm_i", 0)));
+    assert_eq!(map.adj[node("sec0", 0)], [hall(3)]);
+}
+
+#[test]
+fn map_nodes_preserve_room_flags_curios_and_encounters() {
+    let snap = build_demo_expedition();
+    let map = MapTopology::from_map(&snap.map);
+    for area in snap.map.areas.values() {
+        for tile in &area.tiles {
+            let node = map
+                .nodes
+                .iter()
+                .find(|n| n.tile.area_id == area.id && n.tile.tile_index == tile.index)
+                .unwrap();
+            assert_eq!(node.is_room, area.kind == AreaKind::Room);
+            assert_eq!(node.is_secret, area.is_secret);
+            assert_eq!(node.is_entrance, area.is_entrance);
+            let curio = tile.curio.as_ref();
+            assert_eq!(node.curio_id.as_ref(), curio.and_then(|c| c.id.as_ref()));
+            assert_eq!(node.curio_is_quest, curio.is_some_and(|c| c.is_quest));
+            let monsters = tile
+                .encounter
+                .as_ref()
+                .map_or(&[][..], |e| e.monster_ids.as_slice());
+            assert_eq!(node.encounter_monster_ids, monsters);
+        }
+    }
+}
+
+#[test]
+fn quest_goal_preserves_expedition_parameters() {
+    let snap = build_demo_expedition();
+    let quest = QuestGoal::from_snapshot(&snap);
+    assert_eq!(quest.dungeon_id, snap.dungeon_id);
+    assert_eq!(quest.difficulty, snap.difficulty);
+    assert_eq!(quest.length, snap.length);
+    assert_eq!(quest.quest_type, snap.quest_type);
+    assert_eq!(quest.goal_ids, snap.goal_ids);
+}
+
+#[test]
+fn party_position_resolves_sparse_indices_and_falls_back_to_the_entrance() {
+    let mut snap = build_demo_expedition();
+    let tile = |area: &str, tile_index| {
+        Some(TileRef {
+            area_id: area.into(),
+            tile_index,
+        })
+    };
+    let start = PartyPosition::from_snapshot(&snap);
+    assert_eq!(start.current, tile("rm_b", 0));
+    assert_eq!(start.entrance_id, snap.entrance_id);
+    assert_eq!(start.retreat_room, snap.retreat_room);
+
+    snap.in_area = "cr_b".into();
+    snap.in_tile_index = None;
+    snap.last_room_id = Some("rm_c".into());
+    let corridor = snap.map.areas.get_mut("cr_b").unwrap();
+    corridor.reversed = true;
+    for (i, t) in corridor.tiles.iter_mut().enumerate() {
+        t.index = 100 + 3 * i;
+    }
+    let entry = PartyPosition::from_snapshot(&snap);
+    assert_eq!(entry.current, tile("cr_b", 115));
+    assert_eq!(entry.last_room_id, snap.last_room_id);
+    snap.in_tile_index = Some(106);
+    assert_eq!(
+        PartyPosition::from_snapshot(&snap).current,
+        tile("cr_b", 106)
+    );
+
+    let entrance = tile(&snap.entrance_id, 0);
+    snap.map.areas.get_mut("cr_b").unwrap().tiles.clear();
+    assert_eq!(PartyPosition::from_snapshot(&snap).current, entrance);
+    snap.in_area = "missing".into();
+    assert_eq!(PartyPosition::from_snapshot(&snap).current, entrance);
+}
+
+#[test]
+fn party_state_preserves_inventory_battle_status_and_hero_vitals() {
+    let mut snap = build_demo_expedition();
+    snap.in_battle = true;
+    let party = PartyState::from_snapshot(&snap);
+    assert_eq!(party.supplies.len(), snap.supplies.len());
+    for (id, stack) in &snap.supplies {
+        assert_eq!(party.supplies[id], stack.amount);
+    }
+    assert_eq!(party.loot_slots, snap.extra_loot.len());
+    assert!(party.in_battle);
+    assert_eq!(party.heroes.len(), snap.party.len());
+    for (vitals, hero) in party.heroes.iter().zip(&snap.party) {
+        assert_eq!(vitals.class_id, hero.class_id);
+        assert_eq!(vitals.hp, hero.hp);
+        assert_eq!(vitals.max_hp, hero.max_hp);
+        assert_eq!(vitals.stress, hero.stress);
+    }
+}
+
+#[test]
 fn route_plan_serializes_path_and_tagged_actions() {
-    use dd_map_peeker::game::routing::{RoutePlan, TileAction, TileRef};
+    use dd_map_peeker::game::routing::{RoutePlan, TileAction};
     use serde_json::json;
 
     let tile = TileRef {
