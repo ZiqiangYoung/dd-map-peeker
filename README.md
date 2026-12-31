@@ -83,7 +83,7 @@ src/
 │   ├── model.rs       # 强类型远征快照与精确浮点地图拓扑结构
 │   ├── loader.rs      # 存档加载、奇物推断与背包预警分析
 │   ├── hunger.rs      # 饥饿检定冷却状态与地图标记
-│   ├── routing.rs     # 寻路接口占位，暂不生成路线
+│   ├── routing.rs     # 自动寻路接口占位，方案仅含路径（path）和行动（actions）
 │   └── demo.rs        # 内置演示远征生成器
 └── web/               # Axum Web 服务层
     ├── mod.rs         # HTTP 路由、原版素材接口、WebSocket 实时推送与静态资源嵌入

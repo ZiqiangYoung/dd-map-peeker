@@ -146,8 +146,42 @@ fn asset_resolver_provides_safe_fallbacks_and_blocks_traversal() {
     assert!(resolver.hero_portrait("../secret", 0).is_none());
 }
 
+#[test]
+fn route_plan_serializes_path_and_tagged_actions() {
+    use dd_map_peeker::game::routing::{RoutePlan, TileAction, TileRef};
+    use serde_json::json;
+
+    let tile = TileRef {
+        area_id: "cr_b".into(),
+        tile_index: 3,
+    };
+    let expected_tile = json!({"area_id": "cr_b", "tile_index": 3});
+    for supply in [None, Some("holy_water")] {
+        let plan = RoutePlan {
+            path: vec![tile.clone()],
+            actions: vec![
+                TileAction::Objective { tile: tile.clone() },
+                TileAction::Curio {
+                    tile: tile.clone(),
+                    supply: supply.map(str::to_owned),
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(plan).unwrap(),
+            json!({
+                "path": [expected_tile],
+                "actions": [
+                    {"kind": "objective", "tile": expected_tile},
+                    {"kind": "curio", "tile": expected_tile, "supply": supply}
+                ]
+            })
+        );
+    }
+}
+
 #[tokio::test]
-async fn web_router_serves_frontend_api_route_and_assets() {
+async fn web_router_serves_frontend_state_plan_and_assets() {
     let assets = AssetResolver::discover(None);
     let state = WebAppState::new(None, true, Duration::from_secs(1), assets);
     let app = build_router(state);
@@ -170,6 +204,7 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(html.contains("id=\"followPartyStatus\""));
     assert!(html.contains("id=\"btnKeepAwake\""));
     assert!(html.contains("id=\"planSupplies\""));
+    assert!(!html.contains(r#"id="inspectRoute""#));
     for mode in ["fastest_quest", "safe_max_profit", "bounty_raid"] {
         assert!(html.contains(&format!(r#"data-plan-option="{mode}""#)));
     }
@@ -193,6 +228,15 @@ async fn web_router_serves_frontend_api_route_and_assets() {
     assert!(js.contains("dd_map_peeker_follow_party_v1"));
     assert!(js.contains("getVisibleViewportRect"));
     assert!(js.contains("isBossTile"));
+    assert!(!js.contains("/api/route"));
+    for marker in [
+        "/api/plan?mode=",
+        "plan.path",
+        "plan.actions",
+        "plan-highlighted",
+    ] {
+        assert!(js.contains(marker), "missing plan marker: {marker}");
+    }
     for marker in [
         "enc.formation",
         "rank_start",
@@ -225,6 +269,8 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         .await
         .unwrap();
     let css = std::str::from_utf8(&body).unwrap();
+    assert!(css.contains(".plan-highlighted"));
+    assert!(!css.contains(".inspect-route"));
     assert!(css.split('}').any(|rule| {
         rule.contains(".formation-grid {")
             && rule.contains("grid-template-columns: repeat(4, minmax(0, 1fr))")
@@ -313,13 +359,14 @@ async fn web_router_serves_frontend_api_route_and_assets() {
         })
     );
 
-    // 3. Valid requests reach the stubs. Invalid queries still fail extraction.
+    // 3. Only the plan endpoint still validates queries before returning 404.
     for (uri, expected) in [
+        ("/api/route", StatusCode::NOT_FOUND),
         ("/api/route?to=sec0", StatusCode::NOT_FOUND),
         ("/api/plan?mode=fastest_quest", StatusCode::NOT_FOUND),
         ("/api/plan?mode=safe_max_profit", StatusCode::NOT_FOUND),
         ("/api/plan?mode=bounty_raid", StatusCode::NOT_FOUND),
-        ("/api/route", StatusCode::BAD_REQUEST),
+        ("/api/plan", StatusCode::BAD_REQUEST),
         ("/api/plan?mode=unknown", StatusCode::BAD_REQUEST),
     ] {
         let resp = app
