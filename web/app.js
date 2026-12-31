@@ -112,7 +112,7 @@
     selectedTileIndex: 0,
     activeRoute: null,
 
-    // Optimal auto-planning route
+    // Auto-plan state
     autoPlanMode: null, // "fastest_quest" | "safe_max_profit" | "bounty_raid" | null
     autoPlan: null,
     autoPlanVersion: null,
@@ -1184,7 +1184,7 @@
       }
     }
 
-    // 3. Tactical route overlay (Auto-Planned optimal route takes priority over point-to-point)
+    // 3. Route overlay
     if (state.autoPlan && state.autoPlan.steps && state.autoPlan.steps.length > 1) {
       drawAutoPlanOverlay(state.autoPlan, nowMs, cam.scale);
     } else if (
@@ -1899,14 +1899,14 @@
   }
 
   // =========================================================================
-  // Auto-Route Strategy Metadata & Controller (速通撤离 / 潜行搜刮 / 赏金攻坚)
+  // Route menu and controls
   // =========================================================================
 
   const PLAN_MODE_META = {
     fastest_quest: {
       icon: "⚡",
       name: "速通撤离",
-      tagline: "以最小战损完成任务，优先避开战斗、未侦查陷阱与额外损耗，沿途只搜刮无副作用的祖产与金币宝石",
+      tagline: "策略待重新设计",
       forwardStroke: "rgba(248, 206, 86, 0.96)",
       backtrackStroke: "rgba(255, 162, 74, 0.95)",
       turnFill: "rgba(56, 30, 10, 0.96)",
@@ -1917,7 +1917,7 @@
     safe_max_profit: {
       icon: "🛡",
       name: "潜行搜刮",
-      tagline: "不增加战斗与未侦查陷阱，只搜刮无副作用的祖产与金币宝石，优先祖产",
+      tagline: "策略待重新设计",
       forwardStroke: "rgba(86, 224, 170, 0.96)",
       backtrackStroke: "rgba(116, 208, 255, 0.95)",
       turnFill: "rgba(18, 46, 58, 0.96)",
@@ -1928,7 +1928,7 @@
     bounty_raid: {
       icon: "⚔",
       name: "赏金攻坚",
-      tagline: "只搜刮无副作用的祖产与金币宝石（祖产优先），每多遇 1 场战斗或未侦查陷阱至少多拿 1 处房间或 2 处走廊战利品",
+      tagline: "策略待重新设计",
       forwardStroke: "rgba(255, 120, 74, 0.97)",
       backtrackStroke: "rgba(244, 170, 255, 0.95)",
       turnFill: "rgba(54, 20, 38, 0.96)",
@@ -1943,11 +1943,8 @@
   }
 
   function drawerPlanCaptionText(mode) {
-    if (!mode || !PLAN_MODE_META[mode]) {
-      return "未启用 · 点击任一代号由系统按当前位置自动规划最优路线（支持中途折返）";
-    }
     const meta = PLAN_MODE_META[mode];
-    return `已启用「${meta.name}」：${meta.tagline}（再次点击可关闭）`;
+    return meta ? `已选择「${meta.name}」 · ${meta.tagline}` : "尚未选择策略";
   }
 
   function togglePlanMenu() {
@@ -3021,7 +3018,7 @@
     const shovels = supplyStock("shovel");
     const shovelClass = route.obstacles > shovels ? "danger" : "ok";
     const pills = [
-      `<span class="route-label">最短路线</span>`,
+      `<span class="route-label">路线</span>`,
       `<span class="route-pill">${route.rooms_crossed} 房 · ${route.corridor_tiles} 格</span>`,
     ];
     if (route.battles > 0) {
@@ -3265,10 +3262,10 @@
         <div>
           <div class="section-heading">
             <span>✦ 自动寻路策略</span>
-            <span class="section-count">按实时位置自动规划</span>
+            <span class="section-count">暂不可用</span>
           </div>
           <div class="drawer-plan-card">
-            <div class="drawer-plan-seg" role="group" aria-label="自动选择寻路逻辑">
+            <div class="drawer-plan-seg" role="group" aria-label="寻路策略">
               <button class="drawer-seg-btn fastest ${state.autoPlanMode === "fastest_quest" ? "active" : ""}" type="button" data-plan-mode="fastest_quest">
                 <span>⚡</span><span>速通撤离</span>
               </button>

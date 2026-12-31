@@ -102,7 +102,7 @@
 
         <!-- Compact Auto-Route Strategy Launcher (Minimal Map Footprint) -->
         <div id="planWidget" class="plan-widget hidden">
-          <button id="planLauncherBtn" class="plan-launcher-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="基于队伍实时位置与背包补给自动规划最优路线">
+          <button id="planLauncherBtn" class="plan-launcher-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="查看自动寻路策略">
             <span class="plan-launcher-tag">自动寻路</span>
             <span id="planLauncherLabel" class="plan-launcher-label">选择策略</span>
             <span class="plan-launcher-caret" aria-hidden="true">▴</span>
@@ -115,19 +115,18 @@
           <div class="plan-menu-head">
             <div class="plan-menu-heading">
               <div class="plan-menu-title">自动寻路策略</div>
-              <div class="plan-menu-hint">随队伍当前位置与背包补给自动选择最优路径</div>
+              <div class="plan-menu-hint">暂时无法生成路线</div>
             </div>
             <button id="planMenuClose" class="icon-close-btn sm" type="button" aria-label="关闭策略菜单">✕</button>
           </div>
-          <div class="plan-menu-list" role="radiogroup" aria-label="自动寻路逻辑">
+          <div class="plan-menu-list" role="radiogroup" aria-label="寻路策略">
             <button class="plan-option fastest" type="button" data-plan-option="fastest_quest">
               <span class="plan-opt-ico">⚡</span>
               <span class="plan-opt-body">
                 <span class="plan-opt-title-row">
                   <span class="plan-opt-name">速通撤离</span>
-                  <span class="plan-opt-badge">最小战损</span>
                 </span>
-                <span class="plan-opt-desc">以最小战损完成任务，优先避开战斗、未侦查陷阱与额外损耗，沿途只搜刮无副作用的祖产与金币宝石</span>
+                <span class="plan-opt-desc">待重新设计</span>
               </span>
               <span class="plan-opt-check" aria-hidden="true">✓</span>
             </button>
@@ -136,9 +135,8 @@
               <span class="plan-opt-body">
                 <span class="plan-opt-title-row">
                   <span class="plan-opt-name">潜行搜刮</span>
-                  <span class="plan-opt-badge">零额外战</span>
                 </span>
-                <span class="plan-opt-desc">不增加战斗与未侦查陷阱，只搜刮无副作用的祖产与金币宝石，优先祖产</span>
+                <span class="plan-opt-desc">待重新设计</span>
               </span>
               <span class="plan-opt-check" aria-hidden="true">✓</span>
             </button>
@@ -147,9 +145,8 @@
               <span class="plan-opt-body">
                 <span class="plan-opt-title-row">
                   <span class="plan-opt-name">赏金攻坚</span>
-                  <span class="plan-opt-badge">破敌夺宝</span>
                 </span>
-                <span class="plan-opt-desc">只搜刮无副作用的祖产与金币宝石（祖产优先），每多遇 1 场战斗或未侦查陷阱至少多拿 1 处房间或 2 处走廊战利品</span>
+                <span class="plan-opt-desc">待重新设计</span>
               </span>
               <span class="plan-opt-check" aria-hidden="true">✓</span>
             </button>
@@ -199,7 +196,7 @@
           <div id="inspectBody" class="inspect-body"></div>
         </aside>
 
-        <!-- Auto-Planned Optimal Route Card (Supports Minimize-to-Pill & Strategy Popover) -->
+        <!-- Route Card (Supports Minimize-to-Pill & Strategy Popover) -->
         <aside id="planCard" class="plan-card hidden" aria-label="自动寻路规划详情">
           <div id="planDragHandle" class="sheet-grip" aria-hidden="true"><span></span></div>
           <div id="planHeader" class="plan-card-header">
@@ -344,7 +341,7 @@
           饥饿点不会消失，每次触发需 4 份食物。图标变淡时直接前往不会触发，图标越淡，剩余冷却越长。<br />
           点击右侧锁定准星按钮可开启视角追随，队伍移动时视角自动跟进居中。<br />
           点击右侧太阳按钮可开启远征常亮，回城或切到后台时自动暂停。<br />
-          轻点任意房间或走廊格可透视敌方阵容与补给匹配，双击空白区域可快速放大/复原。左下角「自动寻路」可按当前位置实时规划「速通撤离 / 潜行搜刮 / 赏金攻坚」三种战术路线，并支持「仅看图」极简悬浮。
+          轻点任意房间或走廊格可透视敌方阵容与补给匹配，双击空白区域可快速放大/复原。
         </p>
       </div>
     </div>
