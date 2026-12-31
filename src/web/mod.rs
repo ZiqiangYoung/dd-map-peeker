@@ -41,7 +41,6 @@ pub fn build_router(state: Arc<WebAppState>) -> Router {
         )
         .route("/static/app.js", get(|| async { javascript(APP_JS) }))
         .route("/api/state", get(api_state_handler))
-        .route("/api/route", get(api_route_handler))
         .route("/api/plan", get(api_plan_handler))
         .route("/api/source", post(api_switch_source_handler))
         .route("/ws", get(ws_handler))
@@ -204,26 +203,6 @@ async fn api_state_handler(State(state): State<Arc<WebAppState>>) -> impl IntoRe
 }
 
 #[derive(Debug, Deserialize)]
-struct RouteQuery {
-    to: String,
-    tile: Option<usize>,
-}
-
-async fn api_route_handler(
-    State(state): State<Arc<WebAppState>>,
-    Query(query): Query<RouteQuery>,
-) -> Response {
-    match state.compute_route_to(&query.to, query.tile).await {
-        Some(plan) => (
-            [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
-            Json(plan),
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-#[derive(Debug, Deserialize)]
 struct PlanQuery {
     mode: PlanMode,
 }
@@ -232,7 +211,7 @@ async fn api_plan_handler(
     State(state): State<Arc<WebAppState>>,
     Query(query): Query<PlanQuery>,
 ) -> Response {
-    match state.compute_auto_plan(query.mode).await {
+    match state.compute_plan(query.mode).await {
         Some(plan) => (
             [
                 (header::CACHE_CONTROL, "no-store"),

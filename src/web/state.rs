@@ -12,9 +12,7 @@ use crate::game::loader::load_expedition_with_loc_and_mash;
 use crate::game::localization::GameLocalization;
 use crate::game::mash::MashCatalog;
 use crate::game::model::{ExpeditionSnapshot, ProfileCandidate};
-use crate::game::routing::{
-    AutoRoutePlan, PlanMode, RoutePlan, compute_auto_plan_with_loc, compute_route_for_snapshot,
-};
+use crate::game::routing::{PlanMode, RoutePlan};
 use crate::watcher::{SaveWatcher, WatchEvent};
 
 /// High-level live view state sent to Web clients.
@@ -237,26 +235,10 @@ impl WebAppState {
         Arc::new(serde_json::to_string(&env).unwrap_or_else(|_| "{}".into()))
     }
 
-    pub async fn compute_route_to(
-        &self,
-        target_area: &str,
-        target_tile: Option<usize>,
-    ) -> Option<RoutePlan> {
+    pub async fn compute_plan(&self, mode: PlanMode) -> Option<RoutePlan> {
         let guard = self.inner.read().await;
         match &guard.state {
-            ViewState::Active { snapshot } => {
-                compute_route_for_snapshot(snapshot, target_area, target_tile)
-            }
-            _ => None,
-        }
-    }
-
-    pub async fn compute_auto_plan(&self, mode: PlanMode) -> Option<AutoRoutePlan> {
-        let guard = self.inner.read().await;
-        match &guard.state {
-            ViewState::Active { snapshot } => {
-                compute_auto_plan_with_loc(snapshot, mode, &self.localization)
-            }
+            ViewState::Active { snapshot } => crate::game::routing::compute_plan(snapshot, mode),
             _ => None,
         }
     }
