@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -118,6 +118,78 @@ impl DungeonMap {
 
     pub fn corridors(&self) -> impl Iterator<Item = &Area> {
         self.areas.values().filter(|a| a.kind == AreaKind::Corridor)
+    }
+
+    pub fn tile_graph(&self) -> TileGraph<'_> {
+        let mut tiles = Vec::new();
+        let mut offsets = HashMap::new();
+        for area in self.areas.values().filter(|area| !area.tiles.is_empty()) {
+            offsets.insert(area.id.as_str(), tiles.len());
+            tiles.extend(area.tiles.iter().map(|tile| (area, tile)));
+        }
+
+        let mut adj = vec![Vec::new(); tiles.len()];
+        let mut connect = |a: usize, b: usize| {
+            if a != b {
+                adj[a].push(b);
+                adj[b].push(a);
+            }
+        };
+        for area in self.areas.values() {
+            let Some(&first) = offsets.get(area.id.as_str()) else {
+                continue;
+            };
+            if area.kind == AreaKind::Corridor {
+                let last = first + area.tiles.len() - 1;
+                for node in first..last {
+                    connect(node, node + 1);
+                }
+                if let Some((a, b)) = &area.endpoints {
+                    for (node, room) in [(first, a), (last, b)] {
+                        if let Some(&other) = offsets.get(room.as_str()) {
+                            connect(node, other);
+                        }
+                    }
+                }
+            }
+            for (pos, tile) in area.tiles.iter().enumerate() {
+                if let Some(&other) = tile.door_to.as_deref().and_then(|id| offsets.get(id)) {
+                    connect(first + pos, other);
+                }
+            }
+        }
+        for neighbors in &mut adj {
+            neighbors.sort_unstable();
+            neighbors.dedup();
+        }
+        TileGraph {
+            tiles,
+            adj,
+            offsets,
+        }
+    }
+}
+
+/// Flattened undirected tile graph of a [`DungeonMap`] in canonical `(area, tile)` order.
+#[derive(Debug, Clone)]
+pub struct TileGraph<'a> {
+    pub tiles: Vec<(&'a Area, &'a Tile)>,
+    pub adj: Vec<Vec<usize>>,
+    offsets: HashMap<&'a str, usize>,
+}
+
+impl TileGraph<'_> {
+    /// Resolve the party's current tile node, falling back to the entrance tile.
+    pub fn party_node(&self, snap: &ExpeditionSnapshot) -> Option<usize> {
+        let resolve = |id: &str, index| {
+            let &first = self.offsets.get(id)?;
+            let area = snap.map.area(id)?;
+            let pos = area.resolve_tile_pos(index);
+            area.tiles.get(pos)?;
+            Some(first + pos)
+        };
+        resolve(&snap.in_area, snap.in_tile_index)
+            .or_else(|| resolve(&snap.entrance_id, Some(0)))
     }
 }
 
@@ -599,4 +671,82 @@ pub struct TacticalAlert {
     pub target_area: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_tile_key: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AreaKind;
+    use crate::game::demo::build_demo_expedition;
+
+    #[test]
+    fn tile_graph_connects_corridors_endpoints_and_secret_doors() {
+        let mut snap = build_demo_expedition();
+        // Exercise endpoint links independently of duplicate doorway links.
+        let corridor = snap.map.areas.get_mut("cr_i").unwrap();
+        corridor.tiles.first_mut().unwrap().door_to = None;
+        corridor.tiles.last_mut().unwrap().door_to = None;
+
+        let graph = snap.map.tile_graph();
+        assert_eq!(graph.adj.len(), graph.tiles.len());
+        for (i, neighbors) in graph.adj.iter().enumerate() {
+            assert!(neighbors.windows(2).all(|pair| pair[0] < pair[1]));
+            for &j in neighbors {
+                assert_ne!(i, j);
+                assert!(graph.adj[j].contains(&i), "missing reverse edge {j} -> {i}");
+            }
+        }
+
+        let node = |area: &str, index| {
+            graph
+                .tiles
+                .iter()
+                .position(|(a, t)| a.id == area && t.index == index)
+                .unwrap_or_else(|| panic!("missing {area}[{index}]"))
+        };
+        let hall = |i| node("cr_i", i);
+        assert!(graph.adj[hall(0)].contains(&node("rm_c", 0)));
+        for i in 0..5 {
+            assert!(graph.adj[hall(i)].contains(&hall(i + 1)));
+        }
+        assert!(graph.adj[hall(5)].contains(&node("rm_i", 0)));
+        assert_eq!(graph.adj[node("sec0", 0)], [hall(3)]);
+        assert!(
+            graph
+                .tiles
+                .iter()
+                .any(|(a, _)| a.kind == AreaKind::Room && a.is_secret)
+        );
+    }
+
+    #[test]
+    fn party_node_resolves_sparse_indices_and_falls_back_to_entrance() {
+        let mut snap = build_demo_expedition();
+        let locate = |snap: &crate::game::model::ExpeditionSnapshot| {
+            let graph = snap.map.tile_graph();
+            graph.party_node(snap).map(|i| {
+                let (area, tile) = graph.tiles[i];
+                (area.id.clone(), tile.index)
+            })
+        };
+        assert_eq!(locate(&snap), Some(("rm_b".into(), 0)));
+
+        snap.in_area = "cr_b".into();
+        snap.in_tile_index = None;
+        let corridor = snap.map.areas.get_mut("cr_b").unwrap();
+        corridor.reversed = true;
+        for (i, t) in corridor.tiles.iter_mut().enumerate() {
+            t.index = 100 + 3 * i;
+        }
+        assert_eq!(locate(&snap), Some(("cr_b".into(), 115)));
+
+        snap.in_tile_index = Some(106);
+        assert_eq!(locate(&snap), Some(("cr_b".into(), 106)));
+
+        let entrance = Some((snap.entrance_id.clone(), 0));
+        snap.map.areas.get_mut("cr_b").unwrap().tiles.clear();
+        assert_eq!(locate(&snap), entrance);
+
+        snap.in_area = "missing".into();
+        assert_eq!(locate(&snap), entrance);
+    }
 }

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use super::model::{AreaKind, ExpeditionSnapshot, HungerRiskStatus, TileContent, TileHungerRisk};
 
@@ -21,66 +21,29 @@ fn initial_room(snap: &ExpeditionSnapshot) -> Option<&str> {
 
 /// Minimum room entries in map area and tile order.
 fn room_distances(snap: &ExpeditionSnapshot) -> Vec<usize> {
-    let mut offsets = HashMap::new();
-    let mut rooms = Vec::new();
-    for area in snap.map.areas.values().filter(|a| !a.tiles.is_empty()) {
-        offsets.insert(area.id.as_str(), rooms.len());
-        let room = (area.kind == AreaKind::Room).then_some(area.id.as_str());
-        rooms.extend(std::iter::repeat_n(room, area.tiles.len()));
-    }
-    if rooms.is_empty() {
+    let graph = snap.map.tile_graph();
+    if graph.tiles.is_empty() {
         return Vec::new();
     }
-    let start = snap
-        .map
-        .area(&snap.in_area)
-        .and_then(|area| {
-            let first = offsets.get(snap.in_area.as_str())?;
-            Some(first + area.resolve_tile_pos(snap.in_tile_index))
-        })
-        .or_else(|| offsets.get(snap.entrance_id.as_str()).copied())
-        .unwrap_or(0);
-
-    let mut neighbors = vec![Vec::new(); rooms.len()];
-    let mut connect = |a: usize, b: usize| {
-        neighbors[a].push(b);
-        neighbors[b].push(a);
+    let start = graph.party_node(snap).unwrap_or(0);
+    let room_of = |node: usize| {
+        let (area, _) = graph.tiles[node];
+        (area.kind == AreaKind::Room).then_some(area.id.as_str())
     };
-    for area in snap.map.areas.values() {
-        let Some(&first) = offsets.get(area.id.as_str()) else {
-            continue;
-        };
-        if area.kind == AreaKind::Corridor {
-            let last = first + area.tiles.len() - 1;
-            for tile in first..last {
-                connect(tile, tile + 1);
-            }
-            if let Some((a, b)) = &area.endpoints {
-                for (tile, id) in [(first, a), (last, b)] {
-                    if let Some(&room) = offsets.get(id.as_str()) {
-                        connect(tile, room);
-                    }
-                }
-            }
-        }
-        for (pos, tile) in area.tiles.iter().enumerate() {
-            if let Some(&other) = tile.door_to.as_deref().and_then(|id| offsets.get(id)) {
-                connect(first + pos, other);
-            }
-        }
-    }
 
     let origin = initial_room(snap);
-    let mut distances = vec![usize::MAX; rooms.len()];
+    let mut distances = vec![usize::MAX; graph.tiles.len()];
     distances[start] = 0;
     let mut queue = VecDeque::from([start]);
     while let Some(tile) = queue.pop_front() {
         let count = distances[tile];
-        for &next in &neighbors[tile] {
+        let current_room = room_of(tile);
+        for &next in &graph.adj[tile] {
+            let next_room = room_of(next);
             // Returning to the origin is free until another room has been entered.
-            let charge = rooms[next].is_some()
-                && rooms[next] != rooms[tile]
-                && (count > 0 || rooms[next] != origin);
+            let charge = next_room.is_some()
+                && next_room != current_room
+                && (count > 0 || next_room != origin);
             let candidate = count + usize::from(charge);
             if candidate < distances[next] {
                 distances[next] = candidate;
