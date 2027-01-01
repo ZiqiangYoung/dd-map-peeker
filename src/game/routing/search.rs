@@ -1,6 +1,7 @@
 //! Shared quest model, minimum hazard baselines and exhaustive search primitives
 //! for an undirected map. Planners supply their own feasibility gates and scores.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use super::curio_loot::{CurioLoot, LootOption, LootValue};
@@ -295,32 +296,34 @@ pub(super) fn combinations(
     }
 }
 
-struct Permutations<'a> {
+struct Permutations<'a, K, F> {
     distances: &'a [usize],
     width: usize,
     best_steps: usize,
-    best_order: Vec<usize>,
+    best: Option<K>,
+    key: F,
 }
 
-impl Permutations<'_> {
+impl<K: Ord, F: FnMut(&[usize]) -> K> Permutations<'_, K, F> {
     fn record(&mut self, order: &[usize], steps: usize) {
-        if steps < self.best_steps || (steps == self.best_steps && order < &self.best_order) {
-            self.best_steps = steps;
-            self.best_order.copy_from_slice(order);
+        if steps <= self.best_steps {
+            let candidate = (self.key)(order);
+            if steps < self.best_steps || self.best.as_ref().is_none_or(|best| candidate < *best) {
+                self.best_steps = steps;
+                self.best = Some(candidate);
+            }
         }
     }
 
-    // Expand all six tails explicitly. The inner loop only needs to copy a
-    // permutation when it becomes the new minimum or breaks a distance tie.
+    // All six tails are scored. Materialize the order only when recording
+    // a new minimum or comparing equal-length walks.
     #[inline(always)]
-    fn finish_three(&mut self, order: &[usize], depth: usize, tail: [usize; 3], steps: usize) {
-        if steps < self.best_steps
-            || (steps == self.best_steps
-                && (&order[..depth], &tail[..]) < self.best_order.split_at(depth))
-        {
-            self.best_steps = steps;
-            self.best_order[..depth].copy_from_slice(&order[..depth]);
-            self.best_order[depth..].copy_from_slice(&tail);
+    fn finish_three(&mut self, order: &mut [usize], depth: usize, tail: [usize; 3], steps: usize) {
+        if steps <= self.best_steps {
+            let original = [order[depth], order[depth + 1], order[depth + 2]];
+            order[depth..].copy_from_slice(&tail);
+            self.record(order, steps);
+            order[depth..].copy_from_slice(&original);
         }
     }
 
@@ -371,15 +374,26 @@ impl Permutations<'_> {
 
 /// Enumerate every permutation of stop indices 1..width, starting at index 0.
 pub(super) fn best_order(distances: &[usize], width: usize) -> Vec<usize> {
+    best_order_by_key(distances, width, <[usize]>::to_vec)
+}
+
+/// Use the same full permutation traversal for different tie-breaks. Stop
+/// indices and the tile paths between those stops need not sort the same way.
+fn best_order_by_key<K: Ord>(
+    distances: &[usize],
+    width: usize,
+    key: impl FnMut(&[usize]) -> K,
+) -> K {
     let mut order: Vec<_> = (1..width).collect();
     let mut search = Permutations {
         distances,
         width,
         best_steps: usize::MAX,
-        best_order: order.clone(),
+        best: None,
+        key,
     };
     search.visit(&mut order, 0, 0, 0);
-    search.best_order
+    search.best.expect("even an empty stop list has one order")
 }
 
 pub(super) struct Trip {
@@ -459,4 +473,181 @@ pub(super) fn build_route_plan(
         }
     }
     RoutePlan { path, actions }
+}
+
+// Both minimum-threat planners compare these priorities before walking.
+// SafeMaxProfit leaves rooms unset throughout, FastestQuest counts them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Score {
+    hand_digs: usize,
+    rooms: Option<usize>,
+    loot: Reverse<LootValue>,
+}
+
+struct Candidate {
+    allowed: Vec<bool>,
+    obstacles: usize,
+    shovels: usize,
+    taken: Vec<Interaction>,
+}
+
+/// Accumulate all best assignments across every minimum hazard set, then
+/// compare their shortest walks. Threat count is constant in the first stage.
+pub(super) struct BaselinePlans {
+    inventory: Inventory,
+    taken: Vec<Interaction>,
+    best: Option<Score>,
+    candidates: Vec<Candidate>,
+}
+
+impl BaselinePlans {
+    pub(super) fn new(inventory: Inventory) -> Self {
+        Self {
+            taken: Vec::with_capacity(inventory.curios.len()),
+            inventory,
+            best: None,
+            candidates: Vec::new(),
+        }
+    }
+
+    pub(super) fn enumerate(
+        &mut self,
+        allowed: &[bool],
+        tree: &Tree,
+        obstacles: usize,
+        rooms: Option<usize>,
+    ) {
+        let inventory = &mut self.inventory;
+        let curios: Vec<_> = inventory
+            .curios
+            .iter()
+            .filter(|c| tree.reaches(c.node))
+            .collect();
+        enumerate_curios(
+            &curios,
+            &mut inventory.amounts,
+            &mut self.taken,
+            LootValue::default(),
+            &mut |stock, taken, value| {
+                let shovels = stock[inventory.shovel];
+                let score = Score {
+                    hand_digs: obstacles.saturating_sub(shovels),
+                    rooms,
+                    loot: Reverse(value),
+                };
+                if self.best.is_none_or(|best| score < best) {
+                    self.best = Some(score);
+                    self.candidates.clear();
+                }
+                if self.best == Some(score) {
+                    self.candidates.push(Candidate {
+                        allowed: allowed.to_vec(),
+                        obstacles,
+                        shovels,
+                        taken: taken.to_vec(),
+                    });
+                }
+            },
+        );
+    }
+
+    pub(super) fn finish(self, problem: &Problem) -> Option<RoutePlan> {
+        let score = self.best?;
+        let mut jobs = BTreeMap::new();
+        for config in &self.candidates {
+            let tree = problem.bfs(problem.start, &config.allowed);
+            let rooms: Vec<_> = problem
+                .rooms
+                .iter()
+                .copied()
+                .filter(|&i| tree.reaches(i))
+                .collect();
+            combinations(
+                &rooms,
+                problem.required_new,
+                &mut problem.mandatory.clone(),
+                &mut |objectives| {
+                    let trip = Trip::new(problem, &config.allowed, objectives, &config.taken, []);
+                    let key = (objectives.to_vec(), &config.taken, trip.distances());
+                    // A walk using fewer obstacles is represented under that exact
+                    // subset too. Keep equal minima for the tile-path tie-break.
+                    let (minimum, trips) =
+                        jobs.entry(key).or_insert((config.obstacles, Vec::new()));
+                    if config.obstacles < *minimum {
+                        *minimum = config.obstacles;
+                        trips.clear();
+                    }
+                    if config.obstacles == *minimum {
+                        trips.push((config, trip));
+                    }
+                },
+            );
+        }
+
+        let (walk, objectives, taken) = jobs
+            .into_iter()
+            .map(|((objectives, taken, distances), (_, trips))| {
+                // A walk improving on the winning dig or room count would
+                // already have won under its exact subsets in stage one.
+                // Steps are therefore the first remaining priority.
+                let (_, first) = &trips[0];
+                let walk = best_order_by_key(&distances, first.stops.len(), |order| {
+                    trips
+                        .iter()
+                        .map(|(config, trip)| {
+                            Walk::evaluate(problem, score, config, trip.path(order))
+                        })
+                        .min()
+                        .expect("each matrix has a minimum-obstacle configuration")
+                });
+                (walk, objectives, taken)
+            })
+            .min()?;
+        Some(build_route_plan(
+            problem.map,
+            &walk.path,
+            &objectives,
+            taken,
+        ))
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Walk {
+    score: Score,
+    hazards: usize,
+    steps: usize,
+    obstacles: usize,
+    supplies: usize,
+    path: Vec<usize>,
+}
+
+impl Walk {
+    fn evaluate(problem: &Problem, score: Score, config: &Candidate, path: Vec<usize>) -> Self {
+        let mut seen = vec![false; problem.map.nodes.len()];
+        let mut rooms = 0;
+        for &i in &path {
+            if !seen[i] {
+                seen[i] = true;
+                rooms += usize::from(problem.map.nodes[i].is_room);
+            }
+        }
+        let hazards = problem.hazards.iter().filter(|&&i| seen[i]).count();
+        let obstacles = problem.obstacles.iter().filter(|&&i| seen[i]).count();
+        let hand_digs = obstacles.saturating_sub(config.shovels);
+        let supplies =
+            obstacles - hand_digs + config.taken.iter().filter(|(_, id)| id.is_some()).count();
+        Self {
+            score: Score {
+                hand_digs,
+                rooms: score.rooms.map(|_| rooms),
+                loot: score.loot,
+            },
+            hazards,
+            steps: path.len() - 1,
+            obstacles,
+            supplies,
+            path,
+        }
+    }
 }

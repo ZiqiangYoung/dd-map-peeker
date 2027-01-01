@@ -164,22 +164,16 @@ fn plan_modes_dispatch_to_distinct_four_input_planners() {
     for (i, mode) in modes.into_iter().enumerate() {
         assert_eq!(mode as usize, i);
         let plan: PlanFn = mode.planner();
-        // Release builds can merge identical stub bodies at the same address.
         for other in &modes[..i] {
             debug_assert!(
                 !std::ptr::fn_addr_eq(plan, other.planner()),
                 "{mode:?} and {other:?} share a planner"
             );
         }
-        let result = plan(&map, &quest, &position, &party);
-        match mode {
-            PlanMode::FastestQuest | PlanMode::SafeMaxProfit => assert!(result.is_none()),
-            PlanMode::BountyRaid => {
-                let route = result.expect("demo bounty raid");
-                assert_eq!(route.path.first().unwrap().area_id, "rm_b");
-                assert_eq!(route.path.first(), position.current.as_ref());
-            }
-        }
+        let route = plan(&map, &quest, &position, &party)
+            .unwrap_or_else(|| panic!("missing demo plan for {mode:?}"));
+        let start = route.path.first().expect("nonempty route");
+        assert_eq!((start.area_id.as_str(), start.tile_index), ("rm_b", 0));
     }
 }
 
@@ -527,8 +521,8 @@ async fn web_router_serves_frontend_state_plan_and_assets() {
     for (uri, expected) in [
         ("/api/route", StatusCode::NOT_FOUND),
         ("/api/route?to=sec0", StatusCode::NOT_FOUND),
-        ("/api/plan?mode=fastest_quest", StatusCode::NOT_FOUND),
-        ("/api/plan?mode=safe_max_profit", StatusCode::NOT_FOUND),
+        ("/api/plan?mode=fastest_quest", StatusCode::OK),
+        ("/api/plan?mode=safe_max_profit", StatusCode::OK),
         ("/api/plan?mode=bounty_raid", StatusCode::OK),
         ("/api/plan", StatusCode::BAD_REQUEST),
         ("/api/plan?mode=unknown", StatusCode::BAD_REQUEST),

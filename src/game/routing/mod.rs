@@ -1,5 +1,7 @@
 mod bounty_raid;
 pub mod curio_loot;
+mod fastest_quest;
+mod safe_max_profit;
 mod search;
 
 use std::collections::{BTreeMap, HashMap};
@@ -8,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{AreaKind, DungeonMap, ExpeditionSnapshot, Knowledge, TileContent};
 use bounty_raid::plan_bounty_raid;
+use fastest_quest::plan_fastest_quest;
+use safe_max_profit::plan_safe_max_profit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(usize)]
@@ -229,22 +233,4 @@ impl PlanMode {
     pub fn planner(self) -> PlanFn {
         PLANNERS[self as usize]
     }
-}
-
-fn plan_fastest_quest(
-    _topology: &MapTopology,
-    _quest: &QuestGoal,
-    _position: &PartyPosition,
-    _party: &PartyState,
-) -> Option<RoutePlan> {
-    None
-}
-
-fn plan_safe_max_profit(
-    _topology: &MapTopology,
-    _quest: &QuestGoal,
-    _position: &PartyPosition,
-    _party: &PartyState,
-) -> Option<RoutePlan> {
-    None
 }
