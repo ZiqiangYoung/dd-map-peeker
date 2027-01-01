@@ -3,6 +3,8 @@ pub mod curio_loot;
 mod fastest_quest;
 mod safe_max_profit;
 mod search;
+#[cfg(test)]
+mod test_support;
 
 use std::collections::{BTreeMap, HashMap};
 

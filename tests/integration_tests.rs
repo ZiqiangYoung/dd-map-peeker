@@ -13,6 +13,7 @@ use dd_map_peeker::game::mash::MashCatalog;
 use dd_map_peeker::game::model::{AreaKind, CurioInfo, TileContent};
 use dd_map_peeker::game::routing::{
     MapTopology, PartyPosition, PartyState, PlanFn, PlanMode, QuestGoal, TileRef,
+    curio_loot::{CurioLoot, LootValue},
 };
 use dd_map_peeker::web::build_router;
 use dd_map_peeker::web::state::WebAppState;
@@ -1055,12 +1056,17 @@ named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B c
     assert_eq!(loc.monster_name("carrion_eater_large_A"), "大型食腐虫");
 }
 
-#[tokio::test]
-async fn demo_bounty_raid_is_optimal_and_matches_the_http_response() {
+struct DemoMetrics {
+    rooms: usize,
+    hazards: usize,
+    loot: LootValue,
+}
+
+async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
     use std::collections::{BTreeMap, BTreeSet};
 
     use dd_map_peeker::game::catalog::{OutcomeTone, curio_tactic_by_id};
-    use dd_map_peeker::game::routing::{TileAction, curio_loot::CurioLoot};
+    use dd_map_peeker::game::routing::TileAction;
 
     let snap = build_demo_expedition();
     let map = MapTopology::from_map(&snap.map);
@@ -1070,26 +1076,24 @@ async fn demo_bounty_raid_is_optimal_and_matches_the_http_response() {
     let loot = CurioLoot::new(&map, &quest, &party);
     assert_eq!(map.nodes.len(), 89);
 
-    let state = WebAppState::new(
-        None,
-        true,
-        Duration::from_secs(1),
-        AssetResolver::discover(None),
-    );
-    let request = Request::builder()
-        .uri("/api/plan?mode=bounty_raid")
-        .body(Body::empty())
-        .unwrap();
-    let response = build_router(state).oneshot(request);
+    let uri = match mode {
+        PlanMode::FastestQuest => "/api/plan?mode=fastest_quest",
+        PlanMode::SafeMaxProfit => "/api/plan?mode=safe_max_profit",
+        PlanMode::BountyRaid => "/api/plan?mode=bounty_raid",
+    };
+    let request = Request::get(uri).body(Body::empty()).unwrap();
+    let response = app.oneshot(request);
     tokio::pin!(response);
-    // The CPU-bound solve must yield to the single-threaded runtime.
-    std::future::poll_fn(|cx| {
-        assert!(response.as_mut().poll(cx).is_pending());
-        std::task::Poll::Ready(())
-    })
-    .await;
+    if mode == PlanMode::BountyRaid {
+        // The CPU-bound solve must yield to the single-threaded runtime.
+        std::future::poll_fn(|cx| {
+            assert!(response.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
     let direct = tokio::task::spawn_blocking(move || {
-        let plan = PlanMode::BountyRaid.planner()(&map, &quest, &position, &party).unwrap();
+        let plan = mode.planner()(&map, &quest, &position, &party).unwrap();
         (plan, map, party)
     });
     let (result, response) = tokio::join!(direct, response);
@@ -1099,11 +1103,14 @@ async fn demo_bounty_raid_is_optimal_and_matches_the_http_response() {
     let body = axum::body::to_bytes(response.into_body(), 128 * 1024)
         .await
         .unwrap();
-    assert_eq!(body.as_ref(), serde_json::to_vec(&plan).unwrap());
+    assert_eq!(
+        body.as_ref(),
+        serde_json::to_vec(&plan).unwrap(),
+        "{mode:?}"
+    );
 
     let index = |tile: &TileRef| map.nodes.iter().position(|n| &n.tile == tile).unwrap();
     let path: Vec<_> = plan.path.iter().map(index).collect();
-    assert_eq!(path.len() - 1, 67);
     assert_eq!(
         plan.path[0],
         TileRef {
@@ -1115,6 +1122,7 @@ async fn demo_bounty_raid_is_optimal_and_matches_the_http_response() {
         assert!(map.adj[pair[0]].contains(&pair[1]), "invalid edge {pair:?}");
     }
 
+    let mut rooms = 0;
     let mut battles = 0;
     let mut traps = 0;
     let mut obstacles = 0;
@@ -1124,19 +1132,21 @@ async fn demo_bounty_raid_is_optimal_and_matches_the_http_response() {
             continue;
         }
         first_visit.insert(i, step);
+        let n = &map.nodes[i];
+        rooms += usize::from(n.is_room);
         if step != 0 {
-            let n = &map.nodes[i];
             battles += usize::from(n.content.has_battle());
             traps += usize::from(n.content == TileContent::Trap && !n.knowledge.is_revealed());
             obstacles += usize::from(n.content == TileContent::Obstacle);
         }
     }
-    assert_eq!((battles, traps, obstacles), (5, 0, 1));
+    assert_eq!((traps, obstacles), (0, 1), "{mode:?}");
 
     let mut objectives = BTreeSet::new();
     let mut curios = BTreeSet::new();
     let mut keys = BTreeSet::new();
     let mut remaining = party.supplies;
+    let mut total = LootValue::default();
     let mut last_step = 0;
     for action in &plan.actions {
         let tile = match action {
@@ -1148,11 +1158,12 @@ async fn demo_bounty_raid_is_optimal_and_matches_the_http_response() {
                 let i = index(tile);
                 assert!(curios.insert(i), "duplicate curio {tile:?}");
                 let node = &map.nodes[i];
-                assert!(
-                    loot.options(node)
-                        .iter()
-                        .any(|o| o.supply == supply.as_deref())
-                );
+                let option = loot
+                    .options(node)
+                    .iter()
+                    .find(|o| o.supply == supply.as_deref())
+                    .unwrap_or_else(|| panic!("invalid interaction {action:?} for {mode:?}"));
+                total = total + option.value;
                 let def = curio_tactic_by_id(node.curio_id.as_deref().unwrap()).unwrap();
                 let row = def
                     .interactions
@@ -1182,8 +1193,45 @@ async fn demo_bounty_raid_is_optimal_and_matches_the_http_response() {
         objectives,
         BTreeSet::from([("rm_d", 0), ("rm_g", 0), ("cr_e", 4)])
     );
-    assert_eq!(curios.len(), 8);
-    assert_eq!(keys, BTreeSet::from([("rm_e", 0), ("cr_j", 3)]));
+    assert_eq!(plan.actions.len(), objectives.len() + curios.len());
     let hand_digs = obstacles.saturating_sub(remaining["shovel"] as usize);
-    assert_eq!(hand_digs, 0);
+    assert_eq!(hand_digs, 0, "{mode:?}");
+    let actual = (path.len() - 1, rooms, battles, curios.len());
+    match mode {
+        PlanMode::FastestQuest => {
+            assert_eq!(actual, (45, 5, 4, 5));
+            assert!(keys.is_empty());
+        }
+        PlanMode::SafeMaxProfit => {
+            assert_eq!(actual, (67, 7, 4, 7));
+            assert_eq!(keys, BTreeSet::from([("cr_j", 3), ("sec0", 0)]));
+        }
+        PlanMode::BountyRaid => {
+            assert_eq!(actual, (67, 8, 5, 8));
+            assert_eq!(keys, BTreeSet::from([("rm_e", 0), ("cr_j", 3)]));
+        }
+    }
+    DemoMetrics {
+        rooms,
+        hazards: battles + traps,
+        loot: total,
+    }
+}
+
+#[tokio::test]
+async fn demo_plans_match_http_and_trade_rooms_and_hazards_for_loot() {
+    let state = WebAppState::new(
+        None,
+        true,
+        Duration::from_secs(1),
+        AssetResolver::discover(None),
+    );
+    let app = build_router(state);
+    let fastest = check_demo_plan(app.clone(), PlanMode::FastestQuest).await;
+    let safe = check_demo_plan(app.clone(), PlanMode::SafeMaxProfit).await;
+    let bounty = check_demo_plan(app, PlanMode::BountyRaid).await;
+    assert!(fastest.rooms < safe.rooms && safe.rooms < bounty.rooms);
+    assert_eq!(fastest.hazards, safe.hazards);
+    assert!(safe.hazards < bounty.hazards);
+    assert!(fastest.loot < safe.loot && safe.loot < bounty.loot);
 }
