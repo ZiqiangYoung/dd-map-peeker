@@ -1,5 +1,6 @@
 mod bounty_raid;
 pub mod curio_loot;
+mod search;
 
 use std::collections::{BTreeMap, HashMap};
 
