@@ -4,20 +4,20 @@
 use std::collections::HashMap;
 use std::ops::{Add, Mul};
 
-use super::{MapNode, MapTopology, PartyState, QuestGoal, TileContent};
 use crate::game::catalog::canonical_curio_id;
+use crate::game::model::TileContent;
 
 /// The factor of three keeps the strongbox's 2/3 success probability exact.
-pub const SCALE: i64 = 3_000_000;
+pub(super) const SCALE: i64 = 3_000_000;
 
 /// Field order defines the objective. Even one fixed-point unit of heirlooms
 /// takes precedence over any amount of wealth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct LootValue {
+pub(super) struct LootValue {
     /// Expected individual heirlooms, in units of 1/SCALE.
-    pub heirloom: i64,
+    pub(super) heirloom: i64,
     /// Expected gold/gem piles or their equivalent, in units of 1/SCALE.
-    pub wealth: i64,
+    pub(super) wealth: i64,
 }
 
 impl Add for LootValue {
@@ -55,12 +55,12 @@ impl LootValue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LootOption {
-    pub supply: Option<&'static str>,
-    pub value: LootValue,
+pub(super) struct LootOption {
+    pub(super) supply: Option<&'static str>,
+    pub(super) value: LootValue,
 }
 
-pub struct CurioLoot {
+pub(super) struct LootTable {
     by_id: HashMap<&'static str, Vec<LootOption>>,
 }
 
@@ -68,13 +68,13 @@ pub struct CurioLoot {
 // bundles in the Warrens, larger crest bundles in the Cove, and intermediate
 // bust/deed bundles elsewhere. Unknown regions use the middle row.
 // Columns are apprentice, veteran and champion (including higher levels).
-fn heirloom_roll(quest: &QuestGoal) -> LootValue {
-    let quarters = match quest.dungeon_id.as_str() {
+fn heirloom_roll(dungeon_id: &str, difficulty: i32) -> LootValue {
+    let quarters = match dungeon_id {
         "warrens" => [5, 6, 7],
         "cove" => [8, 9, 10],
         _ => [6, 7, 8],
     };
-    let tier = match quest.difficulty {
+    let tier = match difficulty {
         ..=2 => 0,
         3..=4 => 1,
         _ => 2,
@@ -85,20 +85,22 @@ fn heirloom_roll(quest: &QuestGoal) -> LootValue {
     }
 }
 
-impl CurioLoot {
-    pub fn new(map: &MapTopology, quest: &QuestGoal, party: &PartyState) -> Self {
-        let crimson_court = quest.dungeon_id == "courtyard"
-            || party.supplies.get("the_blood").is_some_and(|&n| n > 0)
-            || map.nodes.iter().any(|node| {
-                node.curio_id
-                    .as_deref()
-                    .is_some_and(|id| canonical_curio_id(id).starts_with("cc_"))
-            });
+pub(super) fn crimson_court<'a>(
+    dungeon_id: &str,
+    blood: i32,
+    mut curio_ids: impl Iterator<Item = &'a str>,
+) -> bool {
+    dungeon_id == "courtyard"
+        || blood > 0
+        || curio_ids.any(|id| canonical_curio_id(id).starts_with("cc_"))
+}
 
+impl LootTable {
+    pub(super) fn new(dungeon_id: &str, difficulty: i32, crimson_court: bool) -> Self {
         // CURIO_DEFS specifies roll counts and success chances. The weights
         // within a roll are baseline estimates. One gold or gem roll is one
         // pile. Ordinary trinkets, supplies and other incidental drops score 0.
-        let heirloom = heirloom_roll(quest);
+        let heirloom = heirloom_roll(dungeon_id, difficulty);
         let pile = LootValue {
             heirloom: 0,
             wealth: SCALE,
@@ -201,12 +203,17 @@ impl CurioLoot {
     }
 
     /// Returns all safe, profitable interactions, regardless of current stock.
-    pub fn options(&self, node: &MapNode) -> &[LootOption] {
-        if node.content.is_quest_content() || node.curio_is_quest {
+    pub(super) fn tile_options(
+        &self,
+        content: TileContent,
+        curio_id: Option<&str>,
+        is_quest: bool,
+    ) -> &[LootOption] {
+        if content.is_quest_content() || is_quest {
             return &[];
         }
-        let id = match node.curio_id.as_deref() {
-            None | Some("") if node.content == TileContent::SecretTreasure => "secret_stash",
+        let id = match curio_id {
+            None | Some("") if content == TileContent::SecretTreasure => "secret_stash",
             Some(id) => canonical_curio_id(id),
             None => return &[],
         };
@@ -218,47 +225,19 @@ impl CurioLoot {
 mod tests {
     use super::*;
     use crate::game::catalog::{CURIO_DEFS, CurioRisk, OutcomeTone, supply_hash_map};
-    use crate::game::model::Knowledge;
-    use crate::game::routing::TileRef;
 
-    fn node(id: &str) -> MapNode {
-        MapNode {
-            tile: TileRef {
-                area_id: "room".into(),
-                tile_index: 0,
-            },
-            is_room: true,
-            is_secret: false,
-            is_entrance: false,
-            knowledge: Knowledge::Scouted,
-            content: TileContent::Curio,
-            is_boss: false,
-            curio_id: Some(id.into()),
-            curio_is_quest: false,
-            curio_quest_supply: None,
-            encounter_monster_ids: vec![],
-        }
+    fn table(dungeon: &str, difficulty: i32, blood: i32, marker: Option<&str>) -> LootTable {
+        LootTable::new(
+            dungeon,
+            difficulty,
+            crimson_court(dungeon, blood, marker.into_iter()),
+        )
     }
 
-    fn table(dungeon: &str, difficulty: i32, blood: i32, marker: Option<&str>) -> CurioLoot {
-        let map = MapTopology {
-            nodes: marker.into_iter().map(node).collect(),
-            adj: vec![],
-        };
-        let quest = QuestGoal {
-            dungeon_id: dungeon.into(),
-            difficulty,
-            length: 1,
-            quest_type: "explore".into(),
-            goal_ids: vec![],
-        };
-        let party = PartyState {
-            supplies: [("the_blood".into(), blood)].into(),
-            loot_slots: 0,
-            in_battle: false,
-            heroes: vec![],
-        };
-        CurioLoot::new(&map, &quest, &party)
+    impl LootTable {
+        fn options(&self, id: &str) -> &[LootOption] {
+            self.tile_options(TileContent::Curio, Some(id), false)
+        }
     }
 
     #[test]
@@ -270,7 +249,7 @@ mod tests {
                 .find(|def| def.id == id)
                 .unwrap_or_else(|| panic!("unknown curio {id}"));
             assert_ne!(def.risk, CurioRisk::Quest, "{id}");
-            assert_eq!(loot.options(&node(id)), options);
+            assert_eq!(loot.options(id), options);
             for option in options {
                 let supply = option.supply;
                 if let Some(item) = supply {
@@ -297,7 +276,7 @@ mod tests {
     fn includes_each_eligible_catalog_interaction_exactly_once() {
         let loot = table("courtyard", 5, 0, None);
         for def in CURIO_DEFS {
-            let options = loot.options(&node(def.id));
+            let options = loot.options(def.id);
             for row in def.interactions {
                 let safe = row.outcomes.iter().all(|outcome| {
                     outcome.tone != OutcomeTone::Negative && !outcome.text.contains("特质")
@@ -336,7 +315,7 @@ mod tests {
             "cc_shrew_elder",
             "goal_strongbox",
         ] {
-            assert!(loot.options(&node(id)).is_empty(), "{id}");
+            assert!(loot.options(id).is_empty(), "{id}");
         }
     }
 
@@ -352,7 +331,7 @@ mod tests {
             ("secret_stash", None),
             ("cc_treasure_chest", None),
         ] {
-            let options = loot.options(&node(id));
+            let options = loot.options(id);
             assert_eq!(options.len(), 2, "{id}");
             let value = |supply| options.iter().find(|o| o.supply == supply).unwrap().value;
             let key = value(Some("skeleton_key"));
@@ -386,12 +365,12 @@ mod tests {
     #[test]
     fn weights_neutral_and_incidental_outcomes_without_rounding() {
         let loot = table("crypts", 1, 0, None);
-        let bare = |id| loot.options(&node(id))[0].value;
+        let bare = |id| loot.options(id)[0].value;
         assert_eq!(bare("crate").heirloom, 9 * SCALE / 8);
         assert_eq!(bare("sack").wealth, 3 * SCALE / 4);
         assert_eq!(bare("discarded_pack").wealth, 6 * SCALE / 5);
         assert_eq!(bare("holy_fountain").wealth, SCALE);
-        let strongbox = loot.options(&node("locked_strongbox"));
+        let strongbox = loot.options("locked_strongbox");
         let shovel = strongbox
             .iter()
             .find(|o| o.supply == Some("shovel"))
@@ -403,46 +382,35 @@ mod tests {
     #[test]
     fn quest_flags_override_curios_and_secret_fallback() {
         let loot = table("crypts", 1, 0, None);
-        let mut tile = node("crate");
         for content in [TileContent::QuestRoom, TileContent::BattleAndQuestCurio] {
-            tile.content = content;
-            assert!(loot.options(&tile).is_empty());
+            assert!(loot.tile_options(content, Some("crate"), false).is_empty());
         }
-        tile.content = TileContent::SecretTreasure;
-        let stash = loot.options(&node("secret_stash"));
-        assert_eq!(loot.options(&tile), loot.options(&node("crate")));
-        tile.curio_id = Some("unknown".into());
-        assert!(loot.options(&tile).is_empty());
-        tile.curio_id = None;
-        assert_eq!(loot.options(&tile), stash);
-        tile.curio_id = Some(String::new());
-        assert_eq!(loot.options(&tile), stash);
-        tile.curio_is_quest = true;
-        assert!(loot.options(&tile).is_empty());
-        tile.curio_id = Some("secret_stash".into());
-        assert!(loot.options(&tile).is_empty());
+        let secret = |id, quest| loot.tile_options(TileContent::SecretTreasure, id, quest);
+        assert_eq!(secret(Some("crate"), false), loot.options("crate"));
+        assert!(secret(Some("unknown"), false).is_empty());
+        assert_eq!(secret(None, false), loot.options("secret_stash"));
+        assert_eq!(secret(Some(""), false), loot.options("secret_stash"));
+        assert!(secret(Some(""), true).is_empty());
+        assert!(secret(Some("secret_stash"), true).is_empty());
     }
 
     #[test]
     fn region_difficulty_and_crimson_court_signals_select_roll_weights() {
         let base = table("crypts", 1, 0, None);
-        assert_eq!(
-            base.options(&node("rack_of_blades")),
-            base.options(&node("knife_rack"))
-        );
-        let chest = |loot: &CurioLoot| loot.options(&node("heirloom_chest"))[0].value;
+        assert_eq!(base.options("rack_of_blades"), base.options("knife_rack"));
+        let chest = |loot: &LootTable| loot.options("heirloom_chest")[0].value;
         assert!(chest(&table("warrens", 1, 0, None)) < chest(&base));
         assert!(chest(&table("cove", 1, 0, None)) > chest(&base));
         assert!(chest(&table("crypts", 3, 0, None)) > chest(&base));
-        let mixed = node("old_tree");
+        let mixed = "old_tree";
         let court = table("courtyard", 1, 0, None);
-        assert_ne!(court.options(&mixed), base.options(&mixed));
+        assert_ne!(court.options(mixed), base.options(mixed));
         for signal in [
             table("crypts", 1, 1, None),
             table("crypts", 1, 0, Some("cc_hive")),
             table("crypts", 1, 0, Some("bloodflowers")),
         ] {
-            assert_eq!(signal.options(&mixed), court.options(&mixed));
+            assert_eq!(signal.options(mixed), court.options(mixed));
         }
     }
 }

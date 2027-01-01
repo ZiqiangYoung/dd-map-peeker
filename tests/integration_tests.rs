@@ -11,10 +11,7 @@ use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_wit
 use dd_map_peeker::game::localization::GameLocalization;
 use dd_map_peeker::game::mash::MashCatalog;
 use dd_map_peeker::game::model::{AreaKind, CurioInfo, TileContent};
-use dd_map_peeker::game::routing::{
-    MapTopology, PartyPosition, PartyState, PlanFn, PlanMode, QuestGoal, TileRef,
-    curio_loot::{CurioLoot, LootValue},
-};
+use dd_map_peeker::game::plan::{PlanMode, RoutePlan, TileAction, TileRef};
 use dd_map_peeker::web::build_router;
 use dd_map_peeker::web::state::WebAppState;
 
@@ -151,163 +148,7 @@ fn asset_resolver_provides_safe_fallbacks_and_blocks_traversal() {
 }
 
 #[test]
-fn plan_modes_dispatch_to_distinct_four_input_planners() {
-    let snap = build_demo_expedition();
-    let map = MapTopology::from_map(&snap.map);
-    let quest = QuestGoal::from_snapshot(&snap);
-    let position = PartyPosition::from_snapshot(&snap);
-    let party = PartyState::from_snapshot(&snap);
-    let modes = [
-        PlanMode::FastestQuest,
-        PlanMode::SafeMaxProfit,
-        PlanMode::BountyRaid,
-    ];
-    for (i, mode) in modes.into_iter().enumerate() {
-        assert_eq!(mode as usize, i);
-        let plan: PlanFn = mode.planner();
-        for other in &modes[..i] {
-            debug_assert!(
-                !std::ptr::fn_addr_eq(plan, other.planner()),
-                "{mode:?} and {other:?} share a planner"
-            );
-        }
-        let route = plan(&map, &quest, &position, &party)
-            .unwrap_or_else(|| panic!("missing demo plan for {mode:?}"));
-        let start = route.path.first().expect("nonempty route");
-        assert_eq!((start.area_id.as_str(), start.tile_index), ("rm_b", 0));
-    }
-}
-
-#[test]
-fn map_topology_connects_corridors_endpoints_and_secret_doors() {
-    let mut snap = build_demo_expedition();
-    // Exercise endpoint links independently of the duplicate doorway links.
-    let corridor = snap.map.areas.get_mut("cr_i").unwrap();
-    corridor.tiles.first_mut().unwrap().door_to = None;
-    corridor.tiles.last_mut().unwrap().door_to = None;
-    let map = MapTopology::from_map(&snap.map);
-    assert_eq!(map.adj.len(), map.nodes.len());
-    for (i, neighbors) in map.adj.iter().enumerate() {
-        assert!(neighbors.windows(2).all(|pair| pair[0] < pair[1]));
-        for &j in neighbors {
-            assert_ne!(i, j);
-            assert!(map.adj[j].contains(&i), "missing reverse edge {j} -> {i}");
-        }
-    }
-
-    let node = |area: &str, index| {
-        map.nodes
-            .iter()
-            .position(|n| n.tile.area_id == area && n.tile.tile_index == index)
-            .unwrap_or_else(|| panic!("missing {area}[{index}]"))
-    };
-    let hall = |i| node("cr_i", i);
-    assert!(map.adj[hall(0)].contains(&node("rm_c", 0)));
-    for i in 0..5 {
-        assert!(map.adj[hall(i)].contains(&hall(i + 1)));
-    }
-    assert!(map.adj[hall(5)].contains(&node("rm_i", 0)));
-    assert_eq!(map.adj[node("sec0", 0)], [hall(3)]);
-}
-
-#[test]
-fn map_nodes_preserve_room_flags_curios_and_encounters() {
-    let snap = build_demo_expedition();
-    let map = MapTopology::from_map(&snap.map);
-    for area in snap.map.areas.values() {
-        for tile in &area.tiles {
-            let node = map
-                .nodes
-                .iter()
-                .find(|n| n.tile.area_id == area.id && n.tile.tile_index == tile.index)
-                .unwrap();
-            assert_eq!(node.is_room, area.kind == AreaKind::Room);
-            assert_eq!(node.is_secret, area.is_secret);
-            assert_eq!(node.is_entrance, area.is_entrance);
-            let curio = tile.curio.as_ref();
-            assert_eq!(node.curio_id.as_ref(), curio.and_then(|c| c.id.as_ref()));
-            assert_eq!(node.curio_is_quest, curio.is_some_and(|c| c.is_quest));
-            let monsters = tile
-                .encounter
-                .as_ref()
-                .map_or(&[][..], |e| e.monster_ids.as_slice());
-            assert_eq!(node.encounter_monster_ids, monsters);
-        }
-    }
-}
-
-#[test]
-fn quest_goal_preserves_expedition_parameters() {
-    let snap = build_demo_expedition();
-    let quest = QuestGoal::from_snapshot(&snap);
-    assert_eq!(quest.dungeon_id, snap.dungeon_id);
-    assert_eq!(quest.difficulty, snap.difficulty);
-    assert_eq!(quest.length, snap.length);
-    assert_eq!(quest.quest_type, snap.quest_type);
-    assert_eq!(quest.goal_ids, snap.goal_ids);
-}
-
-#[test]
-fn party_position_resolves_sparse_indices_and_falls_back_to_the_entrance() {
-    let mut snap = build_demo_expedition();
-    let tile = |area: &str, tile_index| {
-        Some(TileRef {
-            area_id: area.into(),
-            tile_index,
-        })
-    };
-    let start = PartyPosition::from_snapshot(&snap);
-    assert_eq!(start.current, tile("rm_b", 0));
-    assert_eq!(start.entrance_id, snap.entrance_id);
-    assert_eq!(start.retreat_room, snap.retreat_room);
-
-    snap.in_area = "cr_b".into();
-    snap.in_tile_index = None;
-    snap.last_room_id = Some("rm_c".into());
-    let corridor = snap.map.areas.get_mut("cr_b").unwrap();
-    corridor.reversed = true;
-    for (i, t) in corridor.tiles.iter_mut().enumerate() {
-        t.index = 100 + 3 * i;
-    }
-    let entry = PartyPosition::from_snapshot(&snap);
-    assert_eq!(entry.current, tile("cr_b", 115));
-    assert_eq!(entry.last_room_id, snap.last_room_id);
-    snap.in_tile_index = Some(106);
-    assert_eq!(
-        PartyPosition::from_snapshot(&snap).current,
-        tile("cr_b", 106)
-    );
-
-    let entrance = tile(&snap.entrance_id, 0);
-    snap.map.areas.get_mut("cr_b").unwrap().tiles.clear();
-    assert_eq!(PartyPosition::from_snapshot(&snap).current, entrance);
-    snap.in_area = "missing".into();
-    assert_eq!(PartyPosition::from_snapshot(&snap).current, entrance);
-}
-
-#[test]
-fn party_state_preserves_inventory_battle_status_and_hero_vitals() {
-    let mut snap = build_demo_expedition();
-    snap.in_battle = true;
-    let party = PartyState::from_snapshot(&snap);
-    assert_eq!(party.supplies.len(), snap.supplies.len());
-    for (id, stack) in &snap.supplies {
-        assert_eq!(party.supplies[id], stack.amount);
-    }
-    assert_eq!(party.loot_slots, snap.extra_loot.len());
-    assert!(party.in_battle);
-    assert_eq!(party.heroes.len(), snap.party.len());
-    for (vitals, hero) in party.heroes.iter().zip(&snap.party) {
-        assert_eq!(vitals.class_id, hero.class_id);
-        assert_eq!(vitals.hp, hero.hp);
-        assert_eq!(vitals.max_hp, hero.max_hp);
-        assert_eq!(vitals.stress, hero.stress);
-    }
-}
-
-#[test]
 fn route_plan_serializes_path_and_tagged_actions() {
-    use dd_map_peeker::game::routing::{RoutePlan, TileAction};
     use serde_json::json;
 
     let tile = TileRef {
@@ -1059,32 +900,26 @@ named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B c
 struct DemoMetrics {
     rooms: usize,
     hazards: usize,
-    loot: LootValue,
+    curios: usize,
 }
 
 async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
     use std::collections::{BTreeMap, BTreeSet};
 
     use dd_map_peeker::game::catalog::{OutcomeTone, curio_tactic_by_id};
-    use dd_map_peeker::game::routing::TileAction;
 
     let snap = build_demo_expedition();
-    let map = MapTopology::from_map(&snap.map);
-    let quest = QuestGoal::from_snapshot(&snap);
-    let position = PartyPosition::from_snapshot(&snap);
-    let party = PartyState::from_snapshot(&snap);
-    let loot = CurioLoot::new(&map, &quest, &party);
-    assert_eq!(map.nodes.len(), 89);
-
-    let uri = match mode {
-        PlanMode::FastestQuest => "/api/plan?mode=fastest_quest",
-        PlanMode::SafeMaxProfit => "/api/plan?mode=safe_max_profit",
-        PlanMode::BountyRaid => "/api/plan?mode=bounty_raid",
+    let wire_mode = match mode {
+        PlanMode::Fastest => "fastest_quest",
+        PlanMode::Safe => "safe_max_profit",
+        PlanMode::Bounty => "bounty_raid",
     };
+    assert_eq!(serde_json::to_value(mode).unwrap(), wire_mode);
+    let uri = format!("/api/plan?mode={wire_mode}");
     let request = Request::get(uri).body(Body::empty()).unwrap();
     let response = app.oneshot(request);
     tokio::pin!(response);
-    if mode == PlanMode::BountyRaid {
+    if mode == PlanMode::Bounty {
         // The CPU-bound solve must yield to the single-threaded runtime.
         std::future::poll_fn(|cx| {
             assert!(response.as_mut().poll(cx).is_pending());
@@ -1092,12 +927,9 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
         })
         .await;
     }
-    let direct = tokio::task::spawn_blocking(move || {
-        let plan = mode.planner()(&map, &quest, &position, &party).unwrap();
-        (plan, map, party)
-    });
+    let direct = tokio::task::spawn_blocking(move || (mode.plan(&snap).unwrap(), snap));
     let (result, response) = tokio::join!(direct, response);
-    let (plan, map, party) = result.unwrap();
+    let (plan, snap) = result.unwrap();
     let response = response.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = axum::body::to_bytes(response.into_body(), 128 * 1024)
@@ -1109,7 +941,14 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
         "{mode:?}"
     );
 
-    let index = |tile: &TileRef| map.nodes.iter().position(|n| &n.tile == tile).unwrap();
+    let map = snap.map.tile_graph();
+    assert_eq!(map.tiles.len(), 89);
+    let index = |tile: &TileRef| {
+        map.tiles
+            .iter()
+            .position(|(area, t)| area.id == tile.area_id && t.index == tile.tile_index)
+            .unwrap()
+    };
     let path: Vec<_> = plan.path.iter().map(index).collect();
     assert_eq!(
         plan.path[0],
@@ -1122,7 +961,10 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
         assert!(map.adj[pair[0]].contains(&pair[1]), "invalid edge {pair:?}");
     }
 
-    let room_visits = path[1..].iter().filter(|&&i| map.nodes[i].is_room).count();
+    let room_visits = path[1..]
+        .iter()
+        .filter(|&&i| map.tiles[i].0.kind == AreaKind::Room)
+        .count();
     let mut rooms = 0;
     let mut battles = 0;
     let mut traps = 0;
@@ -1133,8 +975,8 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
             continue;
         }
         first_visit.insert(i, step);
-        let n = &map.nodes[i];
-        rooms += usize::from(n.is_room);
+        let (area, n) = map.tiles[i];
+        rooms += usize::from(area.kind == AreaKind::Room);
         if step != 0 {
             battles += usize::from(n.content.has_battle());
             traps += usize::from(n.content == TileContent::Trap && !n.knowledge.is_revealed());
@@ -1146,9 +988,8 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
     let mut objectives = BTreeSet::new();
     let mut curios = BTreeSet::new();
     let mut keys = BTreeSet::new();
-    let mut remaining = party.supplies;
-    let mut total = LootValue::default();
-    let mut last_step = 0;
+    let mut remaining = snap.supplies;
+    let mut last_action = None;
     for action in &plan.actions {
         let tile = match action {
             TileAction::Objective { tile } => {
@@ -1158,14 +999,9 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
             TileAction::Curio { tile, supply } => {
                 let i = index(tile);
                 assert!(curios.insert(i), "duplicate curio {tile:?}");
-                let node = &map.nodes[i];
-                let option = loot
-                    .options(node)
-                    .iter()
-                    .find(|o| o.supply == supply.as_deref())
-                    .unwrap_or_else(|| panic!("invalid interaction {action:?} for {mode:?}"));
-                total = total + option.value;
-                let def = curio_tactic_by_id(node.curio_id.as_deref().unwrap()).unwrap();
+                let curio = map.tiles[i].1.curio.as_ref().unwrap();
+                assert!(!curio.is_quest);
+                let def = curio_tactic_by_id(curio.id.as_deref().unwrap()).unwrap();
                 let row = def
                     .interactions
                     .iter()
@@ -1177,8 +1013,8 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
                 }
                 if let Some(id) = supply {
                     let stock = remaining.get_mut(id).expect("carried supply");
-                    assert!(*stock > 0, "exhausted {id}");
-                    *stock -= 1;
+                    assert!(stock.amount > 0, "exhausted {id}");
+                    stock.amount -= 1;
                     if id == "skeleton_key" {
                         keys.insert((tile.area_id.as_str(), tile.tile_index));
                     }
@@ -1187,19 +1023,23 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
             }
         };
         let step = first_visit[&index(tile)];
-        assert!(step >= last_step, "actions out of first-visit order");
-        last_step = step;
+        let order = (step, matches!(action, TileAction::Curio { .. }));
+        assert!(
+            last_action < Some(order),
+            "actions out of first-visit order"
+        );
+        last_action = Some(order);
     }
     assert_eq!(
         objectives,
         BTreeSet::from([("rm_d", 0), ("rm_g", 0), ("cr_e", 4)])
     );
     assert_eq!(plan.actions.len(), objectives.len() + curios.len());
-    let hand_digs = obstacles.saturating_sub(remaining["shovel"] as usize);
+    let hand_digs = obstacles.saturating_sub(remaining["shovel"].amount as usize);
     assert_eq!(hand_digs, 0, "{mode:?}");
     let actual = (path.len() - 1, rooms, battles, curios.len());
     match mode {
-        PlanMode::FastestQuest => {
+        PlanMode::Fastest => {
             assert_eq!(actual, (39, 5, 4, 4));
             assert_eq!(room_visits, 6);
             assert!(!path[1..].contains(&path[0]), "reentered rm_b");
@@ -1211,11 +1051,11 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
             );
             assert!(keys.is_empty());
         }
-        PlanMode::SafeMaxProfit => {
+        PlanMode::Safe => {
             assert_eq!(actual, (67, 7, 4, 7));
             assert_eq!(keys, BTreeSet::from([("cr_j", 3), ("sec0", 0)]));
         }
-        PlanMode::BountyRaid => {
+        PlanMode::Bounty => {
             assert_eq!(actual, (67, 8, 5, 8));
             assert_eq!(keys, BTreeSet::from([("rm_e", 0), ("cr_j", 3)]));
         }
@@ -1223,7 +1063,7 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
     DemoMetrics {
         rooms,
         hazards: battles + traps,
-        loot: total,
+        curios: curios.len(),
     }
 }
 
@@ -1236,11 +1076,11 @@ async fn demo_plans_match_http_and_trade_rooms_and_hazards_for_loot() {
         AssetResolver::discover(None),
     );
     let app = build_router(state);
-    let fastest = check_demo_plan(app.clone(), PlanMode::FastestQuest).await;
-    let safe = check_demo_plan(app.clone(), PlanMode::SafeMaxProfit).await;
-    let bounty = check_demo_plan(app, PlanMode::BountyRaid).await;
+    let fastest = check_demo_plan(app.clone(), PlanMode::Fastest).await;
+    let safe = check_demo_plan(app.clone(), PlanMode::Safe).await;
+    let bounty = check_demo_plan(app, PlanMode::Bounty).await;
     assert!(fastest.rooms < safe.rooms && safe.rooms < bounty.rooms);
     assert_eq!(fastest.hazards, safe.hazards);
     assert!(safe.hazards < bounty.hazards);
-    assert!(fastest.loot < safe.loot && safe.loot < bounty.loot);
+    assert!(fastest.curios < safe.curios && safe.curios < bounty.curios);
 }

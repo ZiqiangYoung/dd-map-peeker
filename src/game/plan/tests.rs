@@ -1,21 +1,33 @@
-//! Synthetic maps and an exhaustive reference based on individual tile walks.
-//! Only the loot catalog and public planner inputs are shared with production.
+//! Synthetic raids and an independent reference based on individual tile walks.
 
-use super::{
-    Knowledge, MapNode, MapTopology, PartyPosition, PartyState, PlanFn, PlanMode, QuestGoal,
-    RoutePlan, TileAction,
-    TileContent::{self, *},
-    TileRef,
-    curio_loot::{CurioLoot, LootOption},
-};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-pub(super) struct Raid {
-    pub(super) map: MapTopology,
-    pub(super) quest: QuestGoal,
-    pub(super) position: PartyPosition,
-    pub(super) party: PartyState,
+use super::loot::{LootOption, LootTable, LootValue, crimson_court};
+use super::problem::{Problem, TileSpec};
+use super::{PlanMode, RoutePlan, TileAction, TileRef};
+use crate::game::model::{
+    Knowledge,
+    TileContent::{self, *},
+};
+
+#[test]
+fn min_set_keeps_ties_in_order_and_skips_losing_allocations() {
+    let mut best = super::search::MinSet::default();
+    best.push_with(3, || "discarded");
+    best.push_with(1, || "first");
+    best.push_with(2, || panic!("losing branch evaluated"));
+    best.push_with(1, || "second");
+    assert_eq!(best.into_values(), ["first", "second"]);
+}
+
+pub(super) struct Raid<'a> {
+    pub nodes: Vec<TileSpec<'a>>,
+    adj: Vec<Vec<usize>>,
+    pub quest_type: &'a str,
+    pub goal_ids: Vec<String>,
+    pub start: Option<usize>,
+    supplies: BTreeMap<&'a str, i32>,
 }
 
 pub(super) fn tile(i: usize) -> TileRef {
@@ -40,24 +52,24 @@ pub(super) fn path(plan: &RoutePlan) -> Vec<usize> {
     plan.path.iter().map(|t| t.tile_index).collect()
 }
 
-impl Raid {
+impl<'a> Raid<'a> {
     // Nodes default to corridors and the party starts without supplies.
     pub(super) fn new(contents: &[TileContent], edges: &[(usize, usize)]) -> Self {
         let nodes = contents
             .iter()
             .enumerate()
-            .map(|(i, &content)| MapNode {
-                tile: tile(i),
+            .map(|(i, &content)| TileSpec {
+                area_id: "test",
+                tile_index: i,
                 is_room: false,
                 is_secret: false,
-                is_entrance: i == 0,
                 knowledge: Knowledge::Unexplored,
                 content,
                 is_boss: content.is_boss(),
                 curio_id: None,
                 curio_is_quest: false,
                 curio_quest_supply: None,
-                encounter_monster_ids: vec![],
+                encounter_monster_ids: &[],
             })
             .collect();
         let mut adj = vec![vec![]; contents.len()];
@@ -66,26 +78,12 @@ impl Raid {
             adj[b].push(a);
         }
         Self {
-            map: MapTopology { nodes, adj },
-            quest: QuestGoal {
-                dungeon_id: "crypts".into(),
-                difficulty: 3,
-                length: 1,
-                quest_type: "gather".into(),
-                goal_ids: vec![],
-            },
-            position: PartyPosition {
-                current: Some(tile(0)),
-                entrance_id: "test".into(),
-                last_room_id: None,
-                retreat_room: None,
-            },
-            party: PartyState {
-                supplies: Default::default(),
-                loot_slots: 0,
-                in_battle: false,
-                heroes: vec![],
-            },
+            nodes,
+            adj,
+            quest_type: "gather",
+            goal_ids: vec![],
+            start: Some(0),
+            supplies: BTreeMap::new(),
         }
     }
 
@@ -94,16 +92,38 @@ impl Raid {
         Self::new(contents, &edges)
     }
 
-    pub(super) fn curio(&mut self, i: usize, id: &str) {
-        self.map.nodes[i].curio_id = Some(id.into());
+    pub(super) fn curio(&mut self, i: usize, id: &'a str) {
+        self.nodes[i].curio_id = Some(id);
     }
 
-    pub(super) fn supply(&mut self, id: &str, count: i32) {
-        self.party.supplies.insert(id.into(), count);
+    pub(super) fn supply(&mut self, id: &'a str, count: i32) {
+        self.supplies.insert(id, count);
     }
 
-    pub(super) fn run(&self, planner: PlanFn) -> Option<RoutePlan> {
-        planner(&self.map, &self.quest, &self.position, &self.party)
+    fn loot_table(&self) -> LootTable {
+        let blood = self.supplies.get("the_blood").copied().unwrap_or_default();
+        let court = crimson_court(
+            "crypts",
+            blood,
+            self.nodes.iter().filter_map(|n| n.curio_id),
+        );
+        LootTable::new("crypts", 3, court)
+    }
+
+    pub(super) fn problem(&self) -> Option<Problem> {
+        Problem::compile(
+            &self.nodes,
+            self.adj.clone(),
+            self.start?,
+            self.quest_type,
+            &self.goal_ids,
+            self.supplies.clone(),
+            &self.loot_table(),
+        )
+    }
+
+    pub(super) fn run(&self, mode: PlanMode) -> Option<RoutePlan> {
+        Some(mode.solve(&self.problem()?))
     }
 }
 
@@ -129,7 +149,7 @@ struct Walk {
     room_visits: usize,
 }
 
-fn walks(map: &MapTopology, at: usize, mut walk: Walk, out: &mut Vec<Walk>) {
+fn walks(map: &Raid, at: usize, mut walk: Walk, out: &mut Vec<Walk>) {
     walk.seen |= 1 << at;
     if walk.seen & (1 << 5) != 0 {
         out.push(walk);
@@ -156,8 +176,8 @@ fn walks(map: &MapTopology, at: usize, mut walk: Walk, out: &mut Vec<Walk>) {
 
 struct Oracle<'a> {
     mode: PlanMode,
-    raid: &'a Raid,
-    loot: CurioLoot,
+    raid: &'a Raid<'a>,
+    loot: LootTable,
     hazards: u8,
     obstacles: u8,
     minimum: usize,
@@ -165,10 +185,10 @@ struct Oracle<'a> {
 }
 
 impl<'a> Oracle<'a> {
-    fn new(mode: PlanMode, raid: &'a Raid, routes: &[Walk]) -> Self {
+    fn new(mode: PlanMode, raid: &'a Raid<'a>, routes: &[Walk]) -> Self {
         let mut hazards = 0;
         let mut obstacles = 0;
-        for (i, n) in raid.map.nodes.iter().enumerate().skip(1) {
+        for (i, n) in raid.nodes.iter().enumerate().skip(1) {
             if n.content.has_battle()
                 || (n.content == Trap
                     && matches!(n.knowledge, Knowledge::Hidden | Knowledge::Unexplored))
@@ -196,12 +216,18 @@ impl<'a> Oracle<'a> {
         Self {
             mode,
             raid,
-            loot: CurioLoot::new(&raid.map, &raid.quest, &raid.party),
+            loot: raid.loot_table(),
             hazards,
             obstacles,
             minimum,
             reachable,
         }
+    }
+
+    fn options(&self, i: usize) -> &[LootOption] {
+        let tile = &self.raid.nodes[i];
+        self.loot
+            .tile_options(tile.content, tile.curio_id, tile.curio_is_quest)
     }
 
     fn score(&self, walk: Walk, picks: &Picks) -> Option<Metrics> {
@@ -212,7 +238,7 @@ impl<'a> Oracle<'a> {
         } = walk;
         let battles = seen & self.hazards;
         let count = battles.count_ones() as usize;
-        if self.mode == PlanMode::BountyRaid {
+        if self.mode == PlanMode::Bounty {
             let contained = self.reachable.keys().any(|&m| m & battles == m);
             let enough = self.reachable.iter().any(|(&m, &reach)| {
                 if contained && m & battles != m {
@@ -221,7 +247,7 @@ impl<'a> Oracle<'a> {
                 let units: usize = picks
                     .iter()
                     .filter(|(i, _)| reach & (1 << i) == 0)
-                    .map(|(i, _)| 1 + usize::from(self.raid.map.nodes[*i].is_room))
+                    .map(|(i, _)| 1 + usize::from(self.raid.nodes[*i].is_room))
                     .sum();
                 units >= 2 * (count - self.minimum)
             });
@@ -232,7 +258,7 @@ impl<'a> Oracle<'a> {
             return None;
         }
         // Count complete assignments independently of the planner's slot tracking.
-        let stock = &self.raid.party.supplies;
+        let stock = &self.raid.supplies;
         let (mut heirlooms, mut wealth, mut spent) = (0, 0, 0);
         let mut shovels = stock.get("shovel").copied().unwrap_or_default() as usize;
         for (_, choice) in picks {
@@ -256,7 +282,7 @@ impl<'a> Oracle<'a> {
         let used = obstacles.min(shovels);
         Some(Metrics {
             hand_digs: obstacles - used,
-            room_visits: (self.mode == PlanMode::FastestQuest).then_some(room_visits),
+            room_visits: (self.mode == PlanMode::Fastest).then_some(room_visits),
             heirlooms: Reverse(heirlooms),
             wealth: Reverse(wealth),
             hazards: count,
@@ -267,7 +293,7 @@ impl<'a> Oracle<'a> {
     }
 
     fn assignments(&self, walk: Walk, i: usize, picks: &mut Picks, best: &mut Option<Metrics>) {
-        if i == self.raid.map.nodes.len() {
+        if i == self.raid.nodes.len() {
             if let Some(metrics) = self.score(walk, picks)
                 && best.as_ref().is_none_or(|prev| &metrics < prev)
             {
@@ -277,7 +303,7 @@ impl<'a> Oracle<'a> {
         }
         self.assignments(walk, i + 1, picks, best);
         if walk.seen & (1 << i) != 0 {
-            for &choice in self.loot.options(&self.raid.map.nodes[i]) {
+            for &choice in self.options(i) {
                 picks.push((i, choice));
                 self.assignments(walk, i + 1, picks, best);
                 picks.pop();
@@ -286,16 +312,13 @@ impl<'a> Oracle<'a> {
     }
 
     fn planner_metrics(&self) -> Metrics {
-        let plan = self
-            .raid
-            .run(self.mode.planner())
-            .expect("reachable gather goal");
+        let plan = self.raid.run(self.mode).expect("reachable gather goal");
         let route = path(&plan);
         assert_eq!(route[0], 0);
         assert!(
             route
                 .windows(2)
-                .all(|w| self.raid.map.adj[w[0]].contains(&w[1]))
+                .all(|w| self.raid.adj[w[0]].contains(&w[1]))
         );
         let seen = route.iter().fold(0u8, |mask, i| mask | (1 << i));
         assert!(route.contains(&5));
@@ -312,8 +335,7 @@ impl<'a> Oracle<'a> {
                 let i = tile.tile_index;
                 assert!(route.contains(&i) && !picks.iter().any(|&(j, _)| i == j));
                 let choice = self
-                    .loot
-                    .options(&self.raid.map.nodes[i])
+                    .options(i)
                     .iter()
                     .find(|c| c.supply == supply.as_deref())
                     .expect("legal interaction");
@@ -326,7 +348,7 @@ impl<'a> Oracle<'a> {
             room_visits: route
                 .iter()
                 .skip(1)
-                .filter(|&&i| self.raid.map.nodes[i].is_room)
+                .filter(|&&i| self.raid.nodes[i].is_room)
                 .count(),
         };
         self.score(walk, &picks)
@@ -358,13 +380,13 @@ pub(super) fn check_walk_oracle(mode: PlanMode, layouts: &[&[usize]]) -> usize {
                     raid.curio(2, "locked_display_cabinet");
                     raid.curio(4, "heirloom_chest");
                     for &i in rooms {
-                        raid.map.nodes[i].is_room = true;
+                        raid.nodes[i].is_room = true;
                     }
                     raid.supply("skeleton_key", keys);
                     raid.supply("shovel", shovels);
                     raid.supply("antivenom", antivenom);
                     let mut routes = Vec::new();
-                    walks(&raid.map, 0, Walk::default(), &mut routes);
+                    walks(&raid, 0, Walk::default(), &mut routes);
                     let oracle = Oracle::new(mode, &raid, &routes);
                     let mut best = None;
                     let mut picks = Picks::new();
@@ -385,26 +407,26 @@ pub(super) fn check_walk_oracle(mode: PlanMode, layouts: &[&[usize]]) -> usize {
 }
 
 // The two minimum-threat modes must recognize the same objectives.
-pub(super) fn check_gather_and_activate(planner: PlanFn) {
+pub(super) fn check_gather_and_activate(mode: PlanMode) {
     let mut raid = Raid::line(&[Empty, Curio, Curio, QuestRoom, BattleAndQuestCurio]);
     raid.curio(1, "cc_hive");
     raid.curio(2, "cc_hive_quest");
-    raid.map.nodes[2].curio_is_quest = true;
-    raid.map.nodes[2].curio_quest_supply = Some("torch".into());
+    raid.nodes[2].curio_is_quest = true;
+    raid.nodes[2].curio_quest_supply = Some("torch");
     assert_eq!(
-        raid.run(planner).unwrap().actions,
+        raid.run(mode).unwrap().actions,
         [objective(2), objective(3), objective(4)]
     );
 
-    raid.quest.quest_type = "activate".into();
+    raid.quest_type = "activate";
     raid.supply("torch", 1);
     assert_eq!(
-        raid.run(planner).unwrap().actions,
+        raid.run(mode).unwrap().actions,
         [objective(2), objective(3), objective(4)]
     );
     raid.supply("torch", 2);
     assert_eq!(
-        raid.run(planner).unwrap().actions,
+        raid.run(mode).unwrap().actions,
         [
             loot(1, Some("torch")),
             objective(2),
@@ -414,59 +436,119 @@ pub(super) fn check_gather_and_activate(planner: PlanFn) {
     );
 }
 
-pub(super) fn check_cleanse_and_kill(planner: PlanFn) {
+pub(super) fn check_cleanse_and_kill(mode: PlanMode) {
     let mut raid = Raid::line(&[Empty, Battle, Battle, BattleAndCurio, BossBattle, Empty]);
-    raid.map.nodes[1].encounter_monster_ids = vec!["drowned_captain_B".into()];
-    raid.map.nodes[5].encounter_monster_ids = vec!["drowned_captain_B".into()];
+    let monsters = ["drowned_captain_B".into()];
+    raid.nodes[1].encounter_monster_ids = &monsters;
+    raid.nodes[5].encounter_monster_ids = &monsters;
     for i in [2, 3, 4] {
-        raid.map.nodes[i].is_room = true;
+        raid.nodes[i].is_room = true;
     }
-    raid.map.nodes[2].is_secret = true;
+    raid.nodes[2].is_secret = true;
     raid.curio(3, "crate");
-    raid.quest.quest_type = "cleanse".into();
+    raid.quest_type = "cleanse";
     assert_eq!(
-        raid.run(planner).unwrap().actions,
+        raid.run(mode).unwrap().actions,
         [objective(3), loot(3, None), objective(4)]
     );
-    raid.quest.quest_type = "kill_boss".into();
-    raid.quest.goal_ids = vec!["kill_drowned_crew".into()];
+    raid.quest_type = "kill_boss";
+    raid.goal_ids = vec!["kill_drowned_crew".into()];
     assert_eq!(
-        raid.run(planner).unwrap().actions,
+        raid.run(mode).unwrap().actions,
         [objective(1), loot(3, None), objective(4)]
     );
 }
 
-pub(super) fn check_exploration(planner: PlanFn) {
+pub(super) fn check_exploration(mode: PlanMode) {
     // The hidden transit room is never an objective. Of ten ordinary rooms,
     // the start and six visited rooms leave two new visits to reach 90%.
     let mut raid = Raid::line(&[EmptyRoom; 11]);
-    raid.quest.quest_type = "explore".into();
-    for (i, node) in raid.map.nodes.iter_mut().enumerate() {
+    raid.quest_type = "explore";
+    for (i, node) in raid.nodes.iter_mut().enumerate() {
         node.is_room = true;
         node.is_secret = i == 1;
         if (2..=7).contains(&i) {
             node.knowledge = Knowledge::Visited;
         }
     }
-    raid.map.nodes[8].content = Curio;
+    raid.nodes[8].content = Curio;
     raid.curio(8, "crate");
-    let plan = raid.run(planner).unwrap();
+    let plan = raid.run(mode).unwrap();
     assert_eq!(plan.actions, [objective(8), loot(8, None), objective(9)]);
     assert_eq!(plan.path.last(), Some(&tile(9)));
 
     // Nine ordinary rooms require all nine. The last one is disconnected.
-    raid.map.nodes[2].is_room = false;
-    raid.map.adj[9].retain(|&i| i != 10);
-    raid.map.adj[10].clear();
-    assert!(raid.run(planner).is_none());
+    raid.nodes[2].is_room = false;
+    raid.adj[9].retain(|&i| i != 10);
+    raid.adj[10].clear();
+    assert!(raid.run(mode).is_none());
 }
 
-pub(super) fn check_invalid_inputs(planner: PlanFn) {
+pub(super) fn check_invalid_inputs(mode: PlanMode) {
     let disconnected = Raid::new(&[Empty, QuestRoom], &[]);
-    assert!(disconnected.run(planner).is_none());
+    assert!(disconnected.run(mode).is_none());
     let mut raid = Raid::line(&[Empty, QuestRoom]);
-    raid.position.current = None;
-    assert!(raid.run(planner).is_none());
-    raid.position.current = Some(tile(99));
-    assert!(raid.run(planner).is_none());
+    raid.start = None;
+    assert!(raid.run(mode).is_none());
+    raid.start = Some(99);
+    assert!(raid.run(mode).is_none());
+}
+
+#[test]
+fn demo_tradeoffs_in_rooms_hazards_and_expected_loot() {
+    use crate::game::demo::build_demo_expedition;
+    use std::collections::BTreeSet;
+
+    let snap = build_demo_expedition();
+    let problem = Problem::from_snapshot(&snap).unwrap();
+    let metrics = |mode: PlanMode| {
+        let plan = mode.solve(&problem);
+        let index = |tile: &TileRef| problem.nodes.iter().position(|n| &n.tile == tile).unwrap();
+        let seen: BTreeSet<_> = plan.path.iter().map(index).collect();
+        let rooms = seen.iter().filter(|&&i| problem.nodes[i].is_room).count();
+        let hazards = problem.hazards.iter().filter(|i| seen.contains(i)).count();
+        let mut total = LootValue::default();
+        for action in &plan.actions {
+            if let TileAction::Curio { tile, supply } = action {
+                let node = index(tile);
+                let curio = problem
+                    .inventory
+                    .curios
+                    .iter()
+                    .find(|c| c.node == node)
+                    .unwrap();
+                let (option, _) = curio
+                    .options
+                    .iter()
+                    .find(|(option, _)| option.supply == supply.as_deref())
+                    .expect("legal demo interaction");
+                total = total + option.value;
+            }
+        }
+        (rooms, hazards, total)
+    };
+    let (fast_rooms, fast_hazards, fast_loot) = metrics(PlanMode::Fastest);
+    let (safe_rooms, safe_hazards, safe_loot) = metrics(PlanMode::Safe);
+    let (bounty_rooms, bounty_hazards, bounty_loot) = metrics(PlanMode::Bounty);
+    assert!(fast_rooms < safe_rooms && safe_rooms < bounty_rooms);
+    assert_eq!(fast_hazards, safe_hazards);
+    assert!(safe_hazards < bounty_hazards);
+    assert!(fast_loot < safe_loot && safe_loot < bounty_loot);
+    assert_eq!(
+        [fast_loot, safe_loot, bounty_loot],
+        [
+            LootValue {
+                heirloom: 3_937_500,
+                wealth: 19_500_000
+            },
+            LootValue {
+                heirloom: 11_812_500,
+                wealth: 63_750_000
+            },
+            LootValue {
+                heirloom: 32_812_500,
+                wealth: 36_750_000
+            },
+        ]
+    );
 }

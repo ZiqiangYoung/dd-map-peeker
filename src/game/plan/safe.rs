@@ -1,45 +1,55 @@
 //! Maximize loot after minimizing threats and hand digging.
 
-use super::curio_loot::CurioLoot;
-use super::search::{Inventory, Problem, SafePlans, baselines, resolve_start, subsets};
-use super::{MapTopology, PartyPosition, PartyState, QuestGoal, RoutePlan};
+use std::cmp::Reverse;
 
-pub(super) fn plan_safe_max_profit(
-    map: &MapTopology,
-    quest: &QuestGoal,
-    position: &PartyPosition,
-    party: &PartyState,
-) -> Option<RoutePlan> {
-    let problem = Problem::new(map, quest, resolve_start(map, position)?);
-    let all = baselines(&problem);
-    all.first()?;
-    let loot = CurioLoot::new(map, quest, party);
-    let mut plans = SafePlans::new(Inventory::new(&problem, party, &loot));
+use super::RoutePlan;
+use super::problem::Problem;
+use super::search::{Allocation, MinSet, solve_tours, subsets, visit_assignments};
 
-    for mut baseline in all {
+pub(super) fn solve(problem: &Problem) -> RoutePlan {
+    let inventory = &problem.inventory;
+    let mut stock = inventory.amounts.clone();
+    let mut picks = Vec::with_capacity(inventory.curios.len());
+    let mut best = MinSet::default();
+
+    // Hazard count is fixed across all minimum baselines.
+    for baseline in &problem.baselines {
+        let mut allowed = baseline.allowed.clone();
         subsets(
             &problem.obstacles,
-            &mut baseline.allowed,
+            &mut allowed,
             0,
             &mut |mask, obstacles| {
                 let tree = problem.bfs(problem.start, mask);
-                if problem.feasible(&tree) {
-                    plans.enumerate(mask, &tree, obstacles);
+                if !problem.feasible(&tree) {
+                    return;
                 }
+                visit_assignments(
+                    inventory,
+                    &tree,
+                    &mut stock,
+                    &mut picks,
+                    |shovels_left, picks, loot| {
+                        let hand_digs = obstacles.saturating_sub(shovels_left);
+                        best.push_with((hand_digs, Reverse(loot)), || {
+                            Allocation::new(mask, obstacles, shovels_left, picks, loot)
+                        });
+                    },
+                );
             },
         );
     }
-    plans.finish(&problem)
+
+    solve_tours(problem, &best.into_values(), |i, mask| problem.bfs(i, mask))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::plan_safe_max_profit;
     use crate::game::model::{Knowledge, TileContent::*};
-    use crate::game::routing::{PlanMode, RoutePlan, test_support::*};
+    use crate::game::plan::{PlanMode, RoutePlan, tests::*};
 
     fn plan(raid: &Raid) -> RoutePlan {
-        raid.run(plan_safe_max_profit).expect("feasible safe raid")
+        raid.run(PlanMode::Safe).expect("feasible safe raid")
     }
 
     #[test]
@@ -48,17 +58,17 @@ mod tests {
             &[Empty, QuestRoom, Battle, Curio],
             &[(0, 1), (0, 2), (2, 3)],
         );
-        raid.map.nodes[3].is_room = true;
+        raid.nodes[3].is_room = true;
         raid.curio(3, "heirloom_chest");
         raid.supply("skeleton_key", 1);
         assert_eq!(path(&plan(&raid)), [0, 1]);
-        raid.map.nodes[2].content = Trap;
+        raid.nodes[2].content = Trap;
         for knowledge in [Knowledge::Unexplored, Knowledge::Hidden] {
-            raid.map.nodes[2].knowledge = knowledge;
+            raid.nodes[2].knowledge = knowledge;
             assert_eq!(path(&plan(&raid)), [0, 1]);
         }
         for knowledge in [Knowledge::Scouted, Knowledge::Visited] {
-            raid.map.nodes[2].knowledge = knowledge;
+            raid.nodes[2].knowledge = knowledge;
             let result = plan(&raid);
             assert_eq!(path(&result), [0, 1, 0, 2, 3]);
             assert_eq!(
@@ -122,8 +132,8 @@ mod tests {
         let mut raid = Raid::line(&[Empty, Curio, Curio, Obstacle, QuestRoom, SecretTreasure]);
         raid.curio(1, "locked_display_cabinet");
         raid.curio(2, "heirloom_chest");
-        raid.map.nodes[5].is_room = true;
-        raid.map.nodes[5].is_secret = true;
+        raid.nodes[5].is_room = true;
+        raid.nodes[5].is_secret = true;
         raid.supply("skeleton_key", 1);
         raid.supply("antivenom", 1);
         raid.supply("shovel", 1);
@@ -179,7 +189,7 @@ mod tests {
     #[test]
     fn completed_quest_still_visits_free_loot_rooms() {
         let mut raid = Raid::line(&[Empty, Curio]);
-        raid.map.nodes[1].is_room = true;
+        raid.nodes[1].is_room = true;
         let idle = plan(&raid);
         assert_eq!(path(&idle), [0]);
         assert!(idle.actions.is_empty());
@@ -189,29 +199,26 @@ mod tests {
 
     #[test]
     fn gather_and_activate_reserve_quest_supplies() {
-        check_gather_and_activate(plan_safe_max_profit);
+        check_gather_and_activate(PlanMode::Safe);
     }
 
     #[test]
     fn cleanse_and_kill_match_different_battles() {
-        check_cleanse_and_kill(plan_safe_max_profit);
+        check_cleanse_and_kill(PlanMode::Safe);
     }
 
     #[test]
     fn explore_counts_visited_rooms_and_rounds_up() {
-        check_exploration(plan_safe_max_profit);
+        check_exploration(PlanMode::Safe);
     }
 
     #[test]
     fn missing_start_or_unreachable_goal_has_no_plan() {
-        check_invalid_inputs(plan_safe_max_profit);
+        check_invalid_inputs(PlanMode::Safe);
     }
 
     #[test]
     fn matches_the_minimum_threat_walk_oracle() {
-        assert_eq!(
-            check_walk_oracle(PlanMode::SafeMaxProfit, &[&[0, 2, 5]]),
-            96
-        );
+        assert_eq!(check_walk_oracle(PlanMode::Safe, &[&[0, 2, 5]]), 96);
     }
 }

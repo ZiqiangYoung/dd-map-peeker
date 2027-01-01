@@ -5,12 +5,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::ops::Add;
 
-use super::curio_loot::{CurioLoot, LootValue};
-use super::search::{
-    Candidate, Distance, Interaction, Inventory, Problem, Tree, baselines, enumerate_curios,
-    finish_plans, resolve_start, subsets,
-};
-use super::{MapTopology, PartyPosition, PartyState, QuestGoal, RoutePlan};
+use super::RoutePlan;
+use super::loot::LootValue;
+use super::problem::{CurioPick, Problem};
+use super::search::{Allocation, Distance, Tree, solve_tours, subsets, visit_assignments};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 struct Leg {
@@ -19,6 +17,15 @@ struct Leg {
 }
 
 impl Distance for Leg {
+    type RoomCost = usize;
+
+    fn room_cost(problem: &Problem, path: &[usize]) -> usize {
+        path[1..]
+            .iter()
+            .filter(|&&i| problem.nodes[i].is_room)
+            .count()
+    }
+
     const MAX: Self = Self {
         room_visits: usize::MAX,
         steps: usize::MAX,
@@ -49,16 +56,16 @@ fn earlier_prefix(mut a: usize, mut b: usize, parent: &[usize]) -> bool {
     earlier
 }
 
-fn dijkstra(map: &MapTopology, source: usize, allowed: &[bool]) -> Tree<Leg> {
-    let mut distance = vec![Leg::MAX; map.nodes.len()];
-    let mut parent = vec![usize::MAX; map.nodes.len()];
+fn dijkstra(problem: &Problem, source: usize, allowed: &[bool]) -> Tree<Leg> {
+    let mut distance = vec![Leg::MAX; problem.nodes.len()];
+    let mut parent = vec![usize::MAX; problem.nodes.len()];
     distance[source] = Leg::default();
     let mut queue = BinaryHeap::from([Reverse((distance[source], source))]);
     while let Some(Reverse((cost, u))) = queue.pop() {
         if cost != distance[u] {
             continue;
         }
-        for &v in &map.adj[u] {
+        for &v in &problem.adj[u] {
             if !allowed[v] {
                 continue;
             }
@@ -66,7 +73,7 @@ fn dijkstra(map: &MapTopology, source: usize, allowed: &[bool]) -> Tree<Leg> {
             // arrival once and never charges the initial position.
             let next = cost
                 + Leg {
-                    room_visits: usize::from(map.nodes[v].is_room),
+                    room_visits: usize::from(problem.nodes[v].is_room),
                     steps: 1,
                 };
             if next < distance[v] {
@@ -85,53 +92,40 @@ fn dijkstra(map: &MapTopology, source: usize, allowed: &[bool]) -> Tree<Leg> {
 struct Assignment {
     value: LootValue,
     supplies: usize,
-    taken: Vec<Interaction>,
-    shovels: usize,
+    picks: Vec<CurioPick>,
+    shovels_left: usize,
 }
 
-pub(super) fn plan_fastest_quest(
-    map: &MapTopology,
-    quest: &QuestGoal,
-    position: &PartyPosition,
-    party: &PartyState,
-) -> Option<RoutePlan> {
-    let problem = Problem::new(map, quest, resolve_start(map, position)?);
-    let all = baselines(&problem);
-    all.first()?;
-    let loot = CurioLoot::new(map, quest, party);
-    let mut inventory = Inventory::new(&problem, party, &loot);
-    let mut taken = Vec::with_capacity(inventory.curios.len());
+pub(super) fn solve(problem: &Problem) -> RoutePlan {
+    let inventory = &problem.inventory;
+    let mut stock = inventory.amounts.clone();
+    let mut picks = Vec::with_capacity(inventory.curios.len());
     let mut min_digs = usize::MAX;
     let mut candidates = Vec::new();
 
-    for mut baseline in all {
+    for baseline in &problem.baselines {
+        let mut allowed = baseline.allowed.clone();
         subsets(
             &problem.obstacles,
-            &mut baseline.allowed,
+            &mut allowed,
             0,
             &mut |mask, obstacles| {
                 let tree = problem.bfs(problem.start, mask);
                 if !problem.feasible(&tree) {
                     return;
                 }
-                let curios: Vec<_> = inventory
-                    .curios
-                    .iter()
-                    .filter(|c| tree.reaches(c.node))
-                    .collect();
                 // Within this mask a fixed set of looted nodes has the same
                 // possible walks for every supply assignment. The enumeration
                 // visits curios in node order, so the key is already canonical.
                 let mut groups: BTreeMap<Vec<usize>, Assignment> = BTreeMap::new();
-                let mut nodes = Vec::with_capacity(curios.len());
-                enumerate_curios(
-                    &curios,
-                    &mut inventory.amounts,
-                    &mut taken,
-                    LootValue::default(),
-                    &mut |stock, taken, value| {
-                        let shovels = stock[inventory.shovel];
-                        let digs = obstacles.saturating_sub(shovels);
+                let mut nodes = Vec::with_capacity(inventory.curios.len());
+                visit_assignments(
+                    inventory,
+                    &tree,
+                    &mut stock,
+                    &mut picks,
+                    |shovels_left, picks, value| {
+                        let digs = obstacles.saturating_sub(shovels_left);
                         if digs < min_digs {
                             min_digs = digs;
                             groups.clear();
@@ -141,50 +135,44 @@ pub(super) fn plan_fastest_quest(
                             return;
                         }
                         nodes.clear();
-                        nodes.extend(taken.iter().map(|&(i, _)| i));
-                        let supplies = taken.iter().filter(|(_, id)| id.is_some()).count();
+                        nodes.extend(picks.iter().map(|p| p.node));
+                        let supplies = picks.iter().filter(|p| p.supply.is_some()).count();
                         if groups.get(&nodes).is_none_or(|old| {
-                            (Reverse(value), supplies, taken)
-                                < (Reverse(old.value), old.supplies, old.taken.as_slice())
+                            (Reverse(value), supplies, picks)
+                                < (Reverse(old.value), old.supplies, old.picks.as_slice())
                         }) {
                             groups.insert(
                                 nodes.clone(),
                                 Assignment {
                                     value,
                                     supplies,
-                                    taken: taken.to_vec(),
-                                    shovels,
+                                    picks: picks.to_vec(),
+                                    shovels_left,
                                 },
                             );
                         }
                     },
                 );
-                candidates.extend(groups.into_values().map(|choice| Candidate {
+                candidates.extend(groups.into_values().map(|choice| Allocation {
                     allowed: mask.to_vec(),
                     obstacles,
-                    shovels: choice.shovels,
-                    taken: choice.taken,
-                    value: choice.value,
+                    shovels_left: choice.shovels_left,
+                    picks: choice.picks,
+                    loot: choice.value,
                 }));
             },
         );
     }
-    finish_plans(
-        &problem,
-        &candidates,
-        |i, mask| dijkstra(map, i, mask),
-        |path| path[1..].iter().filter(|&&i| map.nodes[i].is_room).count(),
-    )
+    solve_tours(problem, &candidates, |i, mask| dijkstra(problem, i, mask))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::plan_fastest_quest;
     use crate::game::model::TileContent::*;
-    use crate::game::routing::{PlanMode, RoutePlan, test_support::*};
+    use crate::game::plan::{PlanMode, RoutePlan, tests::*};
 
     fn plan(raid: &Raid) -> RoutePlan {
-        raid.run(plan_fastest_quest).expect("feasible fast raid")
+        raid.run(PlanMode::Fastest).expect("feasible fast raid")
     }
 
     #[test]
@@ -193,10 +181,10 @@ mod tests {
             &[EmptyRoom, QuestRoom, Curio, SecretTreasure],
             &[(0, 1), (0, 2), (1, 3)],
         );
-        for node in &mut raid.map.nodes {
+        for node in &mut raid.nodes {
             node.is_room = true;
         }
-        raid.map.nodes[3].is_secret = true;
+        raid.nodes[3].is_secret = true;
         raid.curio(2, "heirloom_chest");
         raid.curio(3, "secret_stash");
         raid.supply("skeleton_key", 2);
@@ -208,9 +196,9 @@ mod tests {
     #[test]
     fn skips_a_corridor_crate_that_requires_reentering_the_start_room() {
         let mut raid = Raid::line(&[Curio, EmptyRoom, Empty, QuestRoom]);
-        raid.position.current = Some(tile(1));
-        raid.map.nodes[1].is_room = true;
-        raid.map.nodes[3].is_room = true;
+        raid.start = Some(1);
+        raid.nodes[1].is_room = true;
+        raid.nodes[3].is_room = true;
         raid.curio(0, "crate");
 
         // Taking the crate would charge a return to room 1 before room 3.
@@ -222,8 +210,8 @@ mod tests {
     #[test]
     fn takes_a_corridor_crate_after_leaving_the_final_quest_room() {
         let mut raid = Raid::line(&[EmptyRoom, Empty, QuestRoom, Curio]);
-        raid.map.nodes[0].is_room = true;
-        raid.map.nodes[2].is_room = true;
+        raid.nodes[0].is_room = true;
+        raid.nodes[2].is_room = true;
         raid.curio(3, "crate");
 
         // The walk can end at the crate without returning to room 2.
@@ -238,9 +226,9 @@ mod tests {
             &[Empty, EmptyRoom, Curio, Empty, Empty, QuestRoom],
             &[(0, 1), (1, 2), (0, 3), (3, 4), (4, 5)],
         );
-        raid.map.nodes[1].is_room = true;
-        raid.map.nodes[2].curio_is_quest = true;
-        raid.map.nodes[5].is_room = true;
+        raid.nodes[1].is_room = true;
+        raid.nodes[2].curio_is_quest = true;
+        raid.nodes[5].is_room = true;
 
         // Both orders visit the same rooms. Starting with the far room
         // takes eight steps and two entries, versus seven steps and three.
@@ -249,8 +237,8 @@ mod tests {
         assert_eq!(result.actions, [objective(5), objective(2)]);
 
         // With corridor 1, both orders enter only room 5. Steps decide.
-        raid.map.nodes[1].is_room = false;
-        raid.map.nodes[1].content = Empty;
+        raid.nodes[1].is_room = false;
+        raid.nodes[1].content = Empty;
         let result = plan(&raid);
         assert_eq!(path(&result), [0, 1, 2, 1, 0, 3, 4, 5]);
         assert_eq!(result.actions, [objective(2), objective(5)]);
@@ -263,7 +251,7 @@ mod tests {
             &[(0, 1), (1, 2), (1, 3), (3, 4)],
         );
         for i in [0, 1, 2] {
-            raid.map.nodes[i].is_room = true;
+            raid.nodes[i].is_room = true;
         }
         raid.curio(1, "sack");
         raid.curio(4, "crate");
@@ -273,7 +261,7 @@ mod tests {
 
         // Returning through a corridor costs no room visit. The shortest
         // way to get both curios ends on the longer branch.
-        raid.map.nodes[1].is_room = false;
+        raid.nodes[1].is_room = false;
         let result = plan(&raid);
         assert_eq!(path(&result), [0, 1, 2, 1, 3, 4]);
         assert_eq!(result.actions, [loot(1, None), objective(2), loot(4, None)]);
@@ -285,9 +273,10 @@ mod tests {
             &[EmptyRoom, QuestRoom, QuestRoom, QuestRoom],
             &[(0, 3), (0, 2), (0, 1)],
         );
-        raid.map.nodes[0].is_room = true;
-        raid.map.nodes[1].is_room = true;
-        let from = |i| super::dijkstra(&raid.map, i, &[true; 4]);
+        raid.nodes[0].is_room = true;
+        raid.nodes[1].is_room = true;
+        let problem = raid.problem().unwrap();
+        let from = |i| super::dijkstra(&problem, i, &[true; 4]);
         assert_eq!(from(1).distance[2].room_visits, 1);
         assert_eq!(from(2).distance[1].room_visits, 2);
 
@@ -306,7 +295,7 @@ mod tests {
                 &[(0, 1), (1, 3), (0, 2), (2, 4), (4, 3)],
             );
             for i in 0..=3 {
-                raid.map.nodes[i].is_room = true;
+                raid.nodes[i].is_room = true;
             }
             raid.supply("skeleton_key", 1);
             for (crate_node, stash) in [(1, 2), (2, 1)] {
@@ -326,7 +315,7 @@ mod tests {
             &[(0, 1), (1, 4), (0, 2), (2, 3), (3, 4)],
         );
         for i in [0, 1, 4] {
-            raid.map.nodes[i].is_room = true;
+            raid.nodes[i].is_room = true;
         }
         raid.curio(1, "heirloom_chest");
         raid.supply("skeleton_key", 1);
@@ -339,11 +328,11 @@ mod tests {
             &[EmptyRoom, Battle, EmptyRoom, EmptyRoom, QuestRoom],
             &[(0, 1), (1, 4), (0, 2), (2, 3), (3, 4)],
         );
-        for node in &mut raid.map.nodes {
+        for node in &mut raid.nodes {
             node.is_room = true;
         }
         for content in [Battle, Trap, Obstacle] {
-            raid.map.nodes[1].content = content;
+            raid.nodes[1].content = content;
             assert_eq!(path(&plan(&raid)), [0, 2, 3, 4]);
         }
     }
@@ -368,7 +357,7 @@ mod tests {
             &[(0, 1), (1, 2), (2, 4), (1, 3), (3, 4)],
         );
         for i in [0, 3, 4] {
-            raid.map.nodes[i].is_room = true;
+            raid.nodes[i].is_room = true;
         }
         raid.curio(1, "shallow_grave");
         // Without a shovel an extra room avoids a dig. With one shovel the
@@ -387,8 +376,8 @@ mod tests {
     #[test]
     fn completed_quest_can_loot_start_and_corridor_but_no_new_rooms() {
         let mut raid = Raid::line(&[Curio, Curio, Curio]);
-        raid.map.nodes[0].is_room = true;
-        raid.map.nodes[2].is_room = true;
+        raid.nodes[0].is_room = true;
+        raid.nodes[2].is_room = true;
         raid.curio(2, "crate");
         let idle = plan(&raid);
         assert_eq!(path(&idle), [0]);
@@ -402,27 +391,27 @@ mod tests {
 
     #[test]
     fn gather_and_activate_reserve_quest_supplies() {
-        check_gather_and_activate(plan_fastest_quest);
+        check_gather_and_activate(PlanMode::Fastest);
     }
 
     #[test]
     fn cleanse_and_kill_match_different_battles() {
-        check_cleanse_and_kill(plan_fastest_quest);
+        check_cleanse_and_kill(PlanMode::Fastest);
     }
 
     #[test]
     fn explore_counts_visited_rooms_and_rounds_up() {
-        check_exploration(plan_fastest_quest);
+        check_exploration(PlanMode::Fastest);
     }
 
     #[test]
     fn missing_start_or_unreachable_goal_has_no_plan() {
-        check_invalid_inputs(plan_fastest_quest);
+        check_invalid_inputs(PlanMode::Fastest);
     }
 
     #[test]
     fn matches_the_walk_oracle_across_room_layouts() {
         let layouts: &[&[usize]] = &[&[0, 2, 5], &[1, 3, 4], &[0, 1, 2, 4, 5]];
-        assert_eq!(check_walk_oracle(PlanMode::FastestQuest, layouts), 288);
+        assert_eq!(check_walk_oracle(PlanMode::Fastest, layouts), 288);
     }
 }
