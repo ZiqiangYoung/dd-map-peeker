@@ -112,7 +112,7 @@ impl Raid {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Metrics {
     hand_digs: usize,
-    rooms: Option<usize>,
+    room_visits: Option<usize>,
     heirlooms: Reverse<i64>,
     wealth: Reverse<i64>,
     hazards: usize,
@@ -122,24 +122,40 @@ struct Metrics {
 }
 type Picks = Vec<(usize, LootOption)>;
 
-fn walks(map: &MapTopology, at: usize, seen: u8, steps: usize, out: &mut Vec<(u8, usize)>) {
-    let seen = seen | (1 << at);
-    if seen & (1 << 5) != 0 {
-        out.push((seen, steps));
+#[derive(Clone, Copy, Default)]
+struct Walk {
+    seen: u8,
+    steps: usize,
+    room_visits: usize,
+}
+
+fn walks(map: &MapTopology, at: usize, mut walk: Walk, out: &mut Vec<Walk>) {
+    walk.seen |= 1 << at;
+    if walk.seen & (1 << 5) != 0 {
+        out.push(walk);
     }
-    // Every walk visits a connected set. A tour of a spanning tree
-    // visits that same set in <= 2(n-1) steps, so longer walks cannot
-    // improve any metric. Enumerate every prefix through that length.
-    if steps < 2 * (map.nodes.len() - 1) {
+    // Beyond 2(n-1) traversals, edges outside a spanning tree of the walk
+    // contain a cycle. Removing that cycle preserves connectivity and degree
+    // parity, so an Euler walk with the same endpoints and visited set exists
+    // with fewer steps and no more arrivals at any node.
+    if walk.steps < 2 * (map.nodes.len() - 1) {
         for &next in &map.adj[at] {
-            walks(map, next, seen, steps + 1, out);
+            walks(
+                map,
+                next,
+                Walk {
+                    seen: walk.seen,
+                    steps: walk.steps + 1,
+                    room_visits: walk.room_visits + usize::from(map.nodes[next].is_room),
+                },
+                out,
+            );
         }
     }
 }
 
 struct Oracle<'a> {
     mode: PlanMode,
-    rooms: u8,
     raid: &'a Raid,
     loot: CurioLoot,
     hazards: u8,
@@ -149,13 +165,7 @@ struct Oracle<'a> {
 }
 
 impl<'a> Oracle<'a> {
-    fn new(mode: PlanMode, raid: &'a Raid, routes: &[(u8, usize)]) -> Self {
-        let mut rooms = 0;
-        for (i, node) in raid.map.nodes.iter().enumerate() {
-            if node.is_room {
-                rooms |= 1 << i;
-            }
-        }
+    fn new(mode: PlanMode, raid: &'a Raid, routes: &[Walk]) -> Self {
         let mut hazards = 0;
         let mut obstacles = 0;
         for (i, n) in raid.map.nodes.iter().enumerate().skip(1) {
@@ -173,11 +183,11 @@ impl<'a> Oracle<'a> {
         // component. Union the observed walks instead of running BFS.
         let minimum = routes
             .iter()
-            .map(|&(seen, _)| (seen & hazards).count_ones() as usize)
+            .map(|walk| (walk.seen & hazards).count_ones() as usize)
             .min()
             .unwrap();
         let mut reachable = BTreeMap::new();
-        for &(seen, _) in routes {
+        for &Walk { seen, .. } in routes {
             let battles = seen & hazards;
             if battles.count_ones() as usize == minimum {
                 *reachable.entry(battles).or_default() |= seen;
@@ -185,7 +195,6 @@ impl<'a> Oracle<'a> {
         }
         Self {
             mode,
-            rooms,
             raid,
             loot: CurioLoot::new(&raid.map, &raid.quest, &raid.party),
             hazards,
@@ -195,7 +204,12 @@ impl<'a> Oracle<'a> {
         }
     }
 
-    fn score(&self, seen: u8, steps: usize, picks: &Picks) -> Option<Metrics> {
+    fn score(&self, walk: Walk, picks: &Picks) -> Option<Metrics> {
+        let Walk {
+            seen,
+            steps,
+            room_visits,
+        } = walk;
         let battles = seen & self.hazards;
         let count = battles.count_ones() as usize;
         if self.mode == PlanMode::BountyRaid {
@@ -242,8 +256,7 @@ impl<'a> Oracle<'a> {
         let used = obstacles.min(shovels);
         Some(Metrics {
             hand_digs: obstacles - used,
-            rooms: (self.mode == PlanMode::FastestQuest)
-                .then_some((seen & self.rooms).count_ones() as usize),
+            room_visits: (self.mode == PlanMode::FastestQuest).then_some(room_visits),
             heirlooms: Reverse(heirlooms),
             wealth: Reverse(wealth),
             hazards: count,
@@ -253,27 +266,20 @@ impl<'a> Oracle<'a> {
         })
     }
 
-    fn assignments(
-        &self,
-        seen: u8,
-        steps: usize,
-        i: usize,
-        picks: &mut Picks,
-        best: &mut Option<Metrics>,
-    ) {
+    fn assignments(&self, walk: Walk, i: usize, picks: &mut Picks, best: &mut Option<Metrics>) {
         if i == self.raid.map.nodes.len() {
-            if let Some(metrics) = self.score(seen, steps, picks)
+            if let Some(metrics) = self.score(walk, picks)
                 && best.as_ref().is_none_or(|prev| &metrics < prev)
             {
                 *best = Some(metrics);
             }
             return;
         }
-        self.assignments(seen, steps, i + 1, picks, best);
-        if seen & (1 << i) != 0 {
+        self.assignments(walk, i + 1, picks, best);
+        if walk.seen & (1 << i) != 0 {
             for &choice in self.loot.options(&self.raid.map.nodes[i]) {
                 picks.push((i, choice));
-                self.assignments(seen, steps, i + 1, picks, best);
+                self.assignments(walk, i + 1, picks, best);
                 picks.pop();
             }
         }
@@ -314,7 +320,16 @@ impl<'a> Oracle<'a> {
                 picks.push((i, *choice));
             }
         }
-        self.score(seen, route.len() - 1, &picks)
+        let walk = Walk {
+            seen,
+            steps: route.len() - 1,
+            room_visits: route
+                .iter()
+                .skip(1)
+                .filter(|&&i| self.raid.map.nodes[i].is_room)
+                .count(),
+        };
+        self.score(walk, &picks)
             .expect("planner returned an infeasible walk")
     }
 }
@@ -349,12 +364,12 @@ pub(super) fn check_walk_oracle(mode: PlanMode, layouts: &[&[usize]]) -> usize {
                     raid.supply("shovel", shovels);
                     raid.supply("antivenom", antivenom);
                     let mut routes = Vec::new();
-                    walks(&raid.map, 0, 0, 0, &mut routes);
+                    walks(&raid.map, 0, Walk::default(), &mut routes);
                     let oracle = Oracle::new(mode, &raid, &routes);
                     let mut best = None;
                     let mut picks = Picks::new();
-                    for (seen, steps) in routes {
-                        oracle.assignments(seen, steps, 0, &mut picks, &mut best);
+                    for walk in routes {
+                        oracle.assignments(walk, 0, &mut picks, &mut best);
                     }
                     assert_eq!(
                         oracle.planner_metrics(),

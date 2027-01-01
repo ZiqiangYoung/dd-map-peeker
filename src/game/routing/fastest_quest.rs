@@ -1,9 +1,93 @@
-//! Within the minimum threat sets, minimize hand digging and distinct rooms
-//! before maximizing loot. Corridor detours do not add rooms.
+//! Minimize hand digging, then room entries, then maximize loot within the
+//! minimum threat sets. Entering a room again costs another visit.
 
-use super::curio_loot::CurioLoot;
-use super::search::{BaselinePlans, Inventory, Problem, baselines, resolve_start, subsets};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+use std::ops::Add;
+
+use super::curio_loot::{CurioLoot, LootValue};
+use super::search::{
+    Candidate, Distance, Interaction, Inventory, Problem, Tree, baselines, enumerate_curios,
+    finish_plans, resolve_start, subsets,
+};
 use super::{MapTopology, PartyPosition, PartyState, QuestGoal, RoutePlan};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+struct Leg {
+    room_visits: usize,
+    steps: usize,
+}
+
+impl Distance for Leg {
+    const MAX: Self = Self {
+        room_visits: usize::MAX,
+        steps: usize::MAX,
+    };
+}
+
+impl Add for Leg {
+    type Output = Self;
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        Self {
+            room_visits: self.room_visits + other.room_visits,
+            steps: self.steps + other.steps,
+        }
+    }
+}
+
+// Equal-cost predecessors have equal depth. Compare the first different
+// node after their common prefix, even if the graph's adjacency is unsorted.
+fn earlier_prefix(mut a: usize, mut b: usize, parent: &[usize]) -> bool {
+    let mut earlier = false;
+    while a != b {
+        earlier = a < b;
+        a = parent[a];
+        b = parent[b];
+    }
+    earlier
+}
+
+fn dijkstra(map: &MapTopology, source: usize, allowed: &[bool]) -> Tree<Leg> {
+    let mut distance = vec![Leg::MAX; map.nodes.len()];
+    let mut parent = vec![usize::MAX; map.nodes.len()];
+    distance[source] = Leg::default();
+    let mut queue = BinaryHeap::from([Reverse((distance[source], source))]);
+    while let Some(Reverse((cost, u))) = queue.pop() {
+        if cost != distance[u] {
+            continue;
+        }
+        for &v in &map.adj[u] {
+            if !allowed[v] {
+                continue;
+            }
+            // Charge the destination only, so joining legs counts each
+            // arrival once and never charges the initial position.
+            let next = cost
+                + Leg {
+                    room_visits: usize::from(map.nodes[v].is_room),
+                    steps: 1,
+                };
+            if next < distance[v] {
+                distance[v] = next;
+                parent[v] = u;
+                queue.push(Reverse((next, v)));
+            } else if next == distance[v] && earlier_prefix(u, parent[v], &parent) {
+                // All predecessors have strictly smaller costs than v.
+                parent[v] = u;
+            }
+        }
+    }
+    Tree { distance, parent }
+}
+
+struct Assignment {
+    value: LootValue,
+    supplies: usize,
+    taken: Vec<Interaction>,
+    shovels: usize,
+}
 
 pub(super) fn plan_fastest_quest(
     map: &MapTopology,
@@ -15,8 +99,10 @@ pub(super) fn plan_fastest_quest(
     let all = baselines(&problem);
     all.first()?;
     let loot = CurioLoot::new(map, quest, party);
-    let mut plans = BaselinePlans::new(Inventory::new(&problem, party, &loot));
-    let start_rooms = usize::from(map.nodes[problem.start].is_room);
+    let mut inventory = Inventory::new(&problem, party, &loot);
+    let mut taken = Vec::with_capacity(inventory.curios.len());
+    let mut min_digs = usize::MAX;
+    let mut candidates = Vec::new();
 
     for mut baseline in all {
         subsets(
@@ -24,31 +110,71 @@ pub(super) fn plan_fastest_quest(
             &mut baseline.allowed,
             0,
             &mut |mask, obstacles| {
-                if !problem.feasible(&problem.bfs(problem.start, mask)) {
+                let tree = problem.bfs(problem.start, mask);
+                if !problem.feasible(&tree) {
                     return;
                 }
-                // Only toggle rooms already open under this hazard/obstacle mask.
-                // The last subset includes all of them, restoring the outer mask.
-                let open_rooms: Vec<_> = map
-                    .nodes
+                let curios: Vec<_> = inventory
+                    .curios
                     .iter()
-                    .enumerate()
-                    .filter_map(|(i, node)| {
-                        (i != problem.start && node.is_room && mask[i]).then_some(i)
-                    })
+                    .filter(|c| tree.reaches(c.node))
                     .collect();
-                subsets(&open_rooms, mask, 0, &mut |allowed, rooms| {
-                    let tree = problem.bfs(problem.start, allowed);
-                    if problem.feasible(&tree)
-                        && open_rooms.iter().all(|&i| !allowed[i] || tree.reaches(i))
-                    {
-                        plans.enumerate(allowed, &tree, obstacles, Some(rooms + start_rooms));
-                    }
-                });
+                // Within this mask a fixed set of looted nodes has the same
+                // possible walks for every supply assignment. The enumeration
+                // visits curios in node order, so the key is already canonical.
+                let mut groups: BTreeMap<Vec<usize>, Assignment> = BTreeMap::new();
+                let mut nodes = Vec::with_capacity(curios.len());
+                enumerate_curios(
+                    &curios,
+                    &mut inventory.amounts,
+                    &mut taken,
+                    LootValue::default(),
+                    &mut |stock, taken, value| {
+                        let shovels = stock[inventory.shovel];
+                        let digs = obstacles.saturating_sub(shovels);
+                        if digs < min_digs {
+                            min_digs = digs;
+                            groups.clear();
+                            candidates.clear();
+                        }
+                        if digs != min_digs {
+                            return;
+                        }
+                        nodes.clear();
+                        nodes.extend(taken.iter().map(|&(i, _)| i));
+                        let supplies = taken.iter().filter(|(_, id)| id.is_some()).count();
+                        if groups.get(&nodes).is_none_or(|old| {
+                            (Reverse(value), supplies, taken)
+                                < (Reverse(old.value), old.supplies, old.taken.as_slice())
+                        }) {
+                            groups.insert(
+                                nodes.clone(),
+                                Assignment {
+                                    value,
+                                    supplies,
+                                    taken: taken.to_vec(),
+                                    shovels,
+                                },
+                            );
+                        }
+                    },
+                );
+                candidates.extend(groups.into_values().map(|choice| Candidate {
+                    allowed: mask.to_vec(),
+                    obstacles,
+                    shovels: choice.shovels,
+                    taken: choice.taken,
+                    value: choice.value,
+                }));
             },
         );
     }
-    plans.finish(&problem)
+    finish_plans(
+        &problem,
+        &candidates,
+        |i, mask| dijkstra(map, i, mask),
+        |path| path[1..].iter().filter(|&&i| map.nodes[i].is_room).count(),
+    )
 }
 
 #[cfg(test)]
@@ -80,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_corridor_detours_and_counts_a_revisited_room_only_once() {
+    fn rejects_loot_that_requires_reentering_the_junction_room() {
         let mut raid = Raid::new(
             &[EmptyRoom, Curio, QuestRoom, Empty, Curio],
             &[(0, 1), (1, 2), (1, 3), (3, 4)],
@@ -91,10 +217,32 @@ mod tests {
         raid.curio(1, "sack");
         raid.curio(4, "crate");
         let result = plan(&raid);
-        // Taking the branch after the objective is shorter, but the junction
-        // room is still visited twice and its sack may only be looted once.
+        assert_eq!(path(&result), [0, 1, 2]);
+        assert_eq!(result.actions, [loot(1, None), objective(2)]);
+
+        // Returning through a corridor costs no room visit. The shortest
+        // way to get both curios ends on the longer branch.
+        raid.map.nodes[1].is_room = false;
+        let result = plan(&raid);
         assert_eq!(path(&result), [0, 1, 2, 1, 3, 4]);
         assert_eq!(result.actions, [loot(1, None), objective(2), loot(4, None)]);
+    }
+
+    #[test]
+    fn three_stop_orders_charge_room_arrivals_in_each_direction() {
+        let mut raid = Raid::new(
+            &[EmptyRoom, QuestRoom, QuestRoom, QuestRoom],
+            &[(0, 3), (0, 2), (0, 1)],
+        );
+        raid.map.nodes[0].is_room = true;
+        raid.map.nodes[1].is_room = true;
+        let from = |i| super::dijkstra(&raid.map, i, &[true; 4]);
+        assert_eq!(from(1).distance[2].room_visits, 1);
+        assert_eq!(from(2).distance[1].room_visits, 2);
+
+        // All six orders enter the start twice and node 1 once. Reusing
+        // the forward cost for a reverse leg would break this tie.
+        assert_eq!(path(&plan(&raid)), [0, 1, 0, 2, 0, 3]);
     }
 
     #[test]
@@ -135,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_room_subsets_cannot_reopen_blocked_hazards_or_obstacles() {
+    fn fewer_entries_cannot_justify_extra_hazards_or_hand_digs() {
         let mut raid = Raid::new(
             &[EmptyRoom, Battle, EmptyRoom, EmptyRoom, QuestRoom],
             &[(0, 1), (1, 4), (0, 2), (2, 3), (3, 4)],

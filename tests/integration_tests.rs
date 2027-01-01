@@ -1122,6 +1122,7 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
         assert!(map.adj[pair[0]].contains(&pair[1]), "invalid edge {pair:?}");
     }
 
+    let room_visits = path[1..].iter().filter(|&&i| map.nodes[i].is_room).count();
     let mut rooms = 0;
     let mut battles = 0;
     let mut traps = 0;
@@ -1199,7 +1200,15 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
     let actual = (path.len() - 1, rooms, battles, curios.len());
     match mode {
         PlanMode::FastestQuest => {
-            assert_eq!(actual, (45, 5, 4, 5));
+            assert_eq!(actual, (39, 5, 4, 4));
+            assert_eq!(room_visits, 6);
+            assert!(!path[1..].contains(&path[0]), "reentered rm_b");
+            assert!(
+                !plan
+                    .path
+                    .iter()
+                    .any(|t| t.area_id == "cr_h" && t.tile_index == 2)
+            );
             assert!(keys.is_empty());
         }
         PlanMode::SafeMaxProfit => {
