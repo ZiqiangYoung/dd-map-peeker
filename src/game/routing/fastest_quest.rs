@@ -206,6 +206,57 @@ mod tests {
     }
 
     #[test]
+    fn skips_a_corridor_crate_that_requires_reentering_the_start_room() {
+        let mut raid = Raid::line(&[Curio, EmptyRoom, Empty, QuestRoom]);
+        raid.position.current = Some(tile(1));
+        raid.map.nodes[1].is_room = true;
+        raid.map.nodes[3].is_room = true;
+        raid.curio(0, "crate");
+
+        // Taking the crate would charge a return to room 1 before room 3.
+        let result = plan(&raid);
+        assert_eq!(path(&result), [1, 2, 3]);
+        assert_eq!(result.actions, [objective(3)]);
+    }
+
+    #[test]
+    fn takes_a_corridor_crate_after_leaving_the_final_quest_room() {
+        let mut raid = Raid::line(&[EmptyRoom, Empty, QuestRoom, Curio]);
+        raid.map.nodes[0].is_room = true;
+        raid.map.nodes[2].is_room = true;
+        raid.curio(3, "crate");
+
+        // The walk can end at the crate without returning to room 2.
+        let result = plan(&raid);
+        assert_eq!(path(&result), [0, 1, 2, 3]);
+        assert_eq!(result.actions, [objective(2), loot(3, None)]);
+    }
+
+    #[test]
+    fn corridor_start_visits_the_farther_objective_first_to_avoid_room_reentry() {
+        let mut raid = Raid::new(
+            &[Empty, EmptyRoom, Curio, Empty, Empty, QuestRoom],
+            &[(0, 1), (1, 2), (0, 3), (3, 4), (4, 5)],
+        );
+        raid.map.nodes[1].is_room = true;
+        raid.map.nodes[2].curio_is_quest = true;
+        raid.map.nodes[5].is_room = true;
+
+        // Both orders visit the same rooms. Starting with the far room
+        // takes eight steps and two entries, versus seven steps and three.
+        let result = plan(&raid);
+        assert_eq!(path(&result), [0, 3, 4, 5, 4, 3, 0, 1, 2]);
+        assert_eq!(result.actions, [objective(5), objective(2)]);
+
+        // With corridor 1, both orders enter only room 5. Steps decide.
+        raid.map.nodes[1].is_room = false;
+        raid.map.nodes[1].content = Empty;
+        let result = plan(&raid);
+        assert_eq!(path(&result), [0, 1, 2, 1, 0, 3, 4, 5]);
+        assert_eq!(result.actions, [objective(2), objective(5)]);
+    }
+
+    #[test]
     fn rejects_loot_that_requires_reentering_the_junction_room() {
         let mut raid = Raid::new(
             &[EmptyRoom, Curio, QuestRoom, Empty, Curio],
