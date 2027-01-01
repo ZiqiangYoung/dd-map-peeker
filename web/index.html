@@ -115,38 +115,38 @@
           <div class="plan-menu-head">
             <div class="plan-menu-heading">
               <div class="plan-menu-title">自动寻路策略</div>
-              <div class="plan-menu-hint">暂时无法生成路线</div>
+              <div class="plan-menu-hint">按当前位置与背包补给实时规划</div>
             </div>
             <button id="planMenuClose" class="icon-close-btn sm" type="button" aria-label="关闭策略菜单">✕</button>
           </div>
           <div class="plan-menu-list" role="radiogroup" aria-label="寻路策略">
-            <button class="plan-option fastest" type="button" data-plan-option="fastest_quest">
+            <button class="plan-option fastest" type="button" data-plan-option="fastest">
               <span class="plan-opt-ico">⚡</span>
               <span class="plan-opt-body">
                 <span class="plan-opt-title-row">
                   <span class="plan-opt-name">速通撤离</span>
                 </span>
-                <span class="plan-opt-desc">待重新设计</span>
+                <span class="plan-opt-desc">最低威胁与徒手挖障下尽量少进房间（重复进入亦计数），仅顺路搜刮安全奇物</span>
               </span>
               <span class="plan-opt-check" aria-hidden="true">✓</span>
             </button>
-            <button class="plan-option profit" type="button" data-plan-option="safe_max_profit">
+            <button class="plan-option safe" type="button" data-plan-option="safe">
               <span class="plan-opt-ico">🛡</span>
               <span class="plan-opt-body">
                 <span class="plan-opt-title-row">
                   <span class="plan-opt-name">潜行搜刮</span>
                 </span>
-                <span class="plan-opt-desc">待重新设计</span>
+                <span class="plan-opt-desc">不增加任何战斗与未侦查陷阱，最大化安全奇物收益（祖产优先）</span>
               </span>
               <span class="plan-opt-check" aria-hidden="true">✓</span>
             </button>
-            <button class="plan-option bounty" type="button" data-plan-option="bounty_raid">
+            <button class="plan-option bounty" type="button" data-plan-option="bounty">
               <span class="plan-opt-ico">⚔</span>
               <span class="plan-opt-body">
                 <span class="plan-opt-title-row">
                   <span class="plan-opt-name">赏金攻坚</span>
                 </span>
-                <span class="plan-opt-desc">待重新设计</span>
+                <span class="plan-opt-desc">每多遇 1 处威胁至少换取 1 处房间或 2 处走廊奇物，最大化安全奇物收益</span>
               </span>
               <span class="plan-opt-check" aria-hidden="true">✓</span>
             </button>

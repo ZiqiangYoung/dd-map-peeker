@@ -205,7 +205,7 @@ async fn web_router_serves_frontend_state_plan_and_assets() {
     assert!(html.contains("id=\"btnKeepAwake\""));
     assert!(html.contains("id=\"planSupplies\""));
     assert!(!html.contains(r#"id="inspectRoute""#));
-    for mode in ["fastest_quest", "safe_max_profit", "bounty_raid"] {
+    for mode in ["fastest", "safe", "bounty"] {
         assert!(html.contains(&format!(r#"data-plan-option="{mode}""#)));
     }
     assert!(html.contains("/static/style.css"));
@@ -363,9 +363,9 @@ async fn web_router_serves_frontend_state_plan_and_assets() {
     for (uri, expected) in [
         ("/api/route", StatusCode::NOT_FOUND),
         ("/api/route?to=sec0", StatusCode::NOT_FOUND),
-        ("/api/plan?mode=fastest_quest", StatusCode::OK),
-        ("/api/plan?mode=safe_max_profit", StatusCode::OK),
-        ("/api/plan?mode=bounty_raid", StatusCode::OK),
+        ("/api/plan?mode=fastest", StatusCode::OK),
+        ("/api/plan?mode=safe", StatusCode::OK),
+        ("/api/plan?mode=bounty", StatusCode::OK),
         ("/api/plan", StatusCode::BAD_REQUEST),
         ("/api/plan?mode=unknown", StatusCode::BAD_REQUEST),
     ] {
@@ -910,9 +910,9 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
 
     let snap = build_demo_expedition();
     let wire_mode = match mode {
-        PlanMode::Fastest => "fastest_quest",
-        PlanMode::Safe => "safe_max_profit",
-        PlanMode::Bounty => "bounty_raid",
+        PlanMode::Fastest => "fastest",
+        PlanMode::Safe => "safe",
+        PlanMode::Bounty => "bounty",
     };
     assert_eq!(serde_json::to_value(mode).unwrap(), wire_mode);
     let uri = format!("/api/plan?mode={wire_mode}");

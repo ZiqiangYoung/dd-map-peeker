@@ -12,12 +12,10 @@ use serde::{Deserialize, Serialize};
 use super::model::ExpeditionSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlanMode {
-    #[serde(rename = "fastest_quest")]
     Fastest,
-    #[serde(rename = "safe_max_profit")]
     Safe,
-    #[serde(rename = "bounty_raid")]
     Bounty,
 }
 

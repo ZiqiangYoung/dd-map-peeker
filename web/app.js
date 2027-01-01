@@ -112,7 +112,7 @@
     selectedTileIndex: 0,
 
     // Auto-plan state
-    autoPlanMode: null, // "fastest_quest" | "safe_max_profit" | "bounty_raid" | null
+    autoPlanMode: null, // "fastest" | "safe" | "bounty" | null
     autoPlan: null,
     planExpanded: false,
     planMinimized: false,
@@ -1818,10 +1818,10 @@
   // =========================================================================
 
   const PLAN_MODE_META = {
-    fastest_quest: {
+    fastest: {
       icon: "⚡",
       name: "速通撤离",
-      tagline: "策略待重新设计",
+      tagline: "最低威胁 · 最少进房",
       forwardStroke: "rgba(248, 206, 86, 0.96)",
       backtrackStroke: "rgba(255, 162, 74, 0.95)",
       turnFill: "rgba(56, 30, 10, 0.96)",
@@ -1829,10 +1829,10 @@
       turnGlyph: "#ffe0b2",
       badgeFill: "#f5cc58",
     },
-    safe_max_profit: {
+    safe: {
       icon: "🛡",
       name: "潜行搜刮",
-      tagline: "策略待重新设计",
+      tagline: "零额外威胁 · 收益最大化",
       forwardStroke: "rgba(86, 224, 170, 0.96)",
       backtrackStroke: "rgba(116, 208, 255, 0.95)",
       turnFill: "rgba(18, 46, 58, 0.96)",
@@ -1840,10 +1840,10 @@
       turnGlyph: "#c8eeff",
       badgeFill: "#56d9a8",
     },
-    bounty_raid: {
+    bounty: {
       icon: "⚔",
       name: "赏金攻坚",
-      tagline: "策略待重新设计",
+      tagline: "按收益阈值破敌搜刮",
       forwardStroke: "rgba(255, 120, 74, 0.97)",
       backtrackStroke: "rgba(244, 170, 255, 0.95)",
       turnFill: "rgba(54, 20, 38, 0.96)",
@@ -1854,7 +1854,7 @@
   };
 
   function getPlanModeMeta(mode) {
-    return PLAN_MODE_META[mode] || PLAN_MODE_META.fastest_quest;
+    return PLAN_MODE_META[mode] || PLAN_MODE_META.fastest;
   }
 
   function drawerPlanCaptionText(mode) {
@@ -2077,8 +2077,8 @@
     }
 
     const meta = getPlanModeMeta(state.autoPlanMode);
-    el.planCard.classList.toggle("mode-profit", state.autoPlanMode === "safe_max_profit");
-    el.planCard.classList.toggle("mode-bounty", state.autoPlanMode === "bounty_raid");
+    el.planCard.classList.toggle("mode-safe", state.autoPlanMode === "safe");
+    el.planCard.classList.toggle("mode-bounty", state.autoPlanMode === "bounty");
     el.planCard.classList.toggle("minimized", state.planMinimized);
     el.planStrategyIcon.textContent = meta.icon;
     el.planStrategyName.textContent = meta.name;
@@ -3032,17 +3032,17 @@
         <div>
           <div class="section-heading">
             <span>✦ 自动寻路策略</span>
-            <span class="section-count">暂不可用</span>
+            <span class="section-count">3 种</span>
           </div>
           <div class="drawer-plan-card">
             <div class="drawer-plan-seg" role="group" aria-label="寻路策略">
-              <button class="drawer-seg-btn fastest ${state.autoPlanMode === "fastest_quest" ? "active" : ""}" type="button" data-plan-mode="fastest_quest">
+              <button class="drawer-seg-btn fastest ${state.autoPlanMode === "fastest" ? "active" : ""}" type="button" data-plan-mode="fastest">
                 <span>⚡</span><span>速通撤离</span>
               </button>
-              <button class="drawer-seg-btn profit ${state.autoPlanMode === "safe_max_profit" ? "active" : ""}" type="button" data-plan-mode="safe_max_profit">
+              <button class="drawer-seg-btn safe ${state.autoPlanMode === "safe" ? "active" : ""}" type="button" data-plan-mode="safe">
                 <span>🛡</span><span>潜行搜刮</span>
               </button>
-              <button class="drawer-seg-btn bounty ${state.autoPlanMode === "bounty_raid" ? "active" : ""}" type="button" data-plan-mode="bounty_raid">
+              <button class="drawer-seg-btn bounty ${state.autoPlanMode === "bounty" ? "active" : ""}" type="button" data-plan-mode="bounty">
                 <span>⚔</span><span>赏金攻坚</span>
               </button>
             </div>
