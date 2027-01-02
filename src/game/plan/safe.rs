@@ -12,9 +12,9 @@ pub(super) fn solve(problem: &Problem) -> RoutePlan {
     let mut picks = Vec::with_capacity(inventory.curios.len());
     let mut best = MinSet::default();
 
-    // Hazard count is fixed across all minimum baselines.
-    for baseline in &problem.baselines {
-        let mut allowed = baseline.allowed.clone();
+    // Hazard count is fixed across all minimum hazard sets.
+    for hazard_set in &problem.min_hazard_sets {
+        let mut allowed = hazard_set.allowed.clone();
         subsets(
             &problem.obstacles,
             &mut allowed,
@@ -95,7 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn equal_distance_baselines_break_ties_on_the_tile_path() {
+    fn equal_distance_min_hazard_sets_break_ties_on_the_tile_path() {
         // Both threat sets give the same stop matrix for 0 -> 3.
         let raid = Raid::new(
             &[Empty, Battle, Trap, QuestRoom],

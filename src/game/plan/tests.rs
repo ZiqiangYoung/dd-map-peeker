@@ -199,7 +199,7 @@ impl<'a> Oracle<'a> {
                 obstacles |= 1 << i;
             }
         }
-        // A full tree tour can reach every node in a baseline's
+        // A full tree tour can reach every node in a minimum hazard set's
         // component. Union the observed walks instead of running BFS.
         let minimum = routes
             .iter()

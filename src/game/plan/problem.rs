@@ -91,14 +91,19 @@ impl Goal {
         }
     }
 
-    // All obstacles are passable here. Even a zero-hazard quest has one baseline.
-    fn baselines(&self, adj: &[Vec<usize>], start: usize, hazards: &[usize]) -> Vec<Baseline> {
+    // All obstacles are passable here. Even a zero-hazard quest has one minimum hazard set.
+    fn min_hazard_sets(
+        &self,
+        adj: &[Vec<usize>],
+        start: usize,
+        hazards: &[usize],
+    ) -> Vec<MinHazardSet> {
         let mut allowed = vec![true; adj.len()];
         let mut best = MinSet::default();
         subsets(hazards, &mut allowed, 0, &mut |mask, count| {
             let tree = Tree::bfs(adj, start, mask);
             if self.feasible(&tree) {
-                best.push_with(count, || Baseline {
+                best.push_with(count, || MinHazardSet {
                     allowed: mask.to_vec(),
                     hazards: hazards.iter().copied().filter(|&i| mask[i]).collect(),
                     tree,
@@ -109,7 +114,7 @@ impl Goal {
     }
 }
 
-pub(super) struct Baseline {
+pub(super) struct MinHazardSet {
     pub allowed: Vec<bool>,
     pub hazards: Vec<usize>,
     pub tree: Tree,
@@ -122,7 +127,7 @@ pub(super) struct Problem {
     goal: Goal,
     pub hazards: Vec<usize>,
     pub obstacles: Vec<usize>,
-    pub baselines: Vec<Baseline>,
+    pub min_hazard_sets: Vec<MinHazardSet>,
     pub inventory: Inventory,
 }
 
@@ -200,8 +205,8 @@ impl Problem {
                 obstacles.push(i);
             }
         }
-        let baselines = goal.baselines(&adj, start, &hazards);
-        if baselines.is_empty() {
+        let min_hazard_sets = goal.min_hazard_sets(&adj, start, &hazards);
+        if min_hazard_sets.is_empty() {
             return None;
         }
         let inventory = Inventory::new(tiles, &goal, stock, loot);
@@ -222,7 +227,7 @@ impl Problem {
             goal,
             hazards,
             obstacles,
-            baselines,
+            min_hazard_sets,
             inventory,
         })
     }

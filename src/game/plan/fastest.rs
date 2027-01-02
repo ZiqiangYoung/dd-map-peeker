@@ -103,8 +103,8 @@ pub(super) fn solve(problem: &Problem) -> RoutePlan {
     let mut min_digs = usize::MAX;
     let mut candidates = Vec::new();
 
-    for baseline in &problem.baselines {
-        let mut allowed = baseline.allowed.clone();
+    for hazard_set in &problem.min_hazard_sets {
+        let mut allowed = hazard_set.allowed.clone();
         subsets(
             &problem.obstacles,
             &mut allowed,
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn equal_room_routes_choose_heirlooms_across_room_and_hazard_sets() {
         // With plain curios both routes share the empty hazard set. With
-        // battles each route is its own one-hazard minimum baseline.
+        // battles each route is its own one-hazard minimum set.
         for content in [Curio, BattleAndCurio] {
             let mut raid = Raid::new(
                 &[EmptyRoom, content, content, QuestRoom, Empty],

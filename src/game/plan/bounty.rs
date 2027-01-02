@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use super::RoutePlan;
-use super::problem::{Baseline, CurioPick, Problem};
+use super::problem::{CurioPick, MinHazardSet, Problem};
 use super::search::{
     Allocation, MinSet, Tree, Trip, WalkScore, best_order, subsets, visit_assignments,
 };
@@ -15,7 +15,7 @@ struct Gate<'a> {
 }
 
 impl<'a> Gate<'a> {
-    fn new(all: &'a [Baseline], allowed: &[bool], count: usize) -> Self {
+    fn new(all: &'a [MinHazardSet], allowed: &[bool], count: usize) -> Self {
         let mut trees: Vec<_> = all
             .iter()
             .filter(|m| m.hazards.iter().all(|&i| allowed[i]))
@@ -46,7 +46,7 @@ impl<'a> Gate<'a> {
 
 // Stage 1. Every feasible assignment includes the choice to skip each curio.
 fn allocations(problem: &Problem) -> Vec<Allocation> {
-    let all = &problem.baselines;
+    let all = &problem.min_hazard_sets;
     let inventory = &problem.inventory;
     let mut stock = inventory.amounts.clone();
     let mut picks = Vec::with_capacity(inventory.curios.len());
@@ -87,7 +87,7 @@ fn allocations(problem: &Problem) -> Vec<Allocation> {
 
 fn checked_walk(problem: &Problem, config: &Allocation, path: Vec<usize>) -> Option<WalkScore> {
     let (walk, seen) = WalkScore::evaluate(problem, config, path, ());
-    Gate::new(&problem.baselines, &seen, walk.hazards)
+    Gate::new(&problem.min_hazard_sets, &seen, walk.hazards)
         .passes(problem, &config.picks)
         .then_some(walk)
 }
@@ -112,7 +112,7 @@ pub(super) fn solve(problem: &Problem) -> RoutePlan {
         let order = best_order(&distances, trip.stops.len());
         let walk = checked_walk(problem, config, trip.path(&order)).or_else(|| {
             // A shortest walk can omit a hazard and thereby change which
-            // minimum baselines qualify. Realize each H exactly by adding
+            // minimum hazard sets qualify. Realize each H exactly by adding
             // its hazards and enumerating the enlarged orders.
             configs
                 .into_iter()
@@ -275,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn actual_walk_must_visit_the_baseline_that_justifies_extra_hazards() {
+    fn actual_walk_must_visit_the_min_hazard_set_that_justifies_extra_hazards() {
         // Both 1 and 2 can reach the goal alone. Rooms 5 and 6 are free
         // relative to 2. To also take corridor 7 the walk must include 1,
         // even though a shortest walk between the stops would omit it.

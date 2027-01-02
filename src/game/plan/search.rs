@@ -460,6 +460,6 @@ pub(super) fn solve_tours<D: Distance>(
             (walk, objectives, picks)
         })
         .min()
-        .expect("a feasible baseline always admits a tour");
+        .expect("a feasible minimum hazard set always admits a tour");
     problem.route(&walk.path, &objectives, picks)
 }

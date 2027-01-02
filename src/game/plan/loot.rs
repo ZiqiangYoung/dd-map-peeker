@@ -98,7 +98,7 @@ pub(super) fn crimson_court<'a>(
 impl LootTable {
     pub(super) fn new(dungeon_id: &str, difficulty: i32, crimson_court: bool) -> Self {
         // CURIO_DEFS specifies roll counts and success chances. The weights
-        // within a roll are baseline estimates. One gold or gem roll is one
+        // within a roll are nominal estimates. One gold or gem roll is one
         // pile. Ordinary trinkets, supplies and other incidental drops score 0.
         let heirloom = heirloom_roll(dungeon_id, difficulty);
         let pile = LootValue {
