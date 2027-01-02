@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
-/// Top-level error type for dd-map-peeker.
+/// Top-level error type for `dd-map-peeker`.
 #[derive(Debug, Error)]
-pub enum PeekerError {
+pub enum Error {
     #[error("无法读取文件 {path}: {source}")]
     Io {
         path: PathBuf,
@@ -24,10 +24,10 @@ pub enum PeekerError {
     NotInExpedition(PathBuf),
 
     #[error("存档数据结构缺失关键字段: {0}")]
-    InvalidSaveStructure(&'static str),
+    InvalidSave(&'static str),
 }
 
-/// Binary DSON decoder errors.
+/// Binary DSON format decoder errors.
 #[derive(Debug, Error)]
 pub enum DsonError {
     #[error("文件过小 ({len} 字节)，不是合法的 DSON 文件")]
@@ -55,4 +55,4 @@ pub enum DsonError {
     RecursionLimit { max_depth: usize },
 }
 
-pub type Result<T> = std::result::Result<T, PeekerError>;
+pub type Result<T> = std::result::Result<T, Error>;

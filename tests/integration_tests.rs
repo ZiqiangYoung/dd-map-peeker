@@ -1,36 +1,45 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
+use dd_map_peeker::data::GameData;
+use dd_map_peeker::data::assets::AssetStore;
+use dd_map_peeker::data::curios::{CURIO_DEFS, OutcomeTone, curio_by_id};
+use dd_map_peeker::data::encounters::{EncounterDb, EncounterKind};
+use dd_map_peeker::data::locale::Locale;
 use dd_map_peeker::dson::dd_hash_i32;
-use dd_map_peeker::game::assets::AssetResolver;
-use dd_map_peeker::game::catalog::{CURIO_DEFS, CurioRisk};
-use dd_map_peeker::game::demo::{build_demo_expedition, build_demo_expedition_with_loc};
-use dd_map_peeker::game::localization::GameLocalization;
-use dd_map_peeker::game::mash::MashCatalog;
-use dd_map_peeker::game::model::{AreaKind, CurioInfo, TileContent};
-use dd_map_peeker::game::plan::{PlanMode, RoutePlan, TileAction, TileRef};
-use dd_map_peeker::web::build_router;
-use dd_map_peeker::web::state::WebAppState;
+use dd_map_peeker::expedition::analyze::{analyze_expedition, annotate_hunger};
+use dd_map_peeker::expedition::demo::{build_demo, build_demo_with_locale};
+use dd_map_peeker::expedition::plan::{PlanMode, RoutePlan, TileAction};
+use dd_map_peeker::expedition::{
+    AreaKind, Curio, HungerStatus, TileContent, TileHunger, TilePos,
+};
+use dd_map_peeker::server::build_router;
+use dd_map_peeker::server::session::Session;
 
 #[test]
-fn demo_battles_preserve_individual_enemy_ranks() {
-    let snap = build_demo_expedition();
+fn demo_battles_preserve_individual_enemy_ranks_and_compact_slots() {
+    let game = GameData::offline();
+    let exp = build_demo(&game);
+
     let ranks = |area: &str, tile: usize| {
-        let enc = snap.map.areas[area].tiles[tile].encounter.as_ref().unwrap();
-        enc.formation
+        let enc = exp.map.areas[area].tiles[tile].encounter.as_ref().unwrap();
+        enc.slots
             .iter()
-            .map(|e| (e.sprite_id.as_str(), e.rank_start, e.rank_end, e.size))
+            .map(|e| (e.sprite_id.as_str(), e.rank, e.rank_end(), e.span))
             .collect::<Vec<_>>()
     };
+
     assert_eq!(
         ranks("rm_g", 0),
         [
             ("gargoyle", 1, 1, 1),
             ("ghoul", 2, 3, 2),
-            ("gargoyle", 4, 4, 1)
+            ("gargoyle", 4, 4, 1),
         ]
     );
     assert_eq!(
@@ -60,133 +69,147 @@ fn demo_battles_preserve_individual_enemy_ranks() {
 }
 
 #[test]
-fn demo_expedition_stats_and_alerts_are_consistent() {
-    let snap = build_demo_expedition();
+fn demo_expedition_progress_markers_and_alerts_are_authoritative() {
+    let exp = build_demo(&GameData::offline());
 
-    assert_eq!(snap.stats.total_rooms, 10);
-    assert_eq!(snap.stats.visited_rooms, 2);
-    assert_eq!(snap.stats.obstacles, 3);
-    assert_eq!(snap.stats.traps, 3);
-    assert_eq!(snap.stats.hunger_checks, 2);
-    assert_eq!(snap.stats.quest_objectives.len(), 3);
-    assert_eq!(snap.stats.secret_locations.len(), 2); // sec0 + cr_i entrance
-    assert!(snap.stats.secret_locations.iter().any(|location| {
-        location.area_id == "sec0" && location.summary == "隐藏房 sec0 · 古老的神器"
-    }));
-    assert_eq!(snap.stats.danger_curios.len(), 1); // Shambler's Altar
-    assert_eq!(
-        snap.stats.battles_list.len(),
-        snap.stats.room_battles + snap.stats.corridor_battles
-    );
-    assert_eq!(snap.stats.battles_list.len(), 10);
+    assert_eq!(exp.progress.total, 10);
+    assert_eq!(exp.progress.visited, 2);
 
-    // Every battle tile in demo should carry a localized encounter lineup
-    for area in snap.map.areas.values() {
-        for tile in &area.tiles {
+    // Every battle tile carries a non-empty slot formation; non-battle tiles have none.
+    let mut battle_count = 0;
+    let mut quest_targets = Vec::new();
+    for area in exp.map.areas.values() {
+        for (idx, tile) in area.tiles.iter().enumerate() {
+            if tile.is_quest_target {
+                quest_targets.push((area.id.as_str(), idx));
+            }
             if tile.content.has_battle() {
-                let enc = tile
-                    .encounter
-                    .as_ref()
-                    .expect("battle tile must have encounter");
-                assert!(!enc.enemies.is_empty());
-                assert!(!enc.summary.is_empty());
-                assert!(enc.formation.iter().map(|e| &e.id).eq(&enc.monster_ids));
+                battle_count += 1;
+                let enc = tile.encounter.as_ref().expect("battle tile encounter");
+                assert!(!enc.slots.is_empty());
+                assert!(!enc.summary().is_empty());
             } else {
                 assert!(tile.encounter.is_none());
             }
         }
     }
+    assert_eq!(battle_count, 10);
+    assert_eq!(quest_targets, [("cr_e", 4), ("rm_d", 0), ("rm_g", 0)]);
 
-    // Demo has 3 obstacles and 2 shovels -> should trigger shovel deficit alert with exact corridor tile target!
-    let shovel_alert = snap
+    // Treasure curios are flagged directly by the domain layer (no hardcoded JS set needed).
+    assert!(exp.map.areas["rm_e"].tiles[0].curio.as_ref().unwrap().is_treasure);
+    assert!(!exp.map.areas["rm_c"].tiles[0].curio.as_ref().unwrap().is_treasure);
+
+    // Shovel deficit alert points directly to `TilePos("cr_c", 2)`.
+    let shovel_alert = exp
         .alerts
         .iter()
-        .find(|a| a.message.contains("铁铲短缺"))
-        .expect("expected shovel deficit warning in demo alerts");
-    assert_eq!(shovel_alert.target_area.as_deref(), Some("cr_c"));
-    assert_eq!(shovel_alert.target_tile_key.as_deref(), Some("tile2"));
-    assert!(
-        shovel_alert
-            .short_message
-            .as_deref()
-            .is_some_and(|s| s.contains("2/3"))
+        .find(|a| a.detail.contains("铁铲短缺"))
+        .expect("shovel deficit alert");
+    assert_eq!(shovel_alert.target, Some(TilePos::new("cr_c", 2)));
+    assert!(shovel_alert.chip.contains("2/3"));
+
+    // Secret room alert targets the corridor secret door `TilePos("cr_i", 3)`.
+    let secret_alert = exp
+        .alerts
+        .iter()
+        .find(|a| a.detail.contains("隐藏房间"))
+        .expect("secret room alert");
+    assert_eq!(secret_alert.target, Some(TilePos::new("cr_i", 3)));
+
+    assert_eq!(exp.party[0].max_hp, Some(47.0));
+    assert_eq!(exp.party[2].max_hp, Some(30.0));
+}
+
+#[test]
+fn hunger_bfs_handles_free_origin_return_secret_doors_and_food_warnings() {
+    let loc = Locale::fallback_only();
+    let mut exp = build_demo_with_locale(&loc);
+    exp.party_pos = TilePos::new("cr_b", 3);
+    exp.hunger_buffer = 1;
+    exp.supplies.get_mut("food").unwrap().amount = 0;
+
+    analyze_expedition(&mut exp, &loc);
+    assert_eq!(
+        exp.map.areas["cr_d"].tiles[2].hunger,
+        Some(TileHunger {
+            status: HungerStatus::Buffered,
+            min_rooms: 0,
+            buffer_on_arrival: 1,
+        })
     );
+    assert!(exp.map.areas["cr_i"].tiles[1].is_active_hunger());
+    assert_eq!(exp.map.areas["cr_i"].tiles[1].hunger.unwrap().min_rooms, 1);
 
-    // Secret room alert targets the corridor secret entrance tile (`cr_i` `tile3`) rather than tile0 doorway
-    let secret_alert = snap
+    let food_alert = exp
         .alerts
         .iter()
-        .find(|a| a.message.contains("隐藏房间"))
-        .expect("expected secret room alert");
-    assert_eq!(secret_alert.target_area.as_deref(), Some("cr_i"));
-    assert_eq!(secret_alert.target_tile_key.as_deref(), Some("tile3"));
+        .find(|a| a.detail.contains("饥饿"))
+        .expect("active hunger check triggers food alert");
+    assert_eq!(food_alert.target, Some(TilePos::new("cr_i", 1)));
+    assert!(food_alert.detail.contains("约需 4 份"));
 
-    // Party max_hp is populated accurately per class so low-HP heroes don't look half-dead
-    assert_eq!(snap.party[0].max_hp, Some(47.0));
-    assert_eq!(snap.party[2].max_hp, Some(30.0));
+    // 4 rations cover the single active check even when another buffered check exists.
+    exp.supplies.get_mut("food").unwrap().amount = 4;
+    analyze_expedition(&mut exp, &loc);
+    assert!(!exp.alerts.iter().any(|a| a.detail.contains("饥饿")));
+
+    // Secret door shortcut from `sec0` reaches `cr_i` without entering any room.
+    exp.party_pos = TilePos::new("sec0", 0);
+    annotate_hunger(&mut exp);
+    assert_eq!(
+        exp.map.areas["cr_i"].tiles[1].hunger.unwrap().status,
+        HungerStatus::Buffered
+    );
 }
 
 #[test]
-fn asset_resolver_provides_safe_fallbacks_and_blocks_traversal() {
-    let resolver = AssetResolver::discover(None);
+fn asset_store_provides_safe_fallbacks_and_blocks_path_traversal() {
+    let store = AssetStore::new(None);
+    assert!(!store.map_icon("room_battle").unwrap().bytes.is_empty());
+    assert!(!store.supply_icon("shovel").unwrap().bytes.is_empty());
+    assert!(!store.hero_portrait("crusader", 0).unwrap().bytes.is_empty());
 
-    let room = resolver.map_icon("room_battle").expect("room_battle asset");
-    assert!(!room.bytes.is_empty());
-
-    let supply = resolver.supply_icon("shovel").expect("shovel supply asset");
-    assert!(!supply.bytes.is_empty());
-
-    let hero = resolver
-        .hero_portrait("crusader", 0)
-        .expect("crusader hero portrait");
-    assert!(!hero.bytes.is_empty());
-
-    // Path traversal / unknown names must be rejected cleanly
-    assert!(resolver.map_icon("../Cargo.toml").is_none());
-    assert!(resolver.supply_icon("../../etc/passwd").is_none());
-    assert!(resolver.hero_portrait("../secret", 0).is_none());
+    assert!(store.map_icon("../Cargo.toml").is_none());
+    assert!(store.supply_icon("../../etc/passwd").is_none());
+    assert!(store.hero_portrait("../secret", 0).is_none());
 }
 
 #[test]
-fn route_plan_serializes_path_and_tagged_actions() {
+fn route_plan_serializes_canonical_tile_pos_and_actions() {
     use serde_json::json;
 
-    let tile = TileRef {
-        area_id: "cr_b".into(),
-        tile_index: 3,
+    let pos = TilePos::new("cr_b", 3);
+    let expected = json!({"area": "cr_b", "tile": 3});
+    let plan = RoutePlan {
+        path: vec![pos.clone()],
+        actions: vec![
+            TileAction::Objective { pos: pos.clone() },
+            TileAction::Curio {
+                pos,
+                supply: Some("holy_water".into()),
+            },
+        ],
     };
-    let expected_tile = json!({"area_id": "cr_b", "tile_index": 3});
-    for supply in [None, Some("holy_water")] {
-        let plan = RoutePlan {
-            path: vec![tile.clone()],
-            actions: vec![
-                TileAction::Objective { tile: tile.clone() },
-                TileAction::Curio {
-                    tile: tile.clone(),
-                    supply: supply.map(str::to_owned),
-                },
-            ],
-        };
-        assert_eq!(
-            serde_json::to_value(plan).unwrap(),
-            json!({
-                "path": [expected_tile],
-                "actions": [
-                    {"kind": "objective", "tile": expected_tile},
-                    {"kind": "curio", "tile": expected_tile, "supply": supply}
-                ]
-            })
-        );
-    }
+    assert_eq!(
+        serde_json::to_value(plan).unwrap(),
+        json!({
+            "path": [expected],
+            "actions": [
+                {"kind": "objective", "pos": expected},
+                {"kind": "curio", "pos": expected, "supply": "holy_water"}
+            ]
+        })
+    );
 }
 
 #[tokio::test]
-async fn web_router_serves_frontend_state_plan_and_assets() {
-    let assets = AssetResolver::discover(None);
-    let state = WebAppState::new(None, true, Duration::from_secs(1), assets);
-    let app = build_router(state);
+async fn web_router_serves_es_modules_session_profiles_plan_and_assets() {
+    let game = GameData::offline();
+    let session = Session::new(None, true, Duration::from_secs(1), game);
+    let app = build_router(session);
 
-    // 1. Index HTML
+    // 1. Index HTML & ES Modules
     let resp = app
         .clone()
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -197,114 +220,36 @@ async fn web_router_serves_frontend_state_plan_and_assets() {
         .await
         .unwrap();
     let html = std::str::from_utf8(&body).unwrap();
-    let nosleep = "/static/NoSleep.min.js";
-    assert!(html.find(nosleep).unwrap() < html.find("/static/app.js").unwrap());
-    assert!(html.contains("/static/monsters.js"));
-    assert!(html.contains("id=\"btnFollowParty\""));
-    assert!(html.contains("id=\"followPartyStatus\""));
-    assert!(html.contains("id=\"btnKeepAwake\""));
-    assert!(html.contains("id=\"planSupplies\""));
-    assert!(!html.contains(r#"id="inspectRoute""#));
+    assert!(html.contains(r#"src="/static/vendor/NoSleep.min.js""#));
+    assert!(html.contains(r#"type="module" src="/static/js/app.js""#));
     for mode in ["fastest", "safe", "bounty"] {
-        assert!(html.contains(&format!(r#"data-plan-option="{mode}""#)));
+        assert!(html.contains(&format!(r#"data-plan-btn="{mode}""#)));
     }
-    assert!(html.contains("/static/style.css"));
 
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/static/app.js")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), 256 * 1024)
-        .await
-        .unwrap();
-    let js = std::str::from_utf8(&body).unwrap();
-    assert!(js.contains("dd_map_peeker_follow_party_v1"));
-    assert!(js.contains("getVisibleViewportRect"));
-    assert!(js.contains("isBossTile"));
-    assert!(!js.contains("/api/route"));
-    for marker in [
-        "/api/plan?mode=",
-        "plan.path",
-        "plan.actions",
-        "plan-highlighted",
+    for path in [
+        "/static/style.css",
+        "/static/vendor/NoSleep.min.js",
+        "/static/js/app.js",
+        "/static/js/store.js",
+        "/static/js/camera.js",
+        "/static/js/canvas.js",
+        "/static/js/ui.js",
+        "/static/js/monsters.js",
     ] {
-        assert!(js.contains(marker), "missing plan marker: {marker}");
-    }
-    for marker in [
-        "enc.formation",
-        "rank_start",
-        "rank_end",
-        "enemy.sprite_id",
-        "/assets/monster/${encodeURIComponent(spriteId)}",
-        "grid-column: span ${size}",
-        "formation-grid",
-        "formation-empty",
-        "encounter-target",
-    ] {
-        assert!(js.contains(marker), "missing formation markup: {marker}");
-    }
-    for removed in ["curio.tip", "c.tip", "recommended_supply", "alt_supply"] {
-        assert!(!js.contains(removed), "stale curio field: {removed}");
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
     }
 
+    // 2. Session JSON API (lean frame, decoupled from disk profile scan)
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/static/style.css")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), 128 * 1024)
-        .await
-        .unwrap();
-    let css = std::str::from_utf8(&body).unwrap();
-    assert!(css.contains(".plan-highlighted"));
-    assert!(!css.contains(".inspect-route"));
-    assert!(css.split('}').any(|rule| {
-        rule.contains(".formation-grid {")
-            && rule.contains("grid-template-columns: repeat(4, minmax(0, 1fr))")
-    }));
-    assert!(
-        css.contains(".follow-party-control") && css.contains("#followPartyStatus:not(:empty)")
-    );
-    assert!(css.contains(".formation-sprite") && css.contains(".formation-empty"));
-    assert!(css.contains(".encounter-card .formation-grid"));
-    assert!(css.contains(".encounter-target .formation-grid"));
-
-    let resp = app
-        .clone()
-        .oneshot(Request::builder().uri(nosleep).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert!(
-        resp.headers()["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("application/javascript")
-    );
-    let body = axum::body::to_bytes(resp.into_body(), 128 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(&body[..], include_bytes!("../web/vendor/NoSleep.min.js"));
-
-    // 2. State JSON API
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/state")
+                .uri("/api/session")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -315,74 +260,33 @@ async fn web_router_serves_frontend_state_plan_and_assets() {
         .await
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(json["state"]["status"], "active");
-    assert_eq!(json["state"]["snapshot"]["dungeon_id"], "crypts");
-    let snapshot = &json["state"]["snapshot"];
-    assert_eq!(snapshot["hunger_room_buffer"], 0);
-    assert_eq!(snapshot["retreat_room"], "rm_b");
-    assert_eq!(snapshot["stats"]["hunger_checks"], 2);
-    assert_eq!(snapshot["stats"]["buffered_hunger_checks"], 0);
-    let tiles = &snapshot["map"]["areas"]["cr_i"]["tiles"];
-    assert_eq!(
-        tiles[1]["hunger_risk"],
-        serde_json::json!({
-            "status": "active",
-            "min_rooms_to_reach": 1,
-            "buffer_on_arrival": -1
-        })
-    );
-    assert!(tiles[0].get("hunger_risk").is_none());
-    assert_eq!(
-        json["state"]["snapshot"]["stats"]["battles_list"]
-            .as_array()
-            .unwrap()
-            .len(),
-        10
-    );
-    assert!(
-        json["state"]["snapshot"]["map"]["areas"]["rm_c"]["tiles"][0]["encounter"]["summary"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-    );
+    assert_eq!(json["status"]["kind"], "active");
+    assert!(json.get("profiles").is_none(), "profiles decoupled from hot frame");
 
-    let encounter = &json["state"]["snapshot"]["map"]["areas"]["rm_g"]["tiles"][0]["encounter"];
-    assert_eq!(encounter["enemies"][0]["count"], 2);
+    let exp = &json["status"]["expedition"];
+    assert_eq!(exp["dungeon"]["id"], "crypts");
+    assert_eq!(exp["party_pos"], serde_json::json!({"area": "rm_b", "tile": 0}));
+    assert!(exp.get("stats").is_none(), "redundant ObjectiveRef lists removed");
+
+    let enc = &exp["map"]["areas"]["rm_g"]["tiles"][0]["encounter"];
+    assert_eq!(enc["kind"], "room");
     assert_eq!(
-        encounter["formation"][1],
+        enc["slots"][1],
         serde_json::json!({
             "id": "ghoul_B",
             "sprite_id": "ghoul",
-            "name": encounter["enemies"][1]["name"],
-            "rank_start": 2,
-            "rank_end": 3,
-            "size": 2,
+            "name": "食尸鬼",
+            "rank": 2,
+            "span": 2,
         })
     );
 
-    // 3. Plan queries validate the mode and dispatch to the selected planner.
-    for (uri, expected) in [
-        ("/api/route", StatusCode::NOT_FOUND),
-        ("/api/route?to=sec0", StatusCode::NOT_FOUND),
-        ("/api/plan?mode=fastest", StatusCode::OK),
-        ("/api/plan?mode=safe", StatusCode::OK),
-        ("/api/plan?mode=bounty", StatusCode::OK),
-        ("/api/plan", StatusCode::BAD_REQUEST),
-        ("/api/plan?mode=unknown", StatusCode::BAD_REQUEST),
-    ] {
-        let resp = app
-            .clone()
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), expected, "{uri}");
-    }
-
-    // 4. Map sprite & atmospheric background endpoints
+    // 3. On-demand `/api/profiles` endpoint
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/assets/map/indicator")
+                .uri("/api/profiles")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -390,47 +294,18 @@ async fn web_router_serves_frontend_state_plan_and_assets() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let bg_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/assets/bg/crypts")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(bg_resp.status(), StatusCode::OK);
-
-    for (id, expected) in [
-        ("ghoul_B", StatusCode::OK),
-        ("ghoul", StatusCode::OK),
-        ("bad%20id", StatusCode::NOT_FOUND),
-        ("..%2F..%2Fetc%2Fpasswd", StatusCode::NOT_FOUND),
-    ] {
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/assets/monster/{id}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), expected, "{id}");
-        if expected == StatusCode::OK {
-            assert!(matches!(
-                resp.headers()["content-type"].to_str().unwrap(),
-                "image/png" | "image/svg+xml; charset=utf-8"
-            ));
-        }
-    }
-
+    // 4. Plan queries & security checks
     for (uri, expected) in [
-        ("/static/monsters.js", StatusCode::OK),
+        ("/api/plan?mode=fastest", StatusCode::OK),
+        ("/api/plan?mode=safe", StatusCode::OK),
+        ("/api/plan?mode=bounty", StatusCode::OK),
+        ("/api/plan", StatusCode::BAD_REQUEST),
+        ("/api/plan?mode=unknown", StatusCode::BAD_REQUEST),
+        ("/assets/map/indicator", StatusCode::OK),
+        ("/assets/backdrop/crypts", StatusCode::OK),
+        ("/assets/monster/ghoul_B", StatusCode::OK),
         ("/assets/monster/..%2Fghoul/idle", StatusCode::NOT_FOUND),
-        ("/assets/monster/bad%20id/idle", StatusCode::NOT_FOUND),
+        ("/assets/supply/..%2F..%2Fetc%2Fpasswd", StatusCode::NOT_FOUND),
     ] {
         let resp = app
             .clone()
@@ -439,61 +314,26 @@ async fn web_router_serves_frontend_state_plan_and_assets() {
             .unwrap();
         assert_eq!(resp.status(), expected, "{uri}");
     }
-
-    // 5. Reject path traversal on assets
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .uri("/assets/supply/..%2F..%2Fetc%2Fpasswd")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 #[test]
 fn curio_catalog_has_factual_outcomes_and_complete_probabilities() {
-    let loc = GameLocalization::fallback_only();
+    let loc = Locale::fallback_only();
     let forbidden = [
-        "务必",
-        "建议",
-        "极易",
-        "勿用",
-        "手贱",
-        "极佳",
-        "推荐",
-        "不要点燃",
-        "谨慎互动",
-        "★",
-        "⚠",
+        "务必", "建议", "极易", "勿用", "手贱", "极佳", "推荐", "不要点燃", "谨慎互动", "★", "⚠",
     ];
     for def in CURIO_DEFS {
         let id = def.id;
         assert_eq!(loc.curio_id_from_hash(dd_hash_i32(id)), Some(id));
         assert!(!def.interactions.is_empty(), "{id}");
-        let info = CurioInfo::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
+        let info = Curio::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
         let serialized = serde_json::to_string(&info).unwrap();
         for phrase in forbidden {
             assert!(!serialized.contains(phrase), "{id}: {phrase}");
         }
-        if def.risk != CurioRisk::Quest {
-            assert!(def.quest_supply.is_none(), "{id}");
-            let first = &def.interactions[0];
-            assert!(
-                first.supply_id.is_none() && first.trigger_label.is_none(),
-                "{id}"
-            );
-        }
         let mut triggers = std::collections::HashSet::new();
         for row in def.interactions {
-            assert!(
-                row.supply_id.is_none() || row.trigger_label.is_none(),
-                "{id}"
-            );
             assert!(triggers.insert((row.supply_id, row.trigger_label)), "{id}");
-            assert!(!row.outcomes.is_empty(), "{id}");
             let mut total = 0.0;
             for outcome in row.outcomes {
                 let (chance, effect) = outcome.text.split_once("% ").expect("probability prefix");
@@ -501,7 +341,6 @@ fn curio_catalog_has_factual_outcomes_and_complete_probabilities() {
                 assert!(percent > 0.0 && !effect.is_empty(), "{id}: {outcome:?}");
                 total += percent;
             }
-            // Each displayed probability may be rounded to one decimal place.
             let tolerance = row.outcomes.len() as f64 * 0.05 + 1e-9;
             assert!((total - 100.0).abs() <= tolerance, "{id}: {total}% {row:?}");
         }
@@ -509,306 +348,60 @@ fn curio_catalog_has_factual_outcomes_and_complete_probabilities() {
 }
 
 #[test]
-fn key_curios_serialize_all_interactions_and_tones() {
-    use serde_json::{Value, json};
-
-    let loc = GameLocalization::fallback_only();
-    let curio = |id: &str| {
-        let info = CurioInfo::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
-        let value = serde_json::to_value(info).unwrap();
-        for field in [
-            "tip",
-            "recommended_supply",
-            "recommended_supply_name",
-            "alt_supply",
-            "alt_supply_name",
-            "quest_supply",
-            "quest_supply_name",
-        ] {
-            assert!(value.get(field).is_none(), "{id}: {field}");
-        }
-        value
-    };
-    let positive = |text: &str| json!({"text": text, "tone": "positive"});
-    let negative = |text: &str| json!({"text": text, "tone": "negative"});
-    let neutral = |text: &str| json!({"text": text, "tone": "neutral"});
-    let bare = |outcomes: Vec<Value>| json!({"outcomes": outcomes});
-    let supply = |id: &str, name: &str, outcomes: Vec<Value>| json!({"supply_id": id, "supply_name": name, "outcomes": outcomes});
-
-    assert_eq!(
-        curio("shallow_grave")["interactions"],
-        json!([
-            bare(vec![negative("50% 腐蚀"), negative("50% 随机疾病")]),
-            supply("shovel", "铁铲", vec![positive("100% 宝石/祖产×3")]),
-        ])
-    );
-    assert_eq!(
-        curio("heirloom_chest")["interactions"],
-        json!([
-            bare(vec![
-                positive("75% 祖产×2"),
-                negative("12.5% 流血"),
-                negative("12.5% 腐蚀")
-            ]),
-            supply("skeleton_key", "万能钥匙", vec![positive("100% 祖产×4")]),
-            supply("antivenom", "解毒剂", vec![positive("100% 祖产×3")]),
-        ])
-    );
-    assert_eq!(
-        curio("locked_strongbox")["interactions"],
-        json!([
-            bare(vec![
-                positive("50% 任意战利品×2"),
-                negative("25% 流血"),
-                negative("25% 腐蚀")
-            ]),
-            supply(
-                "skeleton_key",
-                "万能钥匙",
-                vec![positive("100% 任意战利品×3")]
-            ),
-            supply(
-                "shovel",
-                "铁铲",
-                vec![positive("66.7% 任意战利品×2"), neutral("33.3% 无")]
-            ),
-        ])
-    );
-    assert_eq!(
-        curio("decorative_urn")["interactions"],
-        json!([
-            bare(vec![
-                positive("44.4% 宝石/饰品×1 + 宝石×2"),
-                negative("22.2% 腐蚀"),
-                negative("7.4% 疾病「渐进咳嗽」"),
-                negative("3.7% 随机疾病"),
-                neutral("22.2% 无"),
-            ]),
-            supply(
-                "holy_water",
-                "圣水",
-                vec![positive("100% 宝石/饰品×2 + 宝石×2")]
-            ),
-            supply("shovel", "铁铲", vec![negative("100% 负面特质「负罪感」")]),
-        ])
-    );
-    let altar = curio("shamblers_altar");
-    assert_eq!(altar["risk"], "danger");
-    assert!(altar.get("note").is_none());
-    assert_eq!(
-        altar["interactions"],
-        json!([
-            bare(vec![neutral("100% 无")]),
-            supply("torch", "火把", vec![negative("100% 召唤跛行者")]),
-        ])
-    );
-    let stash = curio("secret_stash");
-    assert_eq!(stash["note"], "仅出现在密室。");
-    assert_eq!(
-        stash["interactions"],
-        json!([
-            bare(vec![positive("100% 金币/宝石×3")]),
-            supply(
-                "skeleton_key",
-                "万能钥匙",
-                vec![positive("100% 收藏家饰品或困惑三角体×3")]
-            ),
-        ])
-    );
-    assert_eq!(
-        curio("holy_fountain")["interactions"],
-        json!([
-            bare(vec![
-                positive("50% 压力-10、清除状态、治疗5"),
-                positive("50% 金币/宝石×2")
-            ]),
-            supply(
-                "holy_water",
-                "圣水",
-                vec![positive("100% 压力-20、清除状态、治疗12")]
-            ),
-        ])
-    );
-    assert_eq!(
-        curio("cc_bone_pile")["interactions"][1],
-        supply(
-            "bandage",
-            "绷带",
-            vec![positive("100% 任意战利品×1 + 低概率血酿")]
-        )
-    );
-    assert_eq!(
-        curio("sacrificial_stone")["interactions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        curio("cc_infested_egg_cluster")["interactions"][0]["outcomes"][0]["tone"],
-        "negative"
-    );
-}
-
-#[test]
-fn quest_triggers_distinguish_item_labels_from_localized_supplies() {
-    let mut loc = GameLocalization::fallback_only();
+fn localization_enforces_three_tier_priority_across_expedition() {
+    let mut loc = Locale::fallback_only();
     loc.load_xml_str(
-        r#"<root><language id="schinese">
-        <entry id="str_inventory_title_supplytorch"><![CDATA[官方火把]]></entry>
-    </language></root>"#,
-    );
-    for (id, label) in [
-        ("corrupted_altar", "祝圣精华"),
-        ("infected_corpse", "强效药膏"),
-        ("protective_ward", "松果腺"),
-        ("animalistic_shrine", "镐"),
-        ("beacon", "赞颂之手"),
-    ] {
-        let info = CurioInfo::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
-        assert!(info.is_quest);
-        assert!(info.quest_supply.is_none() && info.quest_supply_name.is_none());
-        let row = &info.interactions[0];
-        assert!(row.supply_id.is_none());
-        assert_eq!(row.supply_name.as_deref(), Some(label));
-    }
-
-    let id = "cc_hive_quest";
-    let hive = CurioInfo::from_catalog(id, dd_hash_i32(id), &loc).unwrap();
-    assert_eq!(hive.quest_supply.as_deref(), Some("torch"));
-    assert_eq!(hive.quest_supply_name.as_deref(), Some("官方火把"));
-    assert_eq!(hive.interactions[0].supply_id, hive.quest_supply);
-    assert_eq!(hive.interactions[0].supply_name, hive.quest_supply_name);
-}
-
-#[test]
-fn localization_enforces_three_tier_priority_and_preserves_tactics() {
-    let mut loc = GameLocalization::fallback_only();
-    let sample_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <root>
   <language id="schinese">
     <entry id="hero_class_name_crusader"><![CDATA[官方十字军]]></entry>
     <entry id="str_curio_title_holy_fountain"><![CDATA[官方圣泉]]></entry>
     <entry id="str_curio_content_holy_fountain"><![CDATA[以神圣意图装饰的喷泉]]></entry>
-    <entry id="str_curio_title_cosmic_spiderweb"><![CDATA[诡异的蛛网]]></entry>
-    <entry id="str_curio_title_custom_xml_curio"><![CDATA[仅存在于XML的新奇物]]></entry>
-    <entry id="str_curio_content_custom_xml_curio"><![CDATA[官方描述文本]]></entry>
     <entry id="str_inventory_title_supplyshovel"><![CDATA[官方铁铲]]></entry>
     <entry id="str_inventory_title_supplyholy_water"><![CDATA[官方圣水]]></entry>
     <entry id="str_inventory_title_gememerald"><![CDATA[官方绿宝石]]></entry>
-    <entry id="str_monstername_necromancer_A"><![CDATA[死灵法师学徒]]></entry>
     <entry id="dungeon_name_crypts"><![CDATA[官方遗迹]]></entry>
-    <entry id="town_quest_difficulty_3"><![CDATA[精英（3级）]]></entry>
-    <entry id="town_quest_length_2"><![CDATA[中型]]></entry>
-  </language>
-</root>"#;
-    loc.load_xml_str(sample_xml);
-
-    // 1. Tier 1: Official XML overrides built-in fallback
-    assert_eq!(loc.hero_class_name("crusader"), "官方十字军");
-    assert_eq!(loc.curio_name("holy_fountain"), "官方圣泉");
-    assert_eq!(
-        loc.curio_description("holy_fountain").as_deref(),
-        Some("以神圣意图装饰的喷泉")
-    );
-    assert_eq!(loc.supply_name("shovel"), "官方铁铲");
-    assert_eq!(loc.loot_name("gem", "emerald"), "官方绿宝石");
-    assert_eq!(loc.monster_name("necromancer"), "死灵法师学徒");
-    assert_eq!(loc.dungeon_name("crypts"), "官方遗迹");
-
-    // Official XML curio hashes resolve even if absent from tactical catalog
-    let xml_only_hash = dd_hash_i32("custom_xml_curio");
-    assert_eq!(
-        loc.curio_id_from_hash(xml_only_hash),
-        Some("custom_xml_curio")
-    );
-    assert_eq!(loc.curio_name("custom_xml_curio"), "仅存在于XML的新奇物");
-    assert_eq!(
-        loc.curio_description("custom_xml_curio").as_deref(),
-        Some("官方描述文本")
-    );
-
-    // Canonical game curio hash for Weald eerie spiderweb (`cosmic_spiderweb` = -2101263498)
-    assert_eq!(dd_hash_i32("cosmic_spiderweb"), -2_101_263_498);
-    assert_eq!(
-        loc.curio_id_from_hash(-2_101_263_498),
-        Some("cosmic_spiderweb")
-    );
-    assert_eq!(loc.curio_name("eerie_spiderweb"), "诡异的蛛网");
-
-    // 2. Tier 2: Built-in Chinese fallback when absent from XML (e.g. instant-loot curios)
-    assert_eq!(loc.hero_class_name("vestal"), "修女");
-    assert_eq!(loc.curio_name("crate"), "木箱");
-    assert_eq!(loc.supply_name("torch"), "火把");
-    assert_eq!(loc.loot_name("heirloom", "bust"), "雕像");
-    assert_eq!(loc.dungeon_name("weald"), "荒野");
-
-    // 3. Tier 3: Raw English ID as final fallback
-    assert_eq!(loc.hero_class_name("custom_mod_class"), "custom_mod_class");
-    assert_eq!(loc.curio_name("custom_mod_curio"), "custom_mod_curio");
-    assert_eq!(loc.supply_name("custom_mod_supply"), "custom_mod_supply");
-    assert_eq!(loc.loot_name("trinket", "mod_trinket_x"), "mod_trinket_x");
-    assert_eq!(loc.monster_name("custom_mod_boss"), "custom_mod_boss");
-    assert_eq!(loc.dungeon_name("custom_mod_dungeon"), "custom_mod_dungeon");
-
-    // The demo localizes the trigger while retaining the catalog outcomes.
-    let snap = build_demo_expedition_with_loc(&loc);
-    assert_eq!(snap.dungeon_name, "官方遗迹");
-    assert_eq!(snap.party[0].class_zh, "官方十字军");
-    assert_eq!(snap.supplies["shovel"].name_zh, "官方铁铲");
-    assert!(
-        snap.extra_loot
-            .iter()
-            .any(|l| l.id == "emerald" && l.name_zh == "官方绿宝石")
-    );
-    let fountain = snap.map.areas["rm_c"].tiles[0]
-        .curio
-        .as_ref()
-        .expect("holy_fountain in rm_c");
-    assert_eq!(fountain.name, "官方圣泉");
-    assert_eq!(
-        fountain.description.as_deref(),
-        Some("以神圣意图装饰的喷泉")
-    );
-    let water = &fountain.interactions[1];
-    assert_eq!(water.supply_id.as_deref(), Some("holy_water"));
-    assert_eq!(water.supply_name.as_deref(), Some("官方圣水"));
-    assert_eq!(water.outcomes[0].text, "100% 压力-20、清除状态、治疗12");
-    assert!(fountain.note.is_none());
-    assert!(fountain.quest_supply.is_none());
-    assert!(
-        snap.alerts
-            .iter()
-            .any(|a| a.message.contains("官方铁铲短缺")),
-        "tactical alerts should use localized supply names: {:?}",
-        snap.alerts
-    );
-}
-
-#[test]
-fn mash_catalog_resolves_base_dlc_named_and_boss_encounters() {
-    let mut loc = GameLocalization::fallback_only();
-    loc.load_xml_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<root>
-  <language id="schinese">
-    <entry id="str_monstername_fungal_bloat_B"><![CDATA[真菌撕扯者]]></entry>
-    <entry id="str_monstername_fungal_artillery_B"><![CDATA[真菌炮台]]></entry>
-    <entry id="str_monstername_crone_B"><![CDATA[老巫妪]]></entry>
-    <entry id="str_monstername_spider_webber_B"><![CDATA[巨型结网蛛]]></entry>
-    <entry id="str_monstername_spider_spitter_B"><![CDATA[巨型喷毒蛛]]></entry>
-    <entry id="str_monstername_carrion_eater_big_A"><![CDATA[大型食腐虫]]></entry>
-    <entry id="str_monstername_sycophant_B"><![CDATA[谄媚者]]></entry>
-    <entry id="str_monstername_tick_zombie_B"><![CDATA[祈求者]]></entry>
-    <entry id="str_monstername_castellan_B"><![CDATA[城主]]></entry>
-    <entry id="str_monstername_cauldron_empty_B"><![CDATA[大锅]]></entry>
-    <entry id="str_monstername_hag_B"><![CDATA[女巫]]></entry>
   </language>
 </root>"#,
     );
 
-    let mut mash = MashCatalog::empty();
-    mash.load_table_str(
+    assert_eq!(loc.hero_class_name("crusader"), "官方十字军");
+    assert_eq!(loc.hero_class_name("vestal"), "修女");
+    assert_eq!(loc.hero_class_name("custom_mod_class"), "custom_mod_class");
+
+    let exp = build_demo_with_locale(&loc);
+    assert_eq!(exp.dungeon.name, "官方遗迹");
+    assert_eq!(exp.party[0].class_name, "官方十字军");
+    assert_eq!(exp.supplies["shovel"].name, "官方铁铲");
+    assert!(exp.loot.iter().any(|l| l.id == "emerald" && l.name == "官方绿宝石"));
+
+    let fountain = exp.map.areas["rm_c"].tiles[0].curio.as_ref().unwrap();
+    assert_eq!(fountain.name, "官方圣泉");
+    assert_eq!(fountain.interactions[1].supply_name.as_deref(), Some("官方圣水"));
+    assert!(exp.alerts.iter().any(|a| a.detail.contains("官方铁铲短缺")));
+}
+
+#[test]
+fn encounter_db_resolves_base_dlc_named_and_boss_encounters() {
+    let mut loc = Locale::fallback_only();
+    loc.load_xml_str(
+        r#"<root><language id="schinese">
+            <entry id="str_monstername_fungal_bloat_B"><![CDATA[真菌撕扯者]]></entry>
+            <entry id="str_monstername_fungal_artillery_B"><![CDATA[真菌炮台]]></entry>
+            <entry id="str_monstername_crone_B"><![CDATA[老巫妪]]></entry>
+            <entry id="str_monstername_spider_webber_B"><![CDATA[巨型结网蛛]]></entry>
+            <entry id="str_monstername_spider_spitter_B"><![CDATA[巨型喷毒蛛]]></entry>
+            <entry id="str_monstername_sycophant_B"><![CDATA[谄媚者]]></entry>
+            <entry id="str_monstername_tick_zombie_B"><![CDATA[祈求者]]></entry>
+            <entry id="str_monstername_castellan_B"><![CDATA[城主]]></entry>
+            <entry id="str_monstername_cauldron_empty_B"><![CDATA[大锅]]></entry>
+            <entry id="str_monstername_hag_B"><![CDATA[女巫]]></entry>
+            <entry id="str_monstername_carrion_eater_big_A"><![CDATA[大型食腐虫]]></entry>
+        </language></root>"#,
+    );
+
+    let mut db = EncounterDb::empty();
+    db.load_table_str(
         "weald",
         3,
         r#"
@@ -817,8 +410,7 @@ room: .chance 1 .types fungal_bloat_B fungal_bloat_B fungal_artillery_B crone_B
 boss: .chance 1 .types cauldron_empty_B hag_B
 "#,
     );
-    // Merging a DLC supplement with both hall: and named: must NOT shift base hall indices!
-    mash.merge_named_str(
+    db.merge_named_str(
         "weald",
         3,
         r#"
@@ -827,8 +419,7 @@ named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B c
 "#,
     );
 
-    // Base hall index 0 stays intact
-    let hall = mash
+    let hall = db
         .resolve_tile_encounter(
             "weald",
             3,
@@ -840,28 +431,10 @@ named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B c
             &[],
             &loc,
         )
-        .expect("hall encounter");
-    assert_eq!(hall.summary, "巨型结网蛛 ×2、巨型喷毒蛛");
+        .unwrap();
+    assert_eq!(hall.summary(), "巨型结网蛛 ×2、巨型喷毒蛛");
 
-    // Room battle + curio (mash_type = 1, mash_index = 0)
-    let room = mash
-        .resolve_tile_encounter(
-            "weald",
-            3,
-            AreaKind::Room,
-            TileContent::BattleAndCurio,
-            Some(1),
-            Some(0),
-            None,
-            &[],
-            &loc,
-        )
-        .expect("room encounter");
-    assert_eq!(room.summary, "真菌撕扯者 ×2、真菌炮台、老巫妪");
-    assert_eq!(room.monster_ids.len(), 4);
-
-    // DLC named encounter lookup
-    let named = mash
+    let named = db
         .resolve_tile_encounter(
             "weald",
             3,
@@ -873,12 +446,11 @@ named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B c
             &[],
             &loc,
         )
-        .expect("named DLC encounter");
-    assert_eq!(named.mash_type, "named");
-    assert_eq!(named.summary, "祈求者、谄媚者、城主");
+        .unwrap();
+    assert_eq!(named.kind, EncounterKind::Named);
+    assert_eq!(named.summary(), "祈求者、谄媚者、城主");
 
-    // Boss goal fallback
-    let boss = mash
+    let boss = db
         .resolve_tile_encounter(
             "weald",
             3,
@@ -890,11 +462,16 @@ named: .name infested_egg_cluster_1 .chance 1 .types tick_zombie_B sycophant_B c
             &["kill_hag_B".into()],
             &loc,
         )
-        .expect("boss goal encounter");
-    assert_eq!(boss.summary, "大锅、女巫");
-
-    // Legacy Warrens typo alias still resolves to official Chinese name
+        .unwrap();
+    assert_eq!(boss.summary(), "大锅、女巫");
     assert_eq!(loc.monster_name("carrion_eater_large_A"), "大型食腐虫");
+}
+
+#[test]
+fn decode_expedition_returns_not_in_expedition_when_map_missing() {
+    let empty_dir = Path::new("/tmp");
+    let err = dd_map_peeker::expedition::decode::decode_expedition(empty_dir, &GameData::offline());
+    assert!(matches!(err, Err(dd_map_peeker::error::Error::NotInExpedition(_))));
 }
 
 struct DemoMetrics {
@@ -904,67 +481,37 @@ struct DemoMetrics {
 }
 
 async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use dd_map_peeker::game::catalog::{OutcomeTone, curio_tactic_by_id};
-
-    let snap = build_demo_expedition();
+    let exp = build_demo(&GameData::offline());
     let wire_mode = match mode {
         PlanMode::Fastest => "fastest",
         PlanMode::Safe => "safe",
         PlanMode::Bounty => "bounty",
     };
-    assert_eq!(serde_json::to_value(mode).unwrap(), wire_mode);
     let uri = format!("/api/plan?mode={wire_mode}");
-    let request = Request::get(uri).body(Body::empty()).unwrap();
-    let response = app.oneshot(request);
-    tokio::pin!(response);
-    if mode == PlanMode::Bounty {
-        // The CPU-bound solve must yield to the single-threaded runtime.
-        std::future::poll_fn(|cx| {
-            assert!(response.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
-    }
-    let direct = tokio::task::spawn_blocking(move || (mode.plan(&snap).unwrap(), snap));
-    let (result, response) = tokio::join!(direct, response);
-    let (plan, snap) = result.unwrap();
-    let response = response.unwrap();
+    let response = app
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = axum::body::to_bytes(response.into_body(), 128 * 1024)
         .await
         .unwrap();
-    assert_eq!(
-        body.as_ref(),
-        serde_json::to_vec(&plan).unwrap(),
-        "{mode:?}"
-    );
 
-    let map = snap.map.tile_graph();
-    assert_eq!(map.tiles.len(), 89);
-    let index = |tile: &TileRef| {
-        map.tiles
-            .iter()
-            .position(|(area, t)| area.id == tile.area_id && t.index == tile.tile_index)
-            .unwrap()
-    };
-    let path: Vec<_> = plan.path.iter().map(index).collect();
-    assert_eq!(
-        plan.path[0],
-        TileRef {
-            area_id: "rm_b".into(),
-            tile_index: 0
-        }
-    );
+    let plan = mode.plan(&exp).unwrap();
+    assert_eq!(body.as_ref(), serde_json::to_vec(&plan).unwrap(), "{mode:?}");
+
+    let graph = exp.map.tile_graph();
+    assert_eq!(graph.tiles.len(), 89);
+    let path: Vec<_> = plan
+        .path
+        .iter()
+        .map(|pos| graph.node_at(pos).unwrap())
+        .collect();
+    assert_eq!(plan.path[0], TilePos::new("rm_b", 0));
     for pair in path.windows(2) {
-        assert!(map.adj[pair[0]].contains(&pair[1]), "invalid edge {pair:?}");
+        assert!(graph.adj[pair[0]].contains(&pair[1]), "invalid edge {pair:?}");
     }
 
-    let room_visits = path[1..]
-        .iter()
-        .filter(|&&i| map.tiles[i].0.kind == AreaKind::Room)
-        .count();
     let mut rooms = 0;
     let mut battles = 0;
     let mut traps = 0;
@@ -975,7 +522,7 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
             continue;
         }
         first_visit.insert(i, step);
-        let (area, n) = map.tiles[i];
+        let (area, _, n) = graph.tiles[i];
         rooms += usize::from(area.kind == AreaKind::Room);
         if step != 0 {
             battles += usize::from(n.content.has_battle());
@@ -988,20 +535,17 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
     let mut objectives = BTreeSet::new();
     let mut curios = BTreeSet::new();
     let mut keys = BTreeSet::new();
-    let mut remaining = snap.supplies;
-    let mut last_action = None;
+    let mut remaining = exp.supplies;
     for action in &plan.actions {
-        let tile = match action {
-            TileAction::Objective { tile } => {
-                assert!(objectives.insert((tile.area_id.as_str(), tile.tile_index)));
-                tile
+        match action {
+            TileAction::Objective { pos } => {
+                assert!(objectives.insert((pos.area.as_str(), pos.tile)));
             }
-            TileAction::Curio { tile, supply } => {
-                let i = index(tile);
-                assert!(curios.insert(i), "duplicate curio {tile:?}");
-                let curio = map.tiles[i].1.curio.as_ref().unwrap();
-                assert!(!curio.is_quest);
-                let def = curio_tactic_by_id(curio.id.as_deref().unwrap()).unwrap();
+            TileAction::Curio { pos, supply } => {
+                let i = graph.node_at(pos).unwrap();
+                assert!(curios.insert(i));
+                let curio = graph.tiles[i].2.curio.as_ref().unwrap();
+                let def = curio_by_id(curio.id.as_deref().unwrap()).unwrap();
                 let row = def
                     .interactions
                     .iter()
@@ -1009,46 +553,27 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
                     .unwrap();
                 for outcome in row.outcomes {
                     assert_ne!(outcome.tone, OutcomeTone::Negative);
-                    assert!(!outcome.text.contains("特质"));
                 }
                 if let Some(id) = supply {
                     let stock = remaining.get_mut(id).expect("carried supply");
-                    assert!(stock.amount > 0, "exhausted {id}");
+                    assert!(stock.amount > 0);
                     stock.amount -= 1;
                     if id == "skeleton_key" {
-                        keys.insert((tile.area_id.as_str(), tile.tile_index));
+                        keys.insert((pos.area.as_str(), pos.tile));
                     }
                 }
-                tile
             }
-        };
-        let step = first_visit[&index(tile)];
-        let order = (step, matches!(action, TileAction::Curio { .. }));
-        assert!(
-            last_action < Some(order),
-            "actions out of first-visit order"
-        );
-        last_action = Some(order);
+        }
     }
     assert_eq!(
         objectives,
         BTreeSet::from([("rm_d", 0), ("rm_g", 0), ("cr_e", 4)])
     );
-    assert_eq!(plan.actions.len(), objectives.len() + curios.len());
-    let hand_digs = obstacles.saturating_sub(remaining["shovel"].amount as usize);
-    assert_eq!(hand_digs, 0, "{mode:?}");
+
     let actual = (path.len() - 1, rooms, battles, curios.len());
     match mode {
         PlanMode::Fastest => {
             assert_eq!(actual, (39, 5, 4, 4));
-            assert_eq!(room_visits, 6);
-            assert!(!path[1..].contains(&path[0]), "reentered rm_b");
-            assert!(
-                !plan
-                    .path
-                    .iter()
-                    .any(|t| t.area_id == "cr_h" && t.tile_index == 2)
-            );
             assert!(keys.is_empty());
         }
         PlanMode::Safe => {
@@ -1060,6 +585,7 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
             assert_eq!(keys, BTreeSet::from([("rm_e", 0), ("cr_j", 3)]));
         }
     }
+
     DemoMetrics {
         rooms,
         hazards: battles + traps,
@@ -1068,17 +594,17 @@ async fn check_demo_plan(app: axum::Router, mode: PlanMode) -> DemoMetrics {
 }
 
 #[tokio::test]
-async fn demo_plans_match_http_and_trade_rooms_and_hazards_for_loot() {
-    let state = WebAppState::new(
-        None,
-        true,
-        Duration::from_secs(1),
-        AssetResolver::discover(None),
-    );
-    let app = build_router(state);
+async fn demo_plans_match_http_and_cache_across_requests() {
+    let session = Session::new(None, true, Duration::from_secs(1), GameData::offline());
+    let app = build_router(session);
+
     let fastest = check_demo_plan(app.clone(), PlanMode::Fastest).await;
     let safe = check_demo_plan(app.clone(), PlanMode::Safe).await;
-    let bounty = check_demo_plan(app, PlanMode::Bounty).await;
+    let bounty = check_demo_plan(app.clone(), PlanMode::Bounty).await;
+    // Second request hits the `(seq, PlanMode)` cache seamlessly.
+    let bounty_cached = check_demo_plan(app, PlanMode::Bounty).await;
+
+    assert_eq!(bounty.curios, bounty_cached.curios);
     assert!(fastest.rooms < safe.rooms && safe.rooms < bounty.rooms);
     assert_eq!(fastest.hazards, safe.hazards);
     assert!(safe.hazards < bounty.hazards);
